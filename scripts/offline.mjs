@@ -45,6 +45,10 @@ const redistHash=createHash('sha256')
 for await (const block of createReadStream(vc)) redistHash.update(block)
 if(redistHash.digest('hex')!==expectedVC)throw Error('검증된 VC++ 재배포 파일을 지정해주세요.')
 await copyFile(vc,join(out,'vc_redist.x64.exe'))
+// Windows PowerShell의 모듈 검색 경로에 의존하지 않고 큰 파일도 스트림으로 검사한다.
+const verifyFiles = Object.entries({'vc_redist.x64.exe':expectedVC, ...Object.fromEntries(
+  Object.entries(files).map(([name,hash]) => ['bge-m3\\'+name,hash])
+)}).map(([name,hash]) => "Verify-Input '"+name+"' '"+hash+"'").join('; ')
 await writeFile(join(out,'Install-Windows.cmd'),String.raw`@echo off
 setlocal DisableDelayedExpansion
 pushd "%~dp0" || exit /b 1
@@ -52,9 +56,7 @@ set "needsVC="
 if /i not "%PROCESSOR_ARCHITECTURE%"=="AMD64" if /i not "%PROCESSOR_ARCHITEW6432%"=="AMD64" goto failed
 if not exist "Knowledge-Setup-Offline-x64.exe" goto failed
 if not exist "bge-m3\model.onnx_data" goto failed
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA)).AvailableFreeSpace -lt 3GB) { throw 'At least 3 GB free space required.' }; if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\vc_redist.x64.exe').Hash -ne '${expectedVC}') { exit 1 }"
-if errorlevel 1 goto failed
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; ${Object.entries(files).map(([name,hash]) => "if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\\bge-m3\\"+name+"').Hash -ne '"+hash+"') { throw 'Model integrity error' }").join('; ')}"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA)).AvailableFreeSpace -lt 3GB) { throw 'At least 3 GB free space required.' }; function Verify-Input($file,$expected) { $stream=[IO.File]::OpenRead([IO.Path]::Combine($pwd.Path,$file)); $sha=[Security.Cryptography.SHA256]::Create(); try { $hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-',''); if ($hash -ne $expected) { throw ('Integrity error: '+$file) } } finally { $stream.Dispose(); $sha.Dispose() } }; ${verifyFiles}"
 if errorlevel 1 goto failed
 for %%L in (msvcp140.dll msvcp140_1.dll vcruntime140.dll vcruntime140_1.dll) do (
   if not exist "%SystemRoot%\System32\%%L" set "needsVC=1"
