@@ -8,7 +8,7 @@
 
 | 대상 | 일반 설치 파일 | 오프라인 설치 |
 | --- | --- | --- |
-| Apple Silicon Mac | `Knowledge-Local-arm64.dmg`를 열고 앱을 응용 프로그램에 복사 | `Install-macOS.command` 실행 후 열린 디스크에서 앱 복사 |
+| Apple Silicon Mac | `Knowledge-Local-arm64.dmg`를 열고 `Knowledge Local` 앱을 `Applications`(응용 프로그램) 아이콘으로 드래그 | `Install-macOS.command` 실행 후 같은 방법으로 앱을 드래그 |
 | Windows 10/11 x64 | `Knowledge-Setup-x64.exe` 실행 | `Install-Windows.cmd` 실행 |
 
 대용량 모델이 포함된 오프라인 ZIP은 별도로 준비하는 파일입니다. 오프라인 설치는 `Knowledge-Offline-macOS-Windows.zip`을 **전체 압축 해제**한 뒤 앱을 완전히 종료하고 해당 운영체제의 스크립트를 실행합니다. 이 설치본에는 두 플랫폼 설치 파일, BGE-M3 모델, Windows WebView2와 Visual C++ 런타임이 들어 있습니다. 기존 모델 파일은 교체됩니다. Windows 런타임 설치에 관리자 승인이 필요할 수 있습니다.

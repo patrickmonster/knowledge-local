@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { appVersion as version } from './build-version.mjs'
+import { packageDmg } from './package-dmg.mjs'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -59,7 +60,8 @@ if (win) {
     const update = join(destination, 'Knowledge-Local-arm64.app.tar.gz')
     execFileSync('tar', ['-czf', update, '-C', dirname(actual), 'Knowledge Local.app'],
       { env: { ...process.env, COPYFILE_DISABLE: '1' } })
-    run('hdiutil',['create','-ov','-format','UDZO','-volname','Knowledge Local','-srcfolder',actual,join(dir,'bundle/Knowledge-Local-arm64.dmg')])
-    copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(destination,'Knowledge-Local-arm64.dmg'))
-    copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(offline,'Knowledge-Local-arm64.dmg'))
+    const image = join(dir, 'bundle', 'Knowledge-Local-arm64.dmg')
+    packageDmg(actual, image)
+    copyFileSync(image, join(destination, 'Knowledge-Local-arm64.dmg'))
+    copyFileSync(image, join(offline, 'Knowledge-Local-arm64.dmg'))
 }
