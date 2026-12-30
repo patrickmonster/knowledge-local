@@ -89,7 +89,7 @@ jobs:
         run: |
           image="target/distribution/${{ matrix.installer }}"
           hdiutil verify "$image"
-          mount=$(mktemp -d)
+          mount=$(mktemp -d /private/tmp/knowledge-mount.XXXXXX)
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
           trap 'hdiutil detach "$mount"' EXIT
           codesign --verify --deep --strict "$mount/Knowledge Local.app"

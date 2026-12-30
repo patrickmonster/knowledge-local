@@ -26,7 +26,7 @@ try {
   // 브리지의 자동 실행에 의존하지 않고, 앱 자체의 HTTP 준비 상태부터 확인한다.
   let ready = false
   for (let i = 0; i < 100; i++) {
-    assert.equal(app.exitCode, null, '앱이 예기치 않게 종료되었습니다.')
+    assert.ok(app.exitCode === null && app.signalCode === null, '앱이 예기치 않게 종료되었습니다.')
     const result = await fetch('http://127.0.0.1:8765/mcp', {method: 'POST'}).catch(() => null)
     if (result?.status === 401) { ready = true; break }
     await delay(150)
