@@ -39,6 +39,16 @@ async function eventually(test, label, seconds = 45) {
   }
   throw Error(label+' 시간 초과')
 }
+async function bounded(promise,label,seconds=30) {
+  let timer
+  try {
+    return await Promise.race([promise,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error(label+' 시간 초과')),seconds*1000)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 async function remove() {
   const result = script(`(Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\\Knowledge Local\\uninstall.exe') -ArgumentList '/S' -Wait -PassThru).ExitCode`)
   assert.equal(result, '0')
@@ -47,6 +57,7 @@ async function remove() {
   console.log('제거 후 DB 및 모델 보존 확인')
 }
 async function withApp(background, body) {
+  console.log(background?'백그라운드 앱 실행':'설정 화면 검사 시작')
   const args = background ? ['--background'] : []
   const proc = spawn(exe,args,{cwd:dir,stdio:'inherit',env:background ? env : {
     ...env, WEBVIEW2_USER_DATA_FOLDER:join(process.env.RUNNER_TEMP,'WebView2Acceptance'),
@@ -57,7 +68,7 @@ async function withApp(background, body) {
   try {
     await eventually(async()=>{
       assert.ok(proc.exitCode === null && proc.signalCode === null,'앱 조기 종료')
-      return (await fetch('http://127.0.0.1:8765/mcp',{method:'POST'}).catch(()=>null))?.status===401
+      return (await fetch('http://127.0.0.1:8765/mcp',{method:'POST',signal:AbortSignal.timeout(3000)}).catch(()=>null))?.status===401
     },'로컬 서버',95)
     bridge = spawn(join(dir,'knowledge-mcp.exe'),[],{cwd:dir,env,stdio:['pipe','pipe','inherit']})
     const lines = createInterface({input:bridge.stdout})[Symbol.asyncIterator]()
@@ -66,7 +77,7 @@ async function withApp(background, body) {
       const id=method.startsWith('notifications/')?undefined:++counter
       bridge.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')
       if (!id) return
-      const {value,done}=await lines.next()
+      const {value,done}=await bounded(lines.next(),params.name??method,90)
       assert.ok(!done,'브리지 연결 종료')
       const msg=JSON.parse(value)
       assert.equal(msg.id,id)
@@ -79,11 +90,11 @@ async function withApp(background, body) {
     await body(call,proc)
     const closed = once(bridge,'exit')
     bridge.stdin.end()
-    assert.equal((await closed)[0],0)
+    assert.equal((await bounded(closed,'브리지 종료'))[0],0)
   } finally {
     bridge?.kill()
     proc.kill()
-    await stopped
+    await bounded(stopped,'앱 종료')
   }
 }
 
@@ -141,8 +152,8 @@ async function checkWindow(call,proc){
   assert.equal(script(`(Get-Process -Id ${proc.pid}).CloseMainWindow()`),'True')
   await eventually(()=>!visible(),'트레이로 숨김')
   await call('list_projects')
-  const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore'})
-  assert.equal((await once(reopen,'exit'))[0],0)
+  const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore',timeout:30000})
+  assert.equal((await once(reopen,'exit'))[0],0,'보조 인스턴스 종료')
   await eventually(visible,'기존 창 복원')
   console.log('창 닫기 후 백그라운드 MCP 유지 및 단일 인스턴스 창 복원 확인')
   // CDP는 로컬 HTTP 요청의 헤더에 따라 브라우저에서 접근을 거부할 수 있다.
@@ -165,6 +176,8 @@ async function checkWindow(call,proc){
   const browser=await chromium.connectOverCDP(cdp,{timeout:30000})
   try {
   const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
+    page.setDefaultTimeout(15000)
+    console.log('앱의 웹뷰 연결 확인')
   await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
   const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
   await toggle.waitFor({timeout:15000})
@@ -176,6 +189,6 @@ async function checkWindow(call,proc){
   await eventually(()=>!startup(),'자동 실행 해제')
   console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
   } finally {
-  await browser.close()
+    await bounded(browser.close(),'웹뷰 연결 해제')
   }
 }
