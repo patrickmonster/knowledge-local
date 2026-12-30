@@ -238,12 +238,18 @@ jobs:
         timeout-minutes: 4
         run: node scripts/windows-acceptance.mjs reinstall
       - name: 재설치 후 한글 검색과 작업 복구
+        id: restore
         timeout-minutes: 5
         run: node scripts/windows-acceptance.mjs restore
-      - name: 창 숨김과 복원 및 로그인 자동 실행 설정
+      - name: 로그인 자동 실행 설정
+        timeout-minutes: 4
+        run: node scripts/windows-acceptance.mjs startup
+      - name: 창 숨김과 복원
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         timeout-minutes: 4
         run: node scripts/windows-acceptance.mjs window
       - name: 최종 제거와 데이터 보존
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
         timeout-minutes: 2
         run: node scripts/windows-acceptance.mjs remove
 

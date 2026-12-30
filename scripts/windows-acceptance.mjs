@@ -155,34 +155,59 @@ if (step==='install') {
   install()
 } else if (step==='window') {
   await withApp(false,checkWindow)
+} else if (step==='startup') {
+  await withApp(false,checkStartup)
 } else {
   throw Error('검사 단계 누락')
 }
 
 async function checkWindow(call,proc){
   assert.equal((await call('get_embedding_status')).ready,true)
-  const visible=()=>script(`(Get-Process -Id ${proc.pid}).MainWindowHandle.ToInt64()`)!=='0'
-  assert.ok(visible())
-  assert.equal(script(`(Get-Process -Id ${proc.pid}).CloseMainWindow()`),'True')
-  await eventually(()=>!visible(),'트레이로 숨김')
+  // MainWindowHandle은 창을 숨긴 뒤 다른 보조 창을 반환할 수 있어 최초의 핸들을 추적한다.
+  const win32=String.raw`
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WindowCheck {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint process);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr w,IntPtr l);
+}
+'@
+`
+  const handle=script(win32+`
+    $hwnd=[WindowCheck]::FindWindow($null,'Knowledge Local')
+    [uint32]$owner=0
+    [void][WindowCheck]::GetWindowThreadProcessId($hwnd,[ref]$owner)
+    if ($owner -ne ${proc.pid} -or ![WindowCheck]::IsWindowVisible($hwnd)) { throw '앱 창을 찾을 수 없습니다' }
+    if (![WindowCheck]::PostMessage($hwnd,16,0,0)) { throw '창 닫기 실패' }
+    $hwnd.ToInt64()`)
+  assert.match(handle,/^\d+$/)
+  const visible=()=>script(win32+`[WindowCheck]::IsWindowVisible([IntPtr]${handle})`)==='True'
+  await eventually(()=>!visible(),'트레이로 숨김',20)
   await call('list_projects')
   const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore',timeout:30000})
   assert.equal((await once(reopen,'exit'))[0],0,'보조 인스턴스 종료')
   await eventually(visible,'기존 창 복원')
   console.log('창 닫기 후 백그라운드 MCP 유지 및 단일 인스턴스 창 복원 확인')
+}
+
+async function checkStartup(call,proc) {
+  assert.equal((await call('get_embedding_status')).ready,true)
   // CDP는 로컬 HTTP 요청의 헤더에 따라 브라우저에서 접근을 거부할 수 있다.
   let diagnostic='응답 없음'
   const cdp='http://127.0.0.1:9222'
   try {
     await eventually(()=>new Promise(resolve=>{
-    const req=get(cdp+'/json/version',res=>{
-      res.resume()
-      diagnostic=String(res.statusCode)
-      resolve(res.statusCode===200)
-    })
-    req.setTimeout(2000,()=>req.destroy())
-    req.on('error',error=>{diagnostic=error.code;resolve(false)})
-  }),'테스트 웹뷰',25)
+      const req=get(cdp+'/json/version',res=>{
+        res.resume()
+        diagnostic=String(res.statusCode)
+        resolve(res.statusCode===200)
+      })
+      req.setTimeout(2000,()=>req.destroy())
+      req.on('error',error=>{diagnostic=error.code;resolve(false)})
+    }),'테스트 웹뷰',25)
   } catch(error) {
     console.error('웹뷰 진단',diagnostic,script(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object ParentProcessId -eq ${proc.pid} | ForEach-Object { [regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value }`))
     throw error
