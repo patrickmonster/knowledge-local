@@ -529,7 +529,18 @@ impl Host {
                 eprintln!("MCP 브리지 연결을 준비하지 못했습니다.");
             }
         });
-        let tcp = tokio::net::TcpListener::bind("127.0.0.1:8765").await?;
+        // 직전 프로세스가 포트를 반납하는 동안 IPC는 계속 제공한다.
+        let mut retries = 0;
+        let tcp = loop {
+            match tokio::net::TcpListener::bind("127.0.0.1:8765").await {
+                Ok(listener) => break listener,
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && retries < 75 => {
+                    retries += 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let service_host = self.clone();
         let service: StreamableHttpService<Host, LocalSessionManager> = StreamableHttpService::new(
             move || Ok(service_host.clone()),

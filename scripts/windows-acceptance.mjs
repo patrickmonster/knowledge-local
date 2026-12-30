@@ -56,7 +56,7 @@ async function withApp(background, body) {
     await eventually(async()=>{
       assert.ok(proc.exitCode === null && proc.signalCode === null,'앱 조기 종료')
       return (await fetch('http://127.0.0.1:8765/mcp',{method:'POST'}).catch(()=>null))?.status===401
-    },'로컬 서버')
+    },'로컬 서버',95)
     bridge = spawn(join(dir,'knowledge-mcp.exe'),[],{cwd:dir,env,stdio:['pipe','pipe','inherit']})
     const lines = createInterface({input:bridge.stdout})[Symbol.asyncIterator]()
     let counter=0

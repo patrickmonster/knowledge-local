@@ -21,17 +21,25 @@ const timeout = setTimeout(() => {
   process.exitCode = 1
   bridge?.kill()
   app.kill()
-}, 45000)
+}, 130000)
 try {
   // 브리지의 자동 실행에 의존하지 않고, 앱 자체의 HTTP 준비 상태부터 확인한다.
-  let ready = false
-  for (let i = 0; i < 100; i++) {
+  let last = '응답 없음'
+  const start = Date.now()
+  while (Date.now() - start < 95000) {
     assert.ok(app.exitCode === null && app.signalCode === null, '앱이 예기치 않게 종료되었습니다.')
-    const result = await fetch('http://127.0.0.1:8765/mcp', {method: 'POST'}).catch(() => null)
-    if (result?.status === 401) { ready = true; break }
-    await delay(150)
+    try {
+      const response = await fetch('http://127.0.0.1:8765/mcp', {method: 'POST', signal: AbortSignal.timeout(3000)})
+      last = response.status
+      await response.body?.cancel()
+      if (last === 401) break
+    } catch (error) {
+      last = error.cause?.code || error.name
+    }
+    await delay(300)
   }
-  assert.ok(ready)
+  assert.equal(last, 401, `앱 HTTP 준비 실패. 마지막 응답 ${last}`)
+  console.log(`HTTP 준비 시간 ${Date.now()-start}ms`)
   bridge = spawn(executable('knowledge-mcp'), [], {stdio: ['pipe','pipe','inherit']})
   const lines = createInterface({input:bridge.stdout})[Symbol.asyncIterator]()
   async function rpc(id, method, params) {
