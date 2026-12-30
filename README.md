@@ -4,14 +4,14 @@
 
 ## 설치와 첫 실행
 
-GitHub에서 **Actions → Desktop → 해당 실행 → Artifacts**를 열고 Mac은 `Knowledge-Local-macOS-arm64`, Windows는 `Knowledge-Local-Windows-x64`를 받습니다. 압축을 풀면 일반 설치 파일과 SHA-256 체크섬이 있습니다. [자동 빌드 안내](docs/WINDOWS_BUILD.md)를 참고하세요.
+[최신 릴리스](https://github.com/patrickmonster/knowledge-local/releases/latest)에서 운영체제에 맞는 일반 설치 파일과 `SHA256SUMS`를 받습니다. `main`에 PR이 병합되면 Mac과 Windows 빌드 및 오프라인 인수 검사를 통과한 뒤 자동으로 게시됩니다. [자동 빌드 안내](docs/WINDOWS_BUILD.md)를 참고하세요.
 
 | 대상 | 일반 설치 파일 | 오프라인 설치 |
 | --- | --- | --- |
 | Apple Silicon Mac | `Knowledge-Local-arm64.dmg`를 열고 앱을 응용 프로그램에 복사 | `Install-macOS.command` 실행 후 열린 디스크에서 앱 복사 |
 | Windows 10/11 x64 | `Knowledge-Setup-x64.exe` 실행 | `Install-Windows.cmd` 실행 |
 
-오프라인 설치는 `Knowledge-Offline-macOS-Windows.zip`을 **전체 압축 해제**한 뒤 앱을 완전히 종료하고 해당 운영체제의 스크립트를 실행합니다. 이 설치본에는 두 플랫폼 설치 파일, BGE-M3 모델, Windows WebView2와 Visual C++ 런타임이 들어 있습니다. 기존 모델 파일은 교체됩니다. Windows 런타임 설치에 관리자 승인이 필요할 수 있습니다.
+대용량 모델이 포함된 오프라인 ZIP은 별도로 준비하는 파일입니다. 오프라인 설치는 `Knowledge-Offline-macOS-Windows.zip`을 **전체 압축 해제**한 뒤 앱을 완전히 종료하고 해당 운영체제의 스크립트를 실행합니다. 이 설치본에는 두 플랫폼 설치 파일, BGE-M3 모델, Windows WebView2와 Visual C++ 런타임이 들어 있습니다. 기존 모델 파일은 교체됩니다. Windows 런타임 설치에 관리자 승인이 필요할 수 있습니다.
 
 일반 설치본에는 대용량 모델이 없습니다. 문서 관리와 키워드 검색은 바로 사용할 수 있습니다. 의미 검색은 설정에서 **모델 다운로드**를 눌러 [BGE-M3 고정 버전](https://huggingface.co/BAAI/bge-m3/tree/5617a9f61b028005a4858fdac845db406aefb181/onnx)을 한 번 받은 후 사용합니다. Windows에 [Visual C++ x64 런타임](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)이나 WebView2가 없다면 오프라인 설치본을 권장합니다.
 

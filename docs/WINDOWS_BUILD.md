@@ -32,14 +32,30 @@ KL_OFFLINE=1 npm run package -- x86_64-pc-windows-gnu
 
 Windows 설치 스크립트는 x64 아키텍처와 사용자 데이터 드라이브 여유 공간 3 GiB, VC++ 설치 파일과 모델 해시를 확인한다. 설치 시 `/S`를 붙이면 현재 사용자의 `%LOCALAPPDATA%\Programs\Knowledge Local`에 무인 설치한다. 제거할 때 사용자 모델과 DB는 유지한다.
 
-## GitHub Actions
+## GitHub Actions와 릴리스
 
-[Desktop 워크플로](../.github/workflows/desktop.yml)는 main 및 feature/ 하위 브랜치에 푸시하거나 PR을 열고 갱신할 때 동작한다. 기본 브랜치에 워크플로가 포함된 뒤에는 Actions 화면에서 수동으로도 실행할 수 있다.
+[Desktop 워크플로](../.github/workflows/desktop.yml)는 `main`을 통합 브랜치로 사용한다. 새 기능은 최신 `main`에서 별도 브랜치를 만들고 PR로 병합한다.
 
-- Windows 인수 스크립트만 고쳤거나 그와 함께 문서·검사 워크플로만 바꾼 푸시는 동일 브랜치 조상 커밋에서 빌드한 세 파일이 아직 유효하면 이를 재사용한다. 앱과 패키징 소스 전체가 같아야 하며 재사용한 실행은 검사 요약에 링크된다. 이때 운영체제별 빌드 작업은 건너뛴다. 설치 파일은 원래 빌드 실행의 Artifacts에서 받는다. 수동 실행이나 PR에서는 새로 빌드한다.
-- macOS-arm64 작업은 Apple Silicon에서 앱을 빌드하고 DMG를 마운트한 뒤 서명과 내장 브리지를 확인한다.
-- Windows-x64 작업은 MSVC로 네이티브 빌드하고 임시 한글 경로에 NSIS 설치 파일을 실행한 뒤 브리지 동작과 제거를 확인한다.
-- PR 이외의 빌드에서는 WebView2 포함 설치 파일도 생성한다. `Windows-offline-test-input`은 다음 검사에 전달할 파일로 하루 보관하며 모델과 설치 스크립트가 빠져 있다. 새 Windows Server 러너가 모델과 VC++을 준비한 뒤 설치 프로그램·앱·브리지의 인터넷 통신을 제한하고 설치, 자동 실행 설정, 창 숨김과 복원, CPU 추론, 제거와 재설치를 검사한다.
-- 각 작업은 프런트엔드, Rust, HTTP 및 두 stdio 연결을 검사한다. 한쪽이 실패해도 다른 쪽은 계속 실행한다.
-- GitHub의 Actions에서 실행 내역을 열고 **Artifacts**의 **Knowledge-Local-macOS-arm64** 또는 **Knowledge-Local-Windows-x64**를 선택한다. 압축을 풀면 일반 설치 파일과 SHA-256 체크섬이 있다. 보관 기간은 14일이다.
-- 저장소에는 소스와 잠금 파일을 보관한다. 기본 워크플로는 오프라인 대용량 모델을 업로드하거나 GitHub Release를 발행하지 않는다. GitHub의 Windows Server 러너에서 성공한 결과도 Windows 10/11 일반 사용자 인수 시험과 구분해 기록한다.
+| 이벤트 | 빌드와 검사 | 설치 파일 위치 |
+| --- | --- | --- |
+| `main` 대상 PR 생성·갱신·다시 열기 | macOS ARM64와 Windows x64 일반판 | 해당 Actions 실행의 Artifacts |
+| PR을 `main`에 병합 | 병합 커밋으로 두 일반판을 새로 빌드하고 Windows 오프라인 인수 검사 실행 | 모두 통과하면 [GitHub Releases](https://github.com/patrickmonster/knowledge-local/releases) |
+| `main` 직접 푸시 또는 Actions 수동 실행 | 두 일반판과 Windows 오프라인 인수 검사 | 해당 Actions 실행의 Artifacts |
+
+일반 기능 브랜치에 푸시하면 열린 PR을 통해 검사한다. 같은 PR을 갱신하면 이전 PR 검사는 취소한다. 서로 다른 병합 커밋은 각자 실행되며, 새 병합이 진행 중인 릴리스를 취소하지 않는다.
+
+- Mac은 DMG를 마운트해 로컬 서명과 내장 브리지를 확인한다. Windows는 MSVC로 네이티브 빌드하고 임시 한글 경로에 설치해 앱과 브리지 동작 및 제거를 확인한다. 두 플랫폼에서 프런트엔드와 Rust, HTTP 및 두 stdio 연결을 검사한다.
+- Windows Server 2025의 새 러너가 모델과 VC++을 준비하고 앱과 설치 프로그램의 인터넷 통신을 제한한다. 설치, CPU 검색, 데이터 보존, 재설치, 로그인 자동 실행 설정, 창 숨김 및 복원을 확인한다. Windows 10/11 일반 사용자 환경의 로그인 시험은 [별도 절차](TEST_PLAN.md)를 따른다.
+- 일반 설치 파일과 체크섬은 `Knowledge-Local-macOS-arm64` 및 `Knowledge-Local-Windows-x64`로 14일간 보관한다. 하루 보관하는 `Windows-offline-test-input`은 검사에 필요한 WebView2 포함 설치 파일이다. 모델과 설치 스크립트가 빠져 있어 단독 오프라인 배포용으로 쓰지 않는다.
+
+### 자동 게시와 재시도
+
+병합 커밋 SHA와 GitHub의 병합된 PR 기록을 대조한다. [게시 스크립트](../scripts/release.sh)는 같은 실행에서 만든 설치 파일의 SHA-256을 대조한 뒤 아래 파일 세 개를 공개한다.
+
+- `Knowledge-Local-arm64.dmg`
+- `Knowledge-Setup-x64.exe`
+- `SHA256SUMS`
+
+태그는 앱 버전과 PR 번호를 조합한다. 예를 들어 버전 0.1.2에서 PR #42를 병합하면 `v0.1.2-pr.42`가 생성된다. 앱 내부 버전은 자동으로 변경하지 않는다. 릴리스 게시 작업에만 저장소 쓰기 권한을 준다. 별도 배포용 인증서나 개인 액세스 토큰은 필요하지 않다.
+
+게시 실패 시 원래 병합 실행에서 실패한 작업을 다시 실행한다. 설치 파일 보관 기간이 지났다면 해당 실행 전체를 다시 실행한다. 같은 태그로 게시된 파일은 덮어쓰지 않으며 다른 커밋의 태그와 충돌하면 중단한다. 대용량 모델을 포함한 공용 오프라인 ZIP은 위의 별도 절차로 만든다.
