@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { appVersion as version } from './build-version.mjs'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -13,7 +14,6 @@ const bin = join(tauri, 'binaries')
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio:'inherit' })
 const host = execFileSync('rustc', ['-vV'], {encoding:'utf8'}).match(/^host: (.*)$/m)[1].trim()
 const target = process.argv[2] || host
-const version = JSON.parse(readFileSync(join(tauri,'tauri.conf.json'),'utf8')).version
 const win = target.startsWith('x86_64-pc-windows-')
 if (!['aarch64-apple-darwin','x86_64-pc-windows-msvc','x86_64-pc-windows-gnu'].includes(target)) throw Error('지원하는 대상은 macOS arm64 또는 Windows x64입니다.')
 const suffix = win ? '.exe' : ''
@@ -38,7 +38,7 @@ const bundle = {
 }
 if (win && process.env.KL_OFFLINE==='1') bundle.windows={webviewInstallMode:{type:'offlineInstaller'}}
 const config=join(cache,'bundle-'+target+'.json')
-writeFileSync(config,JSON.stringify({bundle}))
+writeFileSync(config,JSON.stringify({bundle,version}))
 const cli=process.env.TAURI_CLI || join(root,'node_modules','@tauri-apps','cli','tauri.js')
 run(process.execPath,[cli,'build','--ci','--config',config,...targetArgs],desktop)
 const destination = join(root,'target','distribution')
@@ -55,6 +55,10 @@ if (win) {
     const actual = existsSync(app)?app:join(dir,'bundle/macos/Knowledge Local.app')
     if (!process.env.APPLE_SIGNING_IDENTITY) run('codesign',['--force','--deep','--sign','-',actual])
     run('codesign',['--verify','--deep','--strict',actual])
+    // 로컬 서명까지 적용한 앱을 그대로 압축한다. AppleDouble 보조 파일은 포함하지 않는다.
+    const update = join(destination, 'Knowledge-Local-arm64.app.tar.gz')
+    execFileSync('tar', ['-czf', update, '-C', dirname(actual), 'Knowledge Local.app'],
+      { env: { ...process.env, COPYFILE_DISABLE: '1' } })
     run('hdiutil',['create','-ov','-format','UDZO','-volname','Knowledge Local','-srcfolder',actual,join(dir,'bundle/Knowledge-Local-arm64.dmg')])
     copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(destination,'Knowledge-Local-arm64.dmg'))
     copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(offline,'Knowledge-Local-arm64.dmg'))

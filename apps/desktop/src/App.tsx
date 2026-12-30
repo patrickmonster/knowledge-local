@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, 
 import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
 import { dispatch, errorMessage, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
 import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
+import { UpdateProgress, useUpdates } from './features/Updates';
 import { Dashboard } from './features/Dashboard';
 import { Documents } from './features/Documents';
 import { Entries } from './features/Entries';
@@ -62,6 +63,7 @@ function Workspace({ dark, settings, setSettings }: {
   const menus = useContext(MenusContext);
   const [changes, setChanges] = useState(0);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  const updates = useUpdates();
   const [renaming, setRenaming] = useState(false);
   const [menuEditor, setMenuEditor] = useState<{ menu?: CustomMenu }>();
   const [projects, setProjects] = useState<Project[]>([]);
@@ -312,6 +314,7 @@ function Workspace({ dark, settings, setSettings }: {
           </Fragment>)}
         </nav>
         <div className="nav-footer">
+          {updates.available && route !== 'settings' && <button className="button primary" onClick={() => void navigate('settings')}>{t('updateAvailable')} · v{updates.available}</button>}
           {footerRoutes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
           <div className="local-indicator" title={t('localHint')}><i />{t('local')}</div>
         </div>
@@ -331,7 +334,7 @@ function Workspace({ dark, settings, setSettings }: {
           </div>
         </header>
         <div className="view-root">
-          {route === 'settings' ? <Settings settings={settings} onSettings={setSettings} onRestore={restoreApp} />
+          {route === 'settings' ? <Settings updates={updates} settings={settings} onSettings={setSettings} onRestore={restoreApp} />
             : route === 'mcp' ? <Mcp projects={projects} />
               : !project ? <div className="no-project-view">
                 {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={(id) => void activate(id)} />}
@@ -345,6 +348,7 @@ function Workspace({ dark, settings, setSettings }: {
                         : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />}
         </div>
       </div>
+      {updates.phase === 'installing' && <UpdateProgress />}
       {shortcuts && <Modal title={t('shortcuts')} onClose={() => setShortcuts(false)}>
         {([['K', 'keyboardSearch'], ['N', 'keyboardNew'], ['S', 'keyboardSave']] as const).map(([key, label]) =>
           <div className="setting-row" key={key}><span>{t(label)}</span><span className="key-combo"><kbd>{shortcut}</kbd><kbd>{key}</kbd></span></div>)}

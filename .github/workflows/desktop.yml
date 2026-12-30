@@ -15,6 +15,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  KL_BUILD_NUMBER: ${{ github.run_number }}
+
 jobs:
   release-test:
     name: 릴리스 게시 조건 검사
@@ -24,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: npm ci --ignore-scripts
       - run: bash scripts/test-release.sh
 
   desktop:
@@ -88,6 +92,8 @@ jobs:
       - run: cargo test --release --workspace --locked
       - name: 네이티브 설치 파일 생성
         run: npm run package
+      - name: 임시 키로 업데이트 패키지 검증 및 변조 거부 검사
+        run: cargo test --release --locked -p knowledge-local verify_update_bundle -- --ignored
       - name: HTTP 및 stdio 동시 연결 검사
         shell: bash
         run: |
@@ -115,6 +121,11 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          scratch=$(mktemp -d)
+          tar -xzf target/distribution/Knowledge-Local-arm64.app.tar.gz -C "$scratch"
+          codesign --verify --deep --strict "$scratch/Knowledge Local.app"
+          version=$(node --input-type=module -e "import {appVersion} from './scripts/build-version.mjs'; console.log(appVersion)")
+          test "$(plutil -extract CFBundleShortVersionString raw "$scratch/Knowledge Local.app/Contents/Info.plist")" = "$version"
           image="target/distribution/${{ matrix.installer }}"
           hdiutil verify "$image"
           mount=$(mktemp -d /private/tmp/knowledge-mount.XXXXXX)
@@ -122,7 +133,8 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           codesign --verify --deep --strict "$mount/Knowledge Local.app"
           node scripts/smoke-bundle.mjs "$mount/Knowledge Local.app/Contents/MacOS"
-      - name: Windows 한글 경로 설치 및 앱 실행과 제거 검사
+      - name: Windows 한글 경로 설치와 업데이트 및 앱 실행과 제거 검사
+        timeout-minutes: 10
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -132,6 +144,10 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "NSIS exit $($install.ExitCode)" }
           node scripts/smoke-bundle.mjs "$dir"
           if ($LASTEXITCODE -ne 0) { throw 'Packaged app failed' }
+          $update = Start-Process -FilePath $setup -ArgumentList "/S /UPDATE /D=$dir" -Wait -PassThru
+          if ($update.ExitCode -ne 0) { throw "NSIS update exit $($update.ExitCode)" }
+          node scripts/smoke-bundle.mjs "$dir"
+          if ($LASTEXITCODE -ne 0) { throw 'Updated app failed' }
           $remove = Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           if ($remove.ExitCode -ne 0 -or (Test-Path "$dir\knowledge-local.exe")) { throw 'Removal failed' }
       - name: 설치 파일의 SHA-256 생성
@@ -141,9 +157,12 @@ jobs:
           node --input-type=module - "${{ matrix.installer }}" <<'JS'
           import { readFileSync, writeFileSync } from 'node:fs'
           import { createHash } from 'node:crypto'
-          const file = process.argv[2]
-          const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
-          writeFileSync(file + '.sha256', hash + '  ' + file + '\n')
+          const files = [process.argv[2]]
+          if (process.platform === 'darwin') files.push('Knowledge-Local-arm64.app.tar.gz')
+          for (const file of files) {
+            const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
+            writeFileSync(file + '.sha256', hash + '  ' + file + '\n')
+          }
           JS
       - name: 검증된 설치 파일과 체크섬 보관
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -152,6 +171,7 @@ jobs:
           path: |
             target/distribution/${{ matrix.installer }}
             target/distribution/${{ matrix.installer }}.sha256
+            target/distribution/Knowledge-Local-arm64.app.tar.gz*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -269,6 +289,14 @@ jobs:
           pattern: Knowledge-Local-*
           merge-multiple: true
           path: installers
+      - name: 업데이트 도구 준비
+        if: steps.merged.outputs.pr
+        run: npm ci --ignore-scripts
+      - name: 업데이트 파일과 버전 서명
+        if: steps.merged.outputs.pr
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.KL_UPDATER_PRIVATE_KEY }}
+        run: node scripts/sign-updates.mjs
       - name: SHA-256 검증 후 GitHub Releases에 게시
         if: steps.merged.outputs.pr
         env:

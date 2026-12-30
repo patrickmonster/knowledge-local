@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArchiveRestore, Copy, DatabaseBackup, Download, Gauge, HardDrive, Keyboard, Monitor, Plug, RefreshCw, Settings2 } from 'lucide-react';
 import { dispatch, errorMessage, performanceModes, type Language, type PerformanceMode, type Project, type Settings as UserSettings, type Theme } from '../api';
 import { ErrorText, Loading, useActions, useResource } from '../components/ui';
+import { Updates, type useUpdates } from './Updates';
 import { OAuthSettings } from './OAuth';
 import { useLanguage } from '../i18n';
 import { clientFiles, mcpConfig, type Client, type Transport } from './mcp-config';
@@ -30,7 +31,8 @@ async function copyText(value: string) {
   }
 }
 
-export function Settings({ settings, onSettings, onRestore }: {
+export function Settings({ settings, onSettings, onRestore, updates }: {
+  updates: ReturnType<typeof useUpdates>;
   settings: UserSettings; onSettings: (settings: UserSettings) => void; onRestore: () => Promise<void>;
 }) {
   const { t, date, language } = useLanguage();
@@ -130,6 +132,7 @@ export function Settings({ settings, onSettings, onRestore }: {
         }} />}
       </div>
     </section>
+    <Updates state={updates} disabled={Boolean(busy) || download} />
     <PerformanceSettings settings={settings} disabled={Boolean(busy)} onSave={(patch) => update(patch, true)} />
     <section className="settings-card">
       <h2><HardDrive size={18} />{t('embedding')}</h2>

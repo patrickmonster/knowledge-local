@@ -49,6 +49,11 @@ test.beforeEach(async ({ page }) => {
           case 'get_settings': return settings;
           case 'save_settings': settings = { ...settings, ...args }; return settings;
           case 'get_embedding_status': return { ready: false, message: '모델 준비 필요', model_dir: 'C:\\모델' };
+          case 'app_version': return { version: '0.2.10', installed: true };
+          case 'check_update':
+            if (local.nextUpdate === 'offline') throw Error('offline');
+            return local.nextUpdate ?? null;
+          case 'install_update': throw Error('signature rejected');
           case 'get_autostart': return false;
           case 'get_search_stats': return { searches: 0, failed: 0, helpful: 0, avg_ms: 0, p95_ms: 0 };
           case 'quality_report': {
@@ -282,4 +287,40 @@ test('연결 요청을 승인하고 작업 이력을 수정·삭제한다', asyn
   const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
   expect(requests.find((request) => request.op === 'decide_oauth')?.args).toEqual({ id: 'request', approve: true });
   expect(requests.find((request) => request.op === 'save_entry')?.args.revision).toBe(2);
+});
+
+test('자동 확인, 설치 취소와 실패, 자동 확인 해제 후 수동 확인', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { nextUpdate: '0.2.11' }); });
+  await page.goto('/');
+  await page.getByRole('button', { name: '새 버전 · v0.2.11' }).click();
+  await expect(page.getByText('앱 업데이트 · v0.2.10')).toBeVisible();
+  const install = page.getByRole('button', { name: '설치 후 재시작', exact: true });
+  await install.click();
+  await page.getByRole('button', { name: '취소', exact: true }).click();
+  const requests = () => page.evaluate(() => (window as unknown as { testRequests: { op: string; args: unknown }[] }).testRequests);
+  expect((await requests()).some(({ op }) => op === 'install_update')).toBe(false);
+  await install.click();
+  await page.getByRole('dialog').getByRole('button', { name: '설치 후 재시작' }).click();
+  await expect(page.getByText(/업데이트하지 못했습니다/)).toBeVisible();
+  expect(await requests()).toContainEqual({ op: 'install_update', args: { version: '0.2.11' } });
+  await page.getByRole('switch', { name: '자동으로 업데이트 확인' }).click();
+  await page.reload();
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await expect(page.getByRole('switch', { name: '자동으로 업데이트 확인' })).not.toBeChecked();
+  expect((await requests()).some(({ op }) => op === 'check_update')).toBe(false);
+  await page.evaluate(() => { Object.assign(window, { nextUpdate: null }); });
+  await page.getByRole('button', { name: '업데이트 확인', exact: true }).click();
+  await expect(page.getByText('최신 버전입니다.')).toBeVisible();
+});
+
+test('시작 시 업데이트 서버가 응답하지 않아도 앱을 사용할 수 있고 6시간 후 재확인한다', async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => { Object.assign(window, { nextUpdate: 'offline' }); });
+  await page.goto('/');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  await expect(page.getByText(/새 버전을 확인할 수 없습니다/)).toBeVisible();
+  await page.evaluate(() => { Object.assign(window, { nextUpdate: '0.2.12' }); });
+  await page.clock.fastForward(6 * 60 * 60 * 1000);
+  await expect(page.getByText('새 버전 · v0.2.12')).toBeVisible();
+  await expect(page.getByText(/새 버전을 확인할 수 없습니다/)).toHaveCount(0);
 });
