@@ -25,10 +25,12 @@ KL_OFFLINE=1 npm run package -- x86_64-pc-windows-gnu
 
 1. macOS DMG와 WebView2를 포함한 Windows 설치판을 `target/distribution/Offline`에 모은다. Windows PowerShell에서는 `$env:KL_OFFLINE='1'`을 지정하고 `npm run package`를 실행한다.
 2. [임베딩 모델](EMBEDDING.md)의 파일 4개를 담은 디렉터리를 KL_TEST_MODEL에, Microsoft Visual C++ x64 재배포 실행 파일 경로를 KL_VC_REDIST에 지정한다. 해시가 바뀐 배포 파일은 출처와 서명을 먼저 확인하고 고정값을 검토한다.
-3. 루트에서 `node scripts/offline.mjs`를 실행한다. 원본 파일의 SHA-256을 대조하고 모델과 런타임, 설치 스크립트를 복사한다.
+3. 루트에서 `node scripts/offline.mjs`를 실행한다. 또는 `node scripts/offline.mjs --fetch`로 앞 단계의 파일을 공식 배포처에서 자동으로 받는다. 원본 파일의 SHA-256을 대조하고 모델과 런타임, 설치 스크립트를 복사한다.
 4. macOS에서 `cd target/distribution && zip -0 -r Knowledge-Offline-macOS-Windows.zip Offline`으로 실행 권한을 보존한다. ZIP을 검사하고 설치본과 함께 SHA-256 목록을 보관한다.
 
-공개 배포 전에는 Apple Developer ID 서명과 공증, Windows 코드 서명, 구성 요소별 라이선스 및 재배포 조건을 확인한다. 제품 서명이 적용된 ONNX 바이너리는 빌드 시 허용 해시와도 일치해야 한다.
+이번 배포에서는 macOS 실행용 로컬 서명만 적용하며 Apple 공증이나 Windows 코드 서명은 하지 않는다. 구성 요소별 라이선스 및 재배포 조건은 그대로 적용된다. 제품 서명이 적용된 ONNX 바이너리는 빌드 시 허용 해시와도 일치해야 한다.
+
+Windows 설치 스크립트는 x64 아키텍처와 사용자 데이터 드라이브 여유 공간 3 GiB, VC++ 설치 파일과 모델 해시를 확인한다. 설치 시 `/S`를 붙이면 현재 사용자의 `%LOCALAPPDATA%\Programs\Knowledge Local`에 무인 설치한다. 제거할 때 사용자 모델과 DB는 유지한다.
 
 ## GitHub Actions
 
@@ -36,6 +38,7 @@ KL_OFFLINE=1 npm run package -- x86_64-pc-windows-gnu
 
 - macOS-arm64 작업은 Apple Silicon에서 앱을 빌드하고 DMG를 마운트한 뒤 서명과 내장 브리지를 확인한다.
 - Windows-x64 작업은 MSVC로 네이티브 빌드하고 임시 한글 경로에 NSIS 설치 파일을 실행한 뒤 브리지 동작과 제거를 확인한다.
+- PR 이외의 빌드에서는 WebView2 포함 설치 파일도 생성한다. `Windows-offline-test-input`은 다음 검사에 전달할 파일로 하루 보관하며 모델과 설치 스크립트가 빠져 있다. 새 Windows Server 러너가 모델과 VC++을 준비한 뒤 설치 프로그램·앱·브리지의 인터넷 통신을 제한하고 설치, 자동 실행 설정, 창 숨김과 복원, CPU 추론, 제거와 재설치를 검사한다.
 - 각 작업은 프런트엔드, Rust, HTTP 및 두 stdio 연결을 검사한다. 한쪽이 실패해도 다른 쪽은 계속 실행한다.
 - GitHub의 Actions에서 실행 내역을 열고 **Artifacts**의 **Knowledge-Local-macOS-arm64** 또는 **Knowledge-Local-Windows-x64**를 선택한다. 압축을 풀면 일반 설치 파일과 SHA-256 체크섬이 있다. 보관 기간은 14일이다.
 - 저장소에는 소스와 잠금 파일을 보관한다. 기본 워크플로는 오프라인 대용량 모델을 업로드하거나 GitHub Release를 발행하지 않는다. GitHub의 Windows Server 러너에서 성공한 결과도 Windows 10/11 일반 사용자 인수 시험과 구분해 기록한다.

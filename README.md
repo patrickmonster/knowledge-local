@@ -15,7 +15,7 @@ GitHub에서 **Actions → Desktop → 해당 실행 → Artifacts**를 열고 M
 
 일반 설치본에는 대용량 모델이 없습니다. 문서 관리와 키워드 검색은 바로 사용할 수 있습니다. 의미 검색은 설정에서 **모델 다운로드**를 눌러 [BGE-M3 고정 버전](https://huggingface.co/BAAI/bge-m3/tree/5617a9f61b028005a4858fdac845db406aefb181/onnx)을 한 번 받은 후 사용합니다. Windows에 [Visual C++ x64 런타임](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)이나 WebView2가 없다면 오프라인 설치본을 권장합니다.
 
-현재 macOS 빌드는 로컬 서명이며 Apple 공증을 받지 않았습니다. Windows 설치본은 서명되지 않았습니다. 출처가 불분명하거나 SHA-256이 일치하지 않는 파일은 실행하지 마세요. Windows는 교차 빌드와 패키지 검사를 마쳤으며 실제 설치 검증이 남아 있습니다. [검증 기록](docs/TEST_PLAN.md)을 참고하세요.
+현재 macOS 빌드는 로컬 서명이며 Apple 공증을 받지 않았습니다. Windows 설치본은 서명되지 않았습니다. 처음 실행할 때 Gatekeeper나 SmartScreen 경고가 나타날 수 있습니다. 출처가 불분명하거나 SHA-256이 일치하지 않는 파일은 실행하지 마세요. Windows Server에서 설치와 실행, 제거를 검증했습니다. 개발 도구가 없는 Windows 10/11 일반 계정에서의 확인은 남아 있습니다. [검증 기록](docs/TEST_PLAN.md)을 참고하세요.
 
 1. 앱을 열고 프로젝트 추가에서 로컬 폴더를 선택합니다. 색인이 끝나면 검색과 그래프에서 파일과 심볼을 탐색합니다.
 2. 문서를 만들고 태그와 링크를 추가합니다. 버전 이력과 휴지통에서 이전 내용을 복원할 수 있습니다.

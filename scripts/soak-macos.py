@@ -144,8 +144,9 @@ def measure(args, binary, output, workspace):
         finally:
             if process.returncode is None:
                 process.kill()
-                _, status, _ = os.wait4(process.pid, 0)
-                process.returncode = os.waitstatus_to_exitcode(status)
+                if process.returncode is None:
+                    _, status, _ = os.wait4(process.pid, 0)
+                    process.returncode = os.waitstatus_to_exitcode(status)
 
     if process.returncode != 0:
         raise RuntimeError(f"엔진 부하가 종료 코드 {process.returncode}로 실패했습니다 ({output / 'errors.log'})")

@@ -124,7 +124,7 @@ store.prepare('INSERT INTO projects(id,name,path) VALUES(?,?,?)').run('one','테
 store.prepare('INSERT INTO project_paths(project_id,path) VALUES(?,?)').run('one',canonical)
 store.close()
 writeFileSync(join(root,'access.json'), JSON.stringify({read_only:false,project_id:'one'}))
-let task
+let task, memory
 for (const first of [true,false]) {
   if (!first) install()
   await withApp(true,async call=>{
@@ -132,18 +132,27 @@ for (const first of [true,false]) {
     if(first) {
       await invoke('create_document',{title:'계정 보안',body:'로그인 비밀번호를 재설정하는 방법'})
       await invoke('create_document',{title:'여름 여행',body:'바다에서 수영하는 즐거운 휴가'})
+      memory=await invoke('save_memory',{title:'인수 점검',body:'한글 폴더 재설치 후에도 이 기록을 유지한다.'})
       task=await invoke('start_task',{title:'계정 검증',request_key:'account'})
       await invoke('finish_task',{id:task.id,body:'인수 확인 완료'})
     } else {
-      assert.equal((await invoke('get_task_run',{id:task.id})).status,'completed')
+      const restored=await invoke('get_task_run',{id:task.id})
+      assert.equal(restored.status,'completed')
+      assert.equal(restored.body,'인수 확인 완료')
     }
+    const context=await invoke('get_task_context',{id:task.id})
+    assert.ok(context.context.sources.some(item=>item.id===memory.id && item.excerpt==='한글 폴더 재설치 후에도 이 기록을 유지한다.'))
     await eventually(async()=>{
       const status=await invoke('get_index_status')
       if (status?.state==='failed') throw Error(JSON.stringify(status))
-      return status?.state==='ready' && status.documents>=3 && status.symbols>=1
+      return status?.state==='ready' && status.documents>=4 && status.symbols>=1 && status.nodes>=1
     },'한글 경로와 문서 색인',180)
     const hits=await invoke('search_knowledge',{mode:'semantic',query:'How to reset my password?'})
     assert.equal(hits.items[0]?.title,'계정 보안')
+    for (const mode of ['keyword','hybrid','graph']) {
+      const result=await invoke('search_knowledge',{mode,query:'계정 보안'})
+      assert.ok(result.items.some(item=>item.title==='계정 보안'),mode)
+    }
     const status=await call('get_embedding_status')
     assert.ok(status.ready && status.loaded)
     console.log(first?'최초 설치':'재설치', '실제 CPU 모델, 영한 검색 1위, 한글 파일 및 작업 기록 확인')

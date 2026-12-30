@@ -86,6 +86,18 @@ exit /b 1
 await writeFile(join(out,'Install-macOS.command'),`#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+if [ "$(uname -m)" != arm64 ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]; then
+  echo "Apple Silicon Mac이 필요합니다." >&2
+  exit 1
+fi
+test -f "Knowledge-Local-arm64.dmg"
+if [ "$(df -Pk "$HOME" | awk 'END {print $4}')" -lt 3145728 ]; then
+  echo "사용자 폴더에 3 GiB 이상의 여유 공간이 필요합니다." >&2
+  exit 1
+fi
+shasum -a 256 -c - <<'DIGESTS'
+${Object.entries(files).map(([file,hash]) => hash+'  bge-m3/'+file).join('\n')}
+DIGESTS
 dest="$HOME/Library/Application Support/Knowledge Local/models/bge-m3"
 mkdir -p "$dest"
 cp bge-m3/model.onnx bge-m3/model.onnx_data bge-m3/tokenizer.json bge-m3/Constant_7_attr__value bge-m3/manifest.json "$dest/"

@@ -176,6 +176,24 @@ def claude_discovery(executable, environment, project, token):
     print(f"Claude Code {version}: Streamable HTTP 연결 확인", flush=True)
 
 
+def cursor_discovery(executable, environment, project, token, bridge):
+    config = Path(environment["HOME"]) / ".cursor"
+    config.mkdir()
+    env = {**environment, "CURSOR_CONFIG_DIR": str(config), "NO_COLOR": "1",
+           "XDG_CONFIG_HOME": str(config.parent / ".config")}
+    version = local_cli([executable, "--version"], env, project)
+    for transport, options in [
+        ("stdio", {"command": "/usr/bin/env", "args": [str(bridge)]}),
+        ("HTTP", {"url": URL, "headers": {"Authorization": "Bearer " + token}}),
+    ]:
+        (config / "mcp.json").write_text(json.dumps({"mcpServers": {SERVER: options}}), encoding="utf-8")
+        listing = local_cli([executable, "mcp", "list-tools", SERVER], env, project)
+        tools = {line[2:].split(" ", 1)[0] for line in listing.splitlines() if line.startswith("- ")}
+        ensure({"list_projects", "get_task_run", "start_task", "finish_task"} <= tools,
+               f"Cursor {transport} 도구 목록이 일치하지 않는다.")
+        print(f"Cursor CLI {version} {transport} 도구 {len(tools)}개 검색", flush=True)
+
+
 def prepare_fixture(app, project, data):
     for _ in range(100):
         if app.poll() is not None:
@@ -197,7 +215,71 @@ def prepare_fixture(app, project, data):
     return (data / "mcp.key").read_text(encoding="utf-8").strip()
 
 
-def verify_handoff(codex, bridge, environment, directory, project):
+def claude_resume(executable, environment, project, record):
+    """모델의 도구 선택만 고정한다. HTTP 연결과 도구 실행은 실제 Claude Code가 수행한다."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    tool = f"mcp__{SERVER}__resume_task"
+    calls = []
+
+    class Fixture(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.headers.get("x-api-key") != "local-test-only" or not self.path.startswith("/v1/messages") or tool not in {t.get("name") for t in body.get("tools", [])}:
+                self.send_error(400)
+                return
+            results = [item for msg in body["messages"] if isinstance(msg["content"], list)
+                       for item in msg["content"] if item.get("tool_use_id") == "toolu_handoff"]
+            if results:
+                calls.append(not results[0].get("is_error", False))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            def event(name, **payload):
+                data = json.dumps({"type": name, **payload})
+                self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+
+            message = dict(id="msg_done" if results else "msg_call", type="message", role="assistant",
+                           content=[], model=body["model"], stop_reason=None, stop_sequence=None,
+                           usage={"input_tokens": 1, "output_tokens": 1})
+            event("message_start", message=message)
+            if results:
+                event("content_block_start", index=0, content_block=dict(type="text", text=""))
+                event("content_block_delta", index=0, delta=dict(type="text_delta", text="done"))
+            else:
+                event("content_block_start", index=0, content_block=dict(type="tool_use", id="toolu_handoff", name=tool, input={}))
+                event("content_block_delta", index=0, delta=dict(type="input_json_delta", partial_json=json.dumps(record)))
+            event("content_block_stop", index=0)
+            event("message_delta", delta=dict(stop_reason="end_turn" if results else "tool_use", stop_sequence=None),
+                  usage={"output_tokens": 2})
+            event("message_stop")
+
+    with HTTPServer(("127.0.0.1", 0), Fixture) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {**environment, "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
+                   "ANTHROPIC_API_KEY": "local-test-only", "ENABLE_TOOL_SEARCH": "false"}
+            config = Path(environment["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+            command = [executable, "-p", "Resume the synthetic local task.", "--no-session-persistence",
+                       "--strict-mcp-config", "--mcp-config", str(config), "--tools", "", "--allowedTools", tool,
+                       "--permission-mode", "dontAsk", "--max-turns", "3"]
+            local_cli(command, env, project)
+            ensure(calls == [True], "Claude Code의 HTTP 작업 재개 실패")
+        finally:
+            server.shutdown()
+            thread.join()
+    print("Claude Code HTTP 작업 재개 확인 (로컬 모델 응답 고정)", flush=True)
+
+
+def verify_handoff(codex, claude, bridge, environment, directory, project):
     common = f"[mcp_servers.{SERVER}]\n"
     stdio = common + "command = " + json.dumps(str(bridge)) + "\n"
     http = common + f'url = "{URL}"\nbearer_token_env_var = "KL_SMOKE_MCP_TOKEN"\n'
@@ -214,19 +296,19 @@ def verify_handoff(codex, bridge, environment, directory, project):
         print(f"Codex stdio: 도구 {client[2]}개 검색 및 작업 시작", flush=True)
 
     record = {"project_id": PROJECT, "id": started["id"]}
+    claude_resume(claude, environment, project, record)
     with codex_client(codex, environment, project, directory / "codex-http", http) as client:
         ensure(client[1] != initial_thread, "서로 다른 Codex 로컬 스레드가 필요하다.")
         context = call(client, "get_task_context", **record)
         sources = context["context"]["sources"]
         ensure(any(source["id"] == memory["id"] and source["excerpt"] == MEMORY for source in sources),
                "HTTP에서 시작 작업의 저장된 맥락을 찾지 못했다.")
-        before_resume = call(client, "get_task_run", **record)
-        ensure(before_resume["body"] == OBJECTIVE, "HTTP에서 작업 목적을 복구하지 못했다.")
-        resumed = call(client, "resume_task", **record)
+        resumed = call(client, "get_task_run", **record)
+        ensure(resumed["body"] == OBJECTIVE, "HTTP에서 작업 목적을 복구하지 못했다.")
         ensure(resumed["id"] == started["id"] and resumed["session_id"] != started["session_id"], "작업 인계 세션이 갱신되지 않았다.")
         done = call(client, "finish_task", **record, body=OUTCOME)
         ensure(done["status"] == "completed" and done["body"] == OUTCOME, "HTTP 작업 종료 결과가 일치하지 않는다.")
-        print(f"Codex Streamable HTTP: 도구 {client[2]}개 검색, 맥락 조회·재개·완료", flush=True)
+        print(f"Codex Streamable HTTP: 도구 {client[2]}개 검색, 맥락 조회·인계 확인·완료", flush=True)
 
     with codex_client(codex, environment, project, directory / "codex-readback", stdio) as client:
         saved = call(client, "get_task_run", **record)
@@ -238,6 +320,7 @@ def verify_handoff(codex, bridge, environment, directory, project):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cursor", type=Path, help="Cursor CLI 실행 파일 경로")
     parser.add_argument("--bundle", type=Path, default=BUNDLE, help="이미 빌드된 macOS .app 경로")
     options = parser.parse_args()
     macos = options.bundle.resolve() / "Contents/MacOS"
@@ -263,7 +346,9 @@ def main():
         with process([app, "--background"], environment, project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as native:
             token = prepare_fixture(native, project, data)
             claude_discovery(claude, environment, project, token)
-            verify_handoff(codex, bridge, {**environment, "KL_SMOKE_MCP_TOKEN": token}, directory, project)
+            if options.cursor:
+                cursor_discovery(options.cursor.absolute(), environment, project, token, bridge)
+            verify_handoff(codex, claude, bridge, {**environment, "KL_SMOKE_MCP_TOKEN": token}, directory, project)
 
 
 if __name__ == "__main__":

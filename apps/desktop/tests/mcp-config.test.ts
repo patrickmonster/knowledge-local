@@ -10,6 +10,13 @@ const status: McpStatus = {
 };
 
 describe('MCP 연결 설정', () => {
+  it('Cursor stdio에 공백이 포함된 macOS 브리지 경로를 한 인자로 전달한다', () => {
+    const bridge = '/Applications/Knowledge Local.app/Contents/MacOS/knowledge-mcp';
+    const config = (path: string) => JSON.parse(mcpConfig('Cursor', 'stdio', { ...status, bridge: path })).mcpServers.knowledge_local;
+    expect(config(bridge)).toEqual({ command: '/usr/bin/env', args: [bridge] });
+    expect(config(status.bridge)).toEqual({ command: status.bridge, args: [] });
+  });
+
   it('Codex TOML 명령에 Windows 경로를 이스케이프한다', () => {
     expect(mcpConfig('Codex', 'stdio', status)).toBe('[mcp_servers.knowledge_local]\ncommand = ' + JSON.stringify(status.bridge));
   });
