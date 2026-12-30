@@ -1,10 +1,8 @@
 // GitHub의 일회용 Windows 러너에서만 실제 설치판을 구동한다.
 // 이 테스트는 전용 사용자 프로필에 합성 프로젝트를 만들고 앱을 제거·재설치한다.
 import { execFileSync, spawn } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { get } from 'node:http'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { join, resolve, toNamespacedPath } from 'node:path'
@@ -12,7 +10,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
 assert.ok(process.platform === 'win32' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.env.GITHUB_ACTIONS === 'true')
-const { chromium } = createRequire(new URL('../apps/desktop/package.json', import.meta.url))('@playwright/test')
 const root = join(process.env.LOCALAPPDATA, 'Knowledge Local')
 const db = join(root, 'knowledge.db')
 const dir = join(process.env.LOCALAPPDATA, 'Programs', 'Knowledge Local')
@@ -60,7 +57,7 @@ async function withApp(background, body) {
   const args = background ? ['--background'] : []
   const proc = spawn(exe,args,{cwd:dir,stdio:'ignore',env:background ? env : {
     ...env, WEBVIEW2_USER_DATA_FOLDER:join(process.env.RUNNER_TEMP,'WebView2Acceptance'),
-    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9222 --disable-background-networking'
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--force-renderer-accessibility --disable-background-networking'
   }})
   const stopped = once(proc,'exit')
   let bridge
@@ -161,30 +158,60 @@ if (step==='install') {
   throw Error('검사 단계 누락')
 }
 
-async function checkWindow(call,proc){
-  assert.equal((await call('get_embedding_status')).ready,true)
-  // MainWindowHandle은 창을 숨긴 뒤 다른 보조 창을 반환할 수 있어 최초의 핸들을 추적한다.
-  const win32=String.raw`
+// Windows 기본 접근성 API로 실제 설치판을 검사한다. 앱에 디버깅 포트를 열지 않는다.
+function desktopControl(proc,operation) {
+  const command=String.raw`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class WindowCheck {
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint process);
+  public delegate bool Visitor(IntPtr hwnd,IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Visitor proc,IntPtr data);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint process);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder name,int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder name,int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr w,IntPtr l);
+  public static IntPtr MainWindow(uint pid) {
+    IntPtr match=IntPtr.Zero;
+    EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
+      uint owner;
+      GetWindowThreadProcessId(hwnd,out owner);
+      if(owner!=pid) return true;
+      var name=new StringBuilder(128);
+      var cls=new StringBuilder(128);
+      GetWindowText(hwnd,name,128);
+      GetClassName(hwnd,cls,128);
+      bool visible=IsWindowVisible(hwnd);
+      Console.Error.WriteLine("App window {0} {1} {2} {3}",hwnd,cls,name,visible);
+      if(visible && name.ToString()=="Knowledge Local") match=hwnd;
+      return true;
+    },IntPtr.Zero);
+    return match;
+  }
 }
 '@
+${operation}
 `
-  const handle=script(win32+`
-    $hwnd=[WindowCheck]::FindWindow($null,'Knowledge Local')
-    [uint32]$owner=0
-    [void][WindowCheck]::GetWindowThreadProcessId($hwnd,[ref]$owner)
-    if ($owner -ne ${proc.pid} -or ![WindowCheck]::IsWindowVisible($hwnd)) { throw '앱 창을 찾을 수 없습니다' }
-    if (![WindowCheck]::PostMessage($hwnd,16,0,0)) { throw '창 닫기 실패' }
+  const { SystemRoot }=process.env
+  return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],{
+    encoding:'utf8',timeout:60000,stdio:['ignore','pipe','inherit'],
+    env:{...env,PSModulePath:join(SystemRoot,'System32/WindowsPowerShell/v1.0/Modules'),KL_WINDOW_PID:String(proc.pid)}
+  }).trim()
+}
+
+async function checkWindow(call,proc) {
+  const handle=desktopControl(proc,`
+    $hwnd=[WindowCheck]::MainWindow([uint32]$env:KL_WINDOW_PID)
+    if ($hwnd -eq [IntPtr]::Zero) { throw 'No visible app window' }
+    if (![WindowCheck]::PostMessage($hwnd,16,0,0)) { throw 'WM_CLOSE failed' }
     $hwnd.ToInt64()`)
   assert.match(handle,/^\d+$/)
-  const visible=()=>script(win32+`[WindowCheck]::IsWindowVisible([IntPtr]${handle})`)==='True'
+  const visible=()=>desktopControl(proc,`[WindowCheck]::IsWindowVisible([IntPtr]${handle})`)==='True'
   await eventually(()=>!visible(),'트레이로 숨김',20)
   await call('list_projects')
   const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore',timeout:30000})
@@ -195,39 +222,43 @@ public static class WindowCheck {
 
 async function checkStartup(call,proc) {
   assert.equal((await call('get_embedding_status')).ready,true)
-  // CDP는 로컬 HTTP 요청의 헤더에 따라 브라우저에서 접근을 거부할 수 있다.
-  let diagnostic='응답 없음'
-  const cdp='http://127.0.0.1:9222'
-  try {
-    await eventually(()=>new Promise(resolve=>{
-      const req=get(cdp+'/json/version',res=>{
-        res.resume()
-        diagnostic=String(res.statusCode)
-        resolve(res.statusCode===200)
-      })
-      req.setTimeout(2000,()=>req.destroy())
-      req.on('error',error=>{diagnostic=error.code;resolve(false)})
-    }),'테스트 웹뷰',25)
-  } catch(error) {
-    console.error('웹뷰 진단',diagnostic,script(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object ParentProcessId -eq ${proc.pid} | ForEach-Object { [regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value }`))
-    throw error
-  }
-  const browser=await chromium.connectOverCDP(cdp,{timeout:30000})
-  try {
-    const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
-    page.setDefaultTimeout(15000)
-    console.log('앱의 웹뷰 연결 확인')
-    await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
-    const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
-    await toggle.waitFor({timeout:15000})
-    assert.equal(await toggle.isChecked(),false)
-    await toggle.click()
-    const value=await eventually(startup,'자동 실행 등록')
-    assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
-    await toggle.click()
-    await eventually(()=>!startup(),'자동 실행 해제')
-    console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
-  } finally {
-    await bounded(browser.close(),'웹뷰 연결 해제')
-  }
+  const toggle=()=>desktopControl(proc,String.raw`
+    $hwnd=[WindowCheck]::MainWindow([uint32]$env:KL_WINDOW_PID)
+    if ($hwnd -eq [IntPtr]::Zero) { throw 'No visible app window' }
+    $root=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    function Find-Item($pattern,$actionType) {
+      $items=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+      foreach ($item in $items) {
+        $available=$null
+        if ($item.Current.Name -match $pattern -and $item.TryGetCurrentPattern($actionType,[ref]$available)) { return $item }
+      }
+    }
+    for ($i=0;$i -lt 30;$i++){
+      $switch=Find-Item '^(로그인 시 앱 실행|Launch at sign-in)$' ([Windows.Automation.TogglePattern]::Pattern)
+      if ($switch -and $switch.Current.IsEnabled) {
+        $action=$null
+        if ($switch.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$action)) {
+          $action.Toggle()
+          return
+        }
+      }
+      if (!$opened) {
+        $button=Find-Item '^(설정|Settings)$' ([Windows.Automation.InvokePattern]::Pattern)
+        if ($button) {
+          $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          $opened=$true
+        }
+      }
+      Start-Sleep -Milliseconds 400
+    }
+    $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+      Select-Object -First 12 | ForEach-Object { [Console]::Error.WriteLine($_.Current.ControlType.ProgrammaticName+' '+$_.Current.Name) }
+    throw 'Settings control unavailable'`)
+  assert.equal(startup(),'')
+  toggle()
+  const value=await eventually(startup,'자동 실행 등록')
+  assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
+  toggle()
+  await eventually(()=>!startup(),'자동 실행 해제')
+  console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
 }
