@@ -202,6 +202,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         true,
     ),
     (
+        "import_project",
+        "이 PC의 가져오기 JSON 파일(절대 경로)을 문서와 항목이 없는 프로젝트에 가져옴",
+        "project_id* path*",
+        true,
+    ),
+    (
         "resolve_project",
         "경로 또는 원격 저장소로 식별. 여러 후보이면 직접 선택",
         "path repository project_id",
@@ -467,6 +473,21 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
     ])
 }
 
+/// 앱의 파일 선택 가져오기와 같은 제한을 적용한다. 파일 내용은 오류에 담지 않는다.
+fn read_import(path: &Path) -> Result<Value> {
+    ensure!(path.is_absolute(), "가져올 파일의 절대 경로가 필요합니다");
+    let meta = path
+        .symlink_metadata()
+        .context("가져올 파일을 찾을 수 없습니다")?;
+    ensure!(
+        meta.is_file() && meta.len() <= 128 * 1024 * 1024,
+        "128MB 이하 일반 파일을 선택해주세요"
+    );
+    serde_json::from_slice(&fs::read(path)?)
+        .ok()
+        .context("JSON 형식의 가져오기 파일이 아닙니다")
+}
+
 /// 항목 도구의 이름에서 동작과 항목 종류를 정한다.
 fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
     let (verb, noun) = match name {
@@ -613,6 +634,12 @@ impl Host {
             );
         }
         let mut op = op;
+        if name == "import_project" {
+            args["data"] = read_import(Path::new(args["path"].as_str().unwrap_or_default()))?;
+            args.as_object_mut()
+                .context("객체 인자가 필요합니다")?
+                .remove("path");
+        }
         if name == "update_document" {
             let current = self.0.store.call("get_document", args.clone()).await?;
             fill(&mut args, &current);

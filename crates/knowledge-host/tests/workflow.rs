@@ -144,6 +144,40 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
             .await
             .is_err()
     );
+    // 내보낸 파일을 에이전트가 빈 프로젝트에 가져온다.
+    let c = root.join("가져올 프로젝트");
+    fs::create_dir_all(&c)?;
+    let empty = h.register(c).await?;
+    let bundle = root.join("bundle.json");
+    let data = h
+        .dispatch("export_project", json!({"project_id":id}))
+        .await?;
+    fs::write(&bundle, serde_json::to_vec(&data)?)?;
+    h.dispatch(
+        "set_mcp_access",
+        json!({"read_only":false,"project_id":null}),
+    )
+    .await?;
+    let imported = h
+        .tool(
+            "import_project",
+            json!({"project_id":empty["id"],"path":bundle}),
+        )
+        .await?;
+    assert_eq!(
+        imported["document_count"],
+        data["documents"].as_array().unwrap().len()
+    );
+    assert!(
+        h.tool(
+            "import_project",
+            json!({"project_id":empty["id"],"path":bundle}),
+        )
+        .await
+        .is_err()
+    );
+    h.dispatch("set_mcp_access", json!({"read_only":false,"project_id":id}))
+        .await?;
     for hidden in ["create_oauth_client", "decide_oauth", "set_public_url"] {
         assert!(h.tool(hidden, json!({})).await.is_err(), "{hidden}");
     }
