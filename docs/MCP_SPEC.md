@@ -1,6 +1,22 @@
 # 로컬 MCP
 stdio 클라이언트는 knowledge-mcp를 인자 없이 실행한다. HTTP는 127.0.0.1:8765/mcp에만 바인딩한다. 인증 실패, 브라우저 Origin, 허가되지 않은 쓰기를 거부한다. list_projects로 ID를 얻고 search_knowledge에 project_id와 query를 전달한다. start_task 반환 id를 finish_task에 사용한다.
 
+## 에이전트에 요청할 수 있는 작업
+
+0.1.2 빌드의 기본 읽기 전용에서는 43개 도구를 제공한다. 쓰기를 허용하면 18개가 추가되어 총 61개가 된다. 아래 예시는 클라이언트에서 자연어로 요청할 수 있다.
+
+| 요청 예시 | 사용하는 도구 | 권한 |
+| --- | --- | --- |
+| 이 폴더에 적용되는 개발 규칙과 배포 절차를 찾아 줘 | `resolve_project`, `list_rules`, `list_skills`, `get_skill` | 읽기 |
+| 비밀번호 재설정 방법이 나온 문서를 근거와 함께 찾아 줘 | `search_knowledge`, `get_document` | 읽기 |
+| 로그인 함수를 바꾸면 어떤 코드가 영향을 받는지 알려 줘 | `search_symbols`, `get_callers`, `analyze_impact` | 읽기 |
+| 어제 작업의 목적과 진행 상태를 요약해 줘 | `list_task_runs`, `get_task_context`, `get_task_run` | 읽기 |
+| 검토할 내용을 할 일로 등록하고 막힌 부분을 이슈로 남겨 줘 | `create_todo`, `create_issue` | 쓰기 |
+| 결정 사항을 기억에 저장하고 작업 결과를 기록해 줘 | `save_memory`, `finish_task` | 쓰기 |
+| 이전 에이전트가 시작한 작업을 이어받아 줘 | `get_task_context`, `resume_task` | 쓰기 |
+
+규칙·스킬·프롬프트의 등록과 수정은 앱에서 한다. 작업 인계는 앱에 저장한 맥락과 작업 이력을 공유한다. 모델의 비공개 대화 전체가 자동으로 공유되지는 않는다. 이 서버는 셸 명령 실행이나 원본 소스 파일 덮어쓰기 도구를 제공하지 않는다. 외부 AI 서비스로 연결하면 그 클라이언트가 가져온 정보가 서비스에 전달될 수 있으므로 필요한 프로젝트만 허용한다.
+
 ## 연결 절차
 
 1. 앱에서 프로젝트를 등록한 다음 MCP 화면에서 접근 범위를 정한다. 처음에는 읽기 전용을 유지한다.
