@@ -1,0 +1,21 @@
+[package]
+name = "knowledge-host"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow = "1"
+knowledge-store = { path = "../knowledge-store" }
+knowledge-engine = { path = "../knowledge-engine" }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+rmcp = { version = "1.7", default-features = false, features = ["server", "transport-streamable-http-server"] }
+notify = "8"
+uuid = {version = "1", features = ["v4"]}
+knowledge-embedding = {path="../knowledge-embedding"}
+subtle = "2"
+directories = "6"
+tempfile = "3"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Authorization","Win32_Security_Cryptography","Win32_Foundation"] }

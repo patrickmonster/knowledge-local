@@ -1,0 +1,7 @@
+{
+  "name":"knowledge-local-build",
+  "private":true,
+  "type":"module",
+  "scripts":{"package":"node scripts/package.mjs","dev":"cd apps/desktop && tauri dev"},
+  "devDependencies":{"@tauri-apps/cli":"2.13.1"}
+}

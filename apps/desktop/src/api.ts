@@ -1,0 +1,171 @@
+import { invoke } from '@tauri-apps/api/core';
+
+export type Language = 'ko' | 'en';
+export type Theme = 'system' | 'light' | 'dark';
+export const performanceModes = ['power_saver', 'low_memory', 'balanced', 'high_performance', 'custom'] as const;
+export type PerformanceMode = typeof performanceModes[number];
+export type Project = {
+  id: string;
+  name: string;
+  path: string;
+  description?: string;
+  remote_url?: string;
+  git_remote?: string;
+  branch?: string;
+  git_branch?: string;
+  document_count?: number;
+};
+export type KnowledgeDocument = {
+  id: string;
+  project_id: string;
+  title: string;
+  body: string;
+  kind: string;
+  status: string;
+  tags: string[];
+  favorite?: boolean;
+  revision: number;
+  created_at?: string;
+  updated_at: string;
+};
+export type DocumentVersion = Pick<KnowledgeDocument, 'revision' | 'title' | 'body' | 'kind' | 'tags'> & {
+  created_at?: string;
+  updated_at?: string;
+  action?: string;
+};
+export const entryKinds = ['rule', 'skill', 'memory', 'prompt', 'todo', 'issue', 'decision', 'task'] as const;
+export type EntryKind = typeof entryKinds[number];
+export type Entry = {
+  id: string;
+  project_id: string;
+  kind: EntryKind;
+  title: string;
+  body: string;
+  status: string;
+  updated_at: string;
+};
+export type TaskEntry = Entry & { warnings?: unknown[]; blockers?: unknown[]; context?: unknown };
+export type Settings = {
+  language?: Language;
+  theme?: Theme;
+  backup_interval_hours?: number;
+  backup_retention?: number;
+  performance_mode?: PerformanceMode;
+  inference_threads?: number;
+  embedding_batch_size?: number;
+  [key: string]: unknown;
+};
+export type QualityDocument = Pick<KnowledgeDocument, 'id' | 'title' | 'revision'>;
+export type QualityReport = {
+  duplicate_documents: { count: number; documents: QualityDocument[] }[];
+  similar_documents?: { score: number; documents: QualityDocument[] }[];
+  stale_documents: (QualityDocument & { updated_at: string; review_at?: string | null; reason: string })[];
+  broken_links: { id: string; title: string; target: string; target_id?: string | null; reason: string }[];
+  decision_conflicts: { topic: string; count: number; decisions: (QualityDocument & { kind: 'document' | 'entry' })[] }[];
+};
+export type Backup = { name: string; path: string; size?: number; modified_at?: string };
+export type IndexStatus = {
+  files?: number;
+  symbols?: number;
+  nodes?: number;
+  edges?: number;
+  progress?: number;
+  error?: string;
+  state?: string;
+  indexed?: boolean;
+  status?: string;
+  indexed_at?: string;
+  updated_at?: string;
+};
+export type SearchMode = 'keyword' | 'semantic' | 'hybrid' | 'graph';
+export type SearchResult = {
+  id: string;
+  title: string;
+  body: string;
+  path?: string;
+  line?: number;
+  score?: number;
+  search_id?: string;
+  kind?: string;
+  source_type?: string;
+  source?: { document_id?: string; path?: string; line?: number; method?: string };
+  document_id?: string;
+  node_id?: string;
+  end_line?: number;
+};
+export type GraphNode = { id: string; label: string; kind: string; path?: string; line?: number; document_id?: string; signature?: string; documentation?: string };
+export type GraphEdge = { source: string; target: string; kind: string };
+export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
+export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
+export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; read_only?: boolean; project_id?: string | null };
+export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string };
+
+type ProjectArg = { project_id: string };
+type RecordArg = ProjectArg & { id: string; revision?: number };
+type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
+type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
+type Empty = Record<string, never>;
+
+// 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.
+type Operations = {
+  choose_project: [Empty, Project | null];
+  list_projects: [Empty, Project[]];
+  get_project: [ProjectArg, Project];
+  list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; limit?: number; offset?: number }, KnowledgeDocument[]];
+  get_document: [RecordArg, KnowledgeDocument];
+  save_document: [SaveDocumentArgs, KnowledgeDocument];
+  delete_document: [RecordArg, unknown];
+  restore_document: [RecordArg, KnowledgeDocument];
+  document_history: [RecordArg, DocumentVersion[]];
+  restore_version: [RecordArg & { revision: number; expected_revision?: number }, KnowledgeDocument];
+  list_tags: [ProjectArg, Array<{ tag: string; count: number }>];
+  get_document_links: [RecordArg, { links: KnowledgeDocument[]; backlinks: KnowledgeDocument[]; unresolved: string[]; explicit_link_ids?: string[] }];
+  link_documents: [RecordArg & { target_id: string }, unknown];
+  unlink_documents: [RecordArg & { target_id: string }, unknown];
+  list_entries: [ProjectArg & { kind: EntryKind; query?: string; limit?: number; offset?: number }, Entry[]];
+  get_entry: [RecordArg, Entry];
+  save_entry: [SaveEntryArgs, Entry];
+  delete_entry: [RecordArg, unknown];
+  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[] }, TaskEntry];
+  finish_task: [RecordArg & { body: string; status?: string }, TaskEntry];
+  resume_task: [RecordArg, TaskEntry];
+  get_task_run: [RecordArg, TaskEntry];
+  get_settings: [Empty, Settings];
+  save_settings: [Settings, Settings];
+  backup: [Empty, { path: string }];
+  list_backups: [Empty, Backup[]];
+  restore_backup: [{ name: string }, { path: string; safety_backup?: string }];
+  export_project: [ProjectArg, string | null];
+  import_project: [ProjectArg, Record<string, unknown> | null];
+  sync_guides: [ProjectArg, { files: string[] }];
+  index_project: [ProjectArg, IndexStatus];
+  get_index_status: [ProjectArg, IndexStatus | null];
+  pause_index: [ProjectArg, IndexStatus];
+  cancel_index: [ProjectArg, IndexStatus];
+  resume_index: [ProjectArg, IndexStatus];
+  get_search_stats: [ProjectArg, { searches: number; failed: number; helpful: number; avg_ms: number; p95_ms: number }];
+  quality_report: [ProjectArg, QualityReport];
+  submit_feedback: [ProjectArg & { search_id: string; helpful: boolean }, unknown];
+  search: [ProjectArg & { query: string; mode: SearchMode }, SearchResult[]];
+  import_graphify: [ProjectArg, IndexStatus | null];
+  get_graph: [ProjectArg & { query?: string; node_id?: string; depth?: number; limit?: number }, Graph];
+  analyze_impact: [ProjectArg & { node_id: string }, Impact];
+  get_mcp_status: [Empty, McpStatus];
+  set_mcp_access: [{ read_only: boolean; project_id: string | null }, unknown];
+  get_embedding_status: [Empty, EmbeddingStatus];
+  prepare_model: [Empty, unknown];
+  get_autostart: [Empty, boolean];
+  set_autostart: [{ enabled: boolean }, boolean];
+  get_file_context: [ProjectArg & { path: string; line?: number; limit?: number }, { path: string; nodes: GraphNode[]; chunks: SearchResult[] }];
+};
+
+export function dispatch<K extends keyof Operations>(op: K, args: Operations[K][0]): Promise<Operations[K][1]> {
+  return invoke('dispatch', { op, args });
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (error && typeof error === 'object' && 'message' in error) return String(error.message);
+  return String(error);
+}

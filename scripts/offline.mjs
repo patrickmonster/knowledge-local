@@ -1,0 +1,75 @@
+// 인터넷이 되는 빌드 시스템에서 미리 준비한 공식 파일로 두 OS의 공용 오프라인 폴더를 만든다.
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import { copyFile, mkdir, writeFile, chmod } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const out = fileURLToPath(new URL('../target/distribution/Offline/', import.meta.url))
+const src = process.env.KL_TEST_MODEL
+const vc = process.env.KL_VC_REDIST
+if (!src || !vc) throw new Error('KL_TEST_MODEL과 KL_VC_REDIST를 지정해주세요.')
+const dir = join(out, 'bge-m3')
+const files = {
+  'model.onnx': 'f84251230831afb359ab26d9fd37d5936d4d9bb5d1d5410e66442f630f24435b',
+  'model.onnx_data': '1eebfb28493f67bba03ce0ef64bfdc7fc5a3bd9d7493f818bb1d78cd798416b4',
+  'tokenizer.json': '6710678b12670bc442b99edc952c4d996ae309a7020c1fa0096dd245c2faf790',
+  'Constant_7_attr__value': 'cdf16f72c5d07b36484056e601ed9687f78477e5d85cee85a34f2406b7fb5906',
+}
+await mkdir(dir,{recursive:true})
+for (const [file, hash] of Object.entries(files)) {
+  const source = resolve(src, file)
+  const sha = createHash('sha256')
+  for await (const block of createReadStream(source)) sha.update(block)
+  if (sha.digest('hex') !== hash) throw new Error(file+' 무결성 오류')
+  await copyFile(source, join(dir, file))
+}
+await writeFile(join(dir, 'manifest.json'), JSON.stringify({
+  model:'BAAI/bge-m3', revision:'5617a9f61b028005a4858fdac845db406aefb181',
+  runtime:'1.24.3', dimensions:1024, pooling:'sentence_embedding', normalization:'L2', precision:'FP32', license:'MIT', files
+},null,2))
+const redistHash=createHash('sha256')
+for await (const block of createReadStream(vc)) redistHash.update(block)
+const expectedVC='cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
+if(redistHash.digest('hex')!==expectedVC)throw Error('검증된 VC++ 재배포 파일을 지정해주세요.')
+await copyFile(vc,join(out,'vc_redist.x64.exe'))
+await writeFile(join(out,'Install-Windows.cmd'),String.raw`@echo off
+setlocal
+pushd "%~dp0"
+if not exist "Knowledge-Setup-Offline-x64.exe" goto failed
+if not exist "bge-m3\model.onnx_data" goto failed
+powershell.exe -NoProfile -NonInteractive -Command "if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\vc_redist.x64.exe').Hash -ne '${expectedVC}') { exit 1 }"
+if errorlevel 1 goto failed
+for %%L in (msvcp140.dll msvcp140_1.dll vcruntime140.dll vcruntime140_1.dll) do (
+  if not exist "%SystemRoot%\System32\%%L" set "needsVC=1"
+)
+if defined needsVC (
+  start /wait "" "vc_redist.x64.exe" /install /passive /norestart
+  for %%L in (msvcp140.dll msvcp140_1.dll vcruntime140.dll vcruntime140_1.dll) do (
+    if not exist "%SystemRoot%\System32\%%L" goto failed
+  )
+)
+if not exist "%LOCALAPPDATA%\Knowledge Local\models\bge-m3" mkdir "%LOCALAPPDATA%\Knowledge Local\models\bge-m3"
+for %%F in (model.onnx model.onnx_data tokenizer.json Constant_7_attr__value manifest.json) do (
+  copy /y "bge-m3\%%F" "%LOCALAPPDATA%\Knowledge Local\models\bge-m3\%%F" >nul || goto failed
+)
+start /wait "" "Knowledge-Setup-Offline-x64.exe"
+if errorlevel 1 goto failed
+popd
+exit /b 0
+:failed
+echo Installation failed. Check the package, Microsoft runtime and disk space.
+pause
+popd
+exit /b 1
+`.replaceAll('\n','\r\n'))
+await writeFile(join(out,'Install-macOS.command'),`#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+dest="$HOME/Library/Application Support/Knowledge Local/models/bge-m3"
+mkdir -p "$dest"
+cp bge-m3/model.onnx bge-m3/model.onnx_data bge-m3/tokenizer.json bge-m3/Constant_7_attr__value bge-m3/manifest.json "$dest/"
+open "Knowledge-Local-arm64.dmg"
+`)
+await chmod(join(out,'Install-macOS.command'),0o755)
+await writeFile(join(out,'README.txt'), 'Knowledge Local 오프라인 설치\n폴더 전체를 복사하고 앱을 종료한 뒤 해당 OS의 Install 파일을 실행하세요. macOS에서는 열린 디스크의 앱을 응용 프로그램 폴더에 복사하세요. 기존 문서는 유지하며 동일 모델 파일을 교체합니다. Windows 런타임 설치에 관리자 승인이 필요할 수 있습니다.\nBAAI/bge-m3 (MIT) https://huggingface.co/BAAI/bge-m3\nONNX Runtime (MIT) https://onnxruntime.ai/\nMicrosoft WebView2 및 Visual C++ 재배포 패키지에는 Microsoft 사용 조건이 적용됩니다.\n')

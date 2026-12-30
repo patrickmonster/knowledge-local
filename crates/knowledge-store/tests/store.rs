@@ -1,0 +1,1061 @@
+use knowledge_store::Store;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use tempfile::tempdir;
+
+fn call(store: &mut Store, operation: &str, args: Value) -> Value {
+    store
+        .call(operation, args)
+        .unwrap_or_else(|error| panic!("{operation}: {error:#}"))
+}
+
+fn project(store: &mut Store, path: &str) -> String {
+    call(
+        store,
+        "register_project",
+        json!({"name": "한글 프로젝트", "path": path}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+fn id(value: &Value) -> &str {
+    value["id"].as_str().unwrap()
+}
+
+#[test]
+fn documents_persist_and_detect_concurrent_updates() {
+    let data = tempdir().unwrap();
+    let mut first = Store::open(data.path()).unwrap();
+    let project_id = project(&mut first, "/work/한글 이름");
+    assert_eq!(project(&mut first, "/work/한글 이름"), project_id);
+    let alternate = call(
+        &mut first,
+        "register_project_path",
+        json!({
+            "project_id": project_id, "path": "/work/다른 작업 트리", "git_branch": "topic"
+        }),
+    );
+    assert_eq!(alternate["paths"].as_array().unwrap().len(), 2);
+    let doc = call(
+        &mut first,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "초기 개요", "body": "# 목적\n기본 문서", "tags": ["설계", "Tech", "tech"]
+        }),
+    );
+    let doc_id = id(&doc);
+    assert_eq!(doc["tags"], json!(["tech", "설계"]));
+    let mut second = Store::open(data.path()).unwrap();
+    let edited = call(
+        &mut second,
+        "save_document",
+        json!({
+            "project_id": project_id, "id": doc_id, "title": "수정 개요", "body": "# 목적\n변경 문서", "revision": 1
+        }),
+    );
+    assert_eq!(edited["revision"], 2);
+    let stale = first.call("save_document", json!({
+        "project_id": project_id, "id": doc_id, "title": "충돌", "body": "오래된 변경", "revision": 1
+    })).unwrap_err();
+    assert!(stale.to_string().contains("수정 충돌"));
+    let diff = call(
+        &mut first,
+        "diff_document_versions",
+        json!({
+            "project_id": project_id, "id": doc_id, "from_revision": 1, "to_revision": 2
+        }),
+    );
+    assert_eq!(diff["changes"][0]["kind"], "equal");
+    assert_eq!(diff["changes"][1]["kind"], "delete");
+    assert_eq!(diff["changes"][2]["kind"], "insert");
+    let restored = call(
+        &mut first,
+        "restore_version",
+        json!({
+            "project_id": project_id, "id": doc_id, "revision": 1, "expected_revision": 2
+        }),
+    );
+    assert_eq!(restored["revision"], 3);
+    assert_eq!(restored["body"], doc["body"]);
+    call(
+        &mut first,
+        "delete_document",
+        json!({"project_id": project_id, "id": doc_id, "revision": 3}),
+    );
+    assert_eq!(
+        call(
+            &mut first,
+            "list_documents",
+            json!({"project_id": project_id})
+        ),
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &mut first,
+            "list_documents",
+            json!({"project_id": project_id, "trash": true})
+        )[0]["id"],
+        doc_id
+    );
+    assert_eq!(
+        call(
+            &mut first,
+            "search_documents",
+            json!({"project_id": project_id, "query": "기본 문서"})
+        ),
+        json!([])
+    );
+    call(
+        &mut first,
+        "restore_document",
+        json!({"project_id": project_id, "id": doc_id, "revision": 4}),
+    );
+    drop(second);
+    drop(first);
+
+    let mut reopened = Store::open(data.path()).unwrap();
+    let result = call(
+        &mut reopened,
+        "search_documents",
+        json!({"project_id": project_id, "query": "기본 문서"}),
+    );
+    assert_eq!(result[0]["id"], doc_id);
+    let history = call(
+        &mut reopened,
+        "document_history",
+        json!({"project_id": project_id, "id": doc_id}),
+    );
+    assert_eq!(history[0]["action"], "restore");
+    assert_eq!(history.as_array().unwrap().len(), 5);
+    let other_id = project(&mut reopened, "/work/다른 프로젝트");
+    assert_eq!(
+        call(
+            &mut reopened,
+            "list_documents",
+            json!({"project_id": other_id})
+        ),
+        json!([])
+    );
+    assert!(
+        reopened
+            .call(
+                "get_document",
+                json!({"project_id": other_id, "id": doc_id})
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn document_search_and_links_follow_active_documents() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work");
+    let source = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "설계 메모", "body": "긴설계문서 [[API 사양|새 API]] [[미작성]]",
+            "tags": ["설계"]
+        }),
+    );
+    let target = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "API 사양", "body": "UTF-8 JSON Schema"
+        }),
+    );
+    let partial = call(
+        &mut store,
+        "search_documents",
+        json!({
+            "project_id": project_id, "query": "설계문서"
+        }),
+    );
+    assert_eq!(partial[0]["id"], id(&source));
+    let fts = call(
+        &mut store,
+        "search_documents",
+        json!({
+            "project_id": project_id, "query": "schema ut"
+        }),
+    );
+    assert_eq!(fts[0]["id"], id(&target));
+    let grep = call(
+        &mut store,
+        "grep_documents",
+        json!({
+            "project_id": project_id, "query": "UTF-8"
+        }),
+    );
+    assert_eq!(grep[0]["id"], id(&target));
+    let links = call(
+        &mut store,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&source)}),
+    );
+    assert_eq!(links["links"][0]["id"], id(&target));
+    assert_eq!(links["unresolved"], json!(["미작성"]));
+    let backlinks = call(
+        &mut store,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&target)}),
+    );
+    assert_eq!(backlinks["backlinks"][0]["id"], id(&source));
+    call(
+        &mut store,
+        "link_documents",
+        json!({"project_id": project_id, "id": id(&source), "target_id": id(&target)}),
+    );
+    let explicit = call(
+        &mut store,
+        "get_document",
+        json!({"project_id": project_id, "id": id(&source)}),
+    );
+    assert_eq!(explicit["document_links"], json!([id(&target)]));
+    call(
+        &mut store,
+        "delete_document",
+        json!({"project_id": project_id, "id": id(&target)}),
+    );
+    let links = call(
+        &mut store,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&source)}),
+    );
+    assert_eq!(links["links"], json!([]));
+    assert_eq!(links["unresolved"], json!(["API 사양", "미작성"]));
+    assert_eq!(
+        call(&mut store, "list_tags", json!({"project_id": project_id})),
+        json!([{"tag": "설계", "count": 1}])
+    );
+}
+
+#[test]
+fn task_retries_conflicts_blockers_and_handoff_are_persisted() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work");
+    for body in ["한국어로 응답", "영어로 응답"] {
+        call(
+            &mut store,
+            "save_entry",
+            json!({
+                "project_id": project_id, "kind": "rule", "title": "언어", "body": body
+            }),
+        );
+    }
+    let todo = call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id": project_id, "kind": "todo", "title": "작업", "body": ""
+        }),
+    );
+    let note = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "인증 문서", "body": "인증 안내"
+        }),
+    );
+    let first_input = json!({
+        "project_id": project_id, "title": "인증 작업", "request_key": "first", "branch": "topic", "paths": ["src/auth"]
+    });
+    let first = call(&mut store, "start_task", first_input.clone());
+    let retry = call(&mut store, "start_task", first_input);
+    assert_eq!(id(&first), id(&retry));
+    assert_eq!(first["warnings"][0]["kind"], "rule_conflict");
+    assert!(
+        first["context"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| {
+                source["kind"] == "document"
+                    && source["id"] == id(&note)
+                    && source["instruction"] == false
+            })
+    );
+    let issue = call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id": project_id, "kind": "issue", "title": "결정 대기", "body": "의사결정 필요",
+            "blocking": true, "todo_id": id(&todo)
+        }),
+    );
+    let second = call(
+        &mut store,
+        "start_task",
+        json!({
+            "project_id": project_id, "title": "관련 작업", "request_key": "second", "branch": "topic",
+            "paths": ["src\\auth\\main.rs"], "todo_id": id(&todo)
+        }),
+    );
+    assert_eq!(second["status"], "blocked");
+    assert_eq!(second["blockers"][0]["issue_id"], id(&issue));
+    assert_eq!(second["warnings"][0]["reasons"], json!(["branch", "paths"]));
+    assert!(
+        store
+            .call(
+                "finish_task",
+                json!({
+                    "project_id": project_id, "id": id(&second), "body": "결과"
+                })
+            )
+            .is_err()
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id": project_id, "id": id(&issue), "kind": "issue", "title": "결정 완료",
+            "body": "의사결정 완료", "status": "resolved"
+        }),
+    );
+
+    drop(store);
+    let mut store = Store::open(data.path()).unwrap();
+    let resumed = call(
+        &mut store,
+        "resume_task",
+        json!({"project_id": project_id, "id": id(&second)}),
+    );
+    assert_eq!(resumed["status"], "in_progress");
+    assert_ne!(resumed["session_id"], second["session_id"]);
+    assert_eq!(resumed["blockers"], json!([]));
+    let finish = json!({"project_id": project_id, "id": id(&second), "body": "완료 및 확인"});
+    let completed = call(&mut store, "finish_task", finish.clone());
+    assert_eq!(completed["status"], "completed");
+    assert_eq!(call(&mut store, "finish_task", finish), completed);
+    let run = call(
+        &mut store,
+        "get_task_run",
+        json!({"project_id": project_id, "task_id": id(&second)}),
+    );
+    assert_eq!(run["events"].as_array().unwrap().len(), 3);
+    let history_id = completed["metadata"]["history_document_id"]
+        .as_str()
+        .unwrap();
+    let document = call(
+        &mut store,
+        "get_document",
+        json!({"project_id": project_id, "id": history_id}),
+    );
+    assert_eq!(document["kind"], "history");
+    assert_eq!(document["body"], "완료 및 확인");
+    assert_eq!(
+        call(
+            &mut store,
+            "list_entries",
+            json!({"project_id": project_id, "kind": "todo"})
+        )[0]["status"],
+        "completed"
+    );
+}
+
+#[test]
+fn backup_restores_wal_data_and_retains_current_state_separately() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work");
+    call(
+        &mut store,
+        "save_settings",
+        json!({"theme": "dark", "language": "ko"}),
+    );
+    let snapshot = call(&mut store, "backup", json!({}));
+    assert!(Path::new(snapshot["path"].as_str().unwrap()).is_file());
+    let listed = call(&mut store, "list_backups", json!({}));
+    let name = listed[0]["name"].as_str().unwrap();
+    call(&mut store, "save_settings", json!({"theme": "light"}));
+    let later = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "이후 작성", "body": ""
+        }),
+    );
+    assert!(
+        store
+            .call("restore_backup", json!({"name": "../knowledge.db"}))
+            .is_err()
+    );
+    fs::write(
+        data.path().join("backups/knowledge-invalid.sqlite3"),
+        b"invalid",
+    )
+    .unwrap();
+    assert!(
+        store
+            .call(
+                "restore_backup",
+                json!({"name": "knowledge-invalid.sqlite3"})
+            )
+            .is_err()
+    );
+    assert_eq!(
+        call(&mut store, "get_settings", json!({}))["theme"],
+        "light"
+    );
+    let restored = call(&mut store, "restore_backup", json!({"name": name}));
+    let safety = Path::new(restored["safety_backup"].as_str().unwrap())
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        call(&mut store, "get_settings", json!({})),
+        json!({"theme": "dark", "language": "ko"})
+    );
+    assert!(
+        store
+            .call(
+                "get_document",
+                json!({"project_id": project_id, "id": id(&later)})
+            )
+            .is_err()
+    );
+    call(&mut store, "restore_backup", json!({"name": safety}));
+    assert_eq!(
+        call(&mut store, "get_settings", json!({}))["theme"],
+        "light"
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "get_document",
+            json!({"project_id": project_id, "id": id(&later)})
+        )["title"],
+        "이후 작성"
+    );
+}
+
+#[test]
+fn automatic_backup_uses_retention_and_interval() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    assert!(call(&mut store, "backup_if_due", json!({})).is_null());
+    call(
+        &mut store,
+        "save_settings",
+        json!({"backup_interval_hours": 1, "backup_retention": 1}),
+    );
+    assert!(call(&mut store, "backup_if_due", json!({}))["path"].is_string());
+    assert!(call(&mut store, "backup_if_due", json!({})).is_null());
+    call(&mut store, "backup", json!({}));
+    let files = call(&mut store, "list_backups", json!({}));
+    assert_eq!(files.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn portable_project_restores_versions_links_and_entries_atomically() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let source = project(&mut store, "/work/비공개 경로");
+    let target = project(&mut store, "/work/대상 프로젝트");
+    let first = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": source, "title": "수집 노트", "body": "# 원본\n[[연결 문서]]\n/work/비공개 경로/config\npassword = synthetic-only-credential",
+            "tags": ["설계"], "metadata": {"path": "/root/private.txt", "summary": "작업 참고용"}
+        }),
+    );
+    let second = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": source, "title": "연결 문서", "body": "원본"
+        }),
+    );
+    call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": source, "id": id(&first), "revision": 1, "title": "수집 노트", "body": "# 현재\n[[연결 문서]]"
+        }),
+    );
+    call(
+        &mut store,
+        "link_documents",
+        json!({"project_id": source, "id": id(&first), "target_id": id(&second)}),
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id": source, "kind": "rule", "title": "언어", "body": "한국어로 응답"
+        }),
+    );
+    let todo = call(
+        &mut store,
+        "save_entry",
+        json!({"project_id": source, "kind": "todo", "title": "할 일", "body": ""}),
+    );
+    let task = call(
+        &mut store,
+        "start_task",
+        json!({
+            "project_id": source, "title": "작업 시작", "todo_id": id(&todo),
+            "worktree": "/work/비공개 경로", "paths": ["/work/비공개 경로/src"]
+        }),
+    );
+    assert_eq!(task["status"], "in_progress");
+    let bundle = call(&mut store, "export_project", json!({"project_id": source}));
+    let portable = serde_json::to_string(&bundle).unwrap();
+    assert!(!portable.contains("비공개 경로"));
+    assert!(!portable.contains("synthetic-only-credential"));
+    assert!(!portable.contains("/root/private.txt"));
+    assert!(!portable.contains("worktree"));
+    assert!(portable.contains("비밀 정보 제거됨"));
+
+    let mut invalid = bundle.clone();
+    invalid["links"][0]["target_id"] = json!("missing");
+    assert!(
+        store
+            .call(
+                "import_project",
+                json!({"project_id": target, "data": invalid})
+            )
+            .is_err()
+    );
+    assert_eq!(
+        call(&mut store, "list_documents", json!({"project_id": target})),
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "list_entries",
+            json!({"project_id": target, "kind": "rule"})
+        ),
+        json!([])
+    );
+
+    let mut unsafe_metadata = bundle.clone();
+    unsafe_metadata["documents"][0]["versions"][0]["metadata"]["path"] = json!("../../config.json");
+    assert!(
+        store
+            .call(
+                "import_project",
+                json!({"project_id": target, "data": unsafe_metadata})
+            )
+            .is_err()
+    );
+    let result = call(
+        &mut store,
+        "import_project",
+        json!({"project_id": target, "data": bundle}),
+    );
+    assert_eq!(
+        result,
+        json!({"document_count": 2, "entry_count": 3, "link_count": 1, "task_count": 1})
+    );
+    assert!(
+        store
+            .call(
+                "import_project",
+                json!({"project_id": target, "data": bundle})
+            )
+            .is_err()
+    );
+
+    let imported = call(&mut store, "list_documents", json!({"project_id": target}));
+    let items = imported.as_array().unwrap();
+    let restored = items
+        .iter()
+        .find(|item| item["title"] == "수집 노트")
+        .unwrap();
+    let link = items
+        .iter()
+        .find(|item| item["title"] == "연결 문서")
+        .unwrap();
+    assert_ne!(id(restored), id(&first));
+    assert_eq!(restored["revision"], 2);
+    assert_eq!(restored["tags"], json!(["설계"]));
+    assert_eq!(restored["document_links"], json!([id(link)]));
+    let versions = call(
+        &mut store,
+        "document_history",
+        json!({"project_id": target, "id": id(restored)}),
+    );
+    assert_eq!(versions.as_array().unwrap().len(), 2);
+    assert!(
+        versions[1]["body"]
+            .as_str()
+            .unwrap()
+            .contains("비밀 정보 제거됨")
+    );
+    let rule = call(
+        &mut store,
+        "list_entries",
+        json!({"project_id": target, "kind": "rule"}),
+    );
+    assert_eq!(rule[0]["status"], "draft");
+    let tasks = call(
+        &mut store,
+        "list_entries",
+        json!({"project_id": target, "kind": "task"}),
+    );
+    let resumed = call(
+        &mut store,
+        "resume_task",
+        json!({"project_id": target, "id": id(&tasks[0])}),
+    );
+    assert_eq!(resumed["status"], "in_progress");
+    assert_ne!(resumed["todo_id"], id(&todo));
+}
+
+#[test]
+fn memory_rejects_credentials_before_persisting() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work");
+    let bad = store.call(
+        "save_entry",
+        json!({
+            "project_id": project_id, "kind": "memory", "title": "개발 설정",
+            "body": "session_token = example-test-secret"
+        }),
+    );
+    assert!(bad.unwrap_err().to_string().contains("인증 정보"));
+    let entries = call(
+        &mut store,
+        "list_entries",
+        json!({"project_id": project_id, "kind": "memory"}),
+    );
+    assert_eq!(entries, json!([]));
+}
+
+#[test]
+fn search_stats_aggregate_scoped_feedback_and_keep_query_logging_opt_in() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work/검색 프로젝트");
+    let other = project(&mut store, "/work/별도 프로젝트");
+    let record = |store: &mut Store, query: &str, mode: &str, results: i64, ms: f64| {
+        call(
+            store,
+            "record_search",
+            json!({
+                "project_id": project_id, "mode": mode, "query": query, "result_count": results, "elapsed_ms": ms
+            }),
+        )
+    };
+    let initial = record(&mut store, "기본 비저장", "keyword", 0, 12.0);
+    call(
+        &mut store,
+        "save_settings",
+        json!({"search_log_queries": true}),
+    );
+    let opt_in = record(&mut store, "공개 검색어", "semantic", 3, 20.0);
+    let sensitive = record(
+        &mut store,
+        "password=synthetic-token-123",
+        "semantic",
+        2,
+        40.0,
+    );
+    let local = record(&mut store, "/work/검색 프로젝트 설정", "keyword", 2, 28.0);
+    let mark = json!({"project_id": project_id, "search_id": id(&opt_in), "helpful": false});
+    let first = call(&mut store, "submit_feedback", mark);
+    let feedback = call(
+        &mut store,
+        "submit_feedback",
+        json!({
+            "project_id": project_id, "search_id": id(&opt_in), "helpful": true, "body": "session_token=synthetic-feedback"
+        }),
+    );
+    assert_eq!(first, feedback);
+    assert!(
+        store
+            .call(
+                "submit_feedback",
+                json!({"project_id": other, "search_id": id(&opt_in), "helpful": true})
+            )
+            .is_err()
+    );
+
+    let stats = call(
+        &mut store,
+        "get_search_stats",
+        json!({"project_id": project_id}),
+    );
+    assert_eq!(stats["searches"], 4);
+    assert_eq!(stats["failed"], 1);
+    assert_eq!(stats["helpful"], 1);
+    assert_eq!(stats["avg_ms"], 25.0);
+    assert_eq!(stats["p95_ms"], 40.0);
+    assert_eq!(stats["by_mode"][0]["mode"], "keyword");
+    assert_eq!(stats["by_mode"][0]["p95_ms"], 28.0);
+    assert_eq!(
+        call(&mut store, "get_search_stats", json!({"project_id": other}))["searches"],
+        0
+    );
+
+    let db = rusqlite::Connection::open(data.path().join("knowledge.db")).unwrap();
+    let persisted_query = |id: &str| -> Option<String> {
+        db.query_row(
+            "SELECT query FROM search_events WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(persisted_query(id(&initial)), None);
+    assert_eq!(persisted_query(id(&opt_in)).as_deref(), Some("공개 검색어"));
+    assert_eq!(persisted_query(id(&sensitive)), None);
+    assert_eq!(persisted_query(id(&local)), None);
+    let stored_body: String = db
+        .query_row(
+            "SELECT body FROM search_feedback WHERE id = ?1",
+            [id(&feedback)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!stored_body.contains("synthetic-feedback"));
+}
+
+#[test]
+fn quality_report_detects_duplicates_stale_documents_bad_links_and_decision_candidates() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work");
+    let original = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "기존 명세", "body": "같은 내용 [[없는 문서]]",
+            "metadata": {"review_at": "2000-01-01"}
+        }),
+    );
+    let duplicate = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "복제 명세", "body": "같은 내용 [[없는 문서]]"
+        }),
+    );
+    let deleted = call(
+        &mut store,
+        "save_document",
+        json!({"project_id": project_id, "title": "이전 문서", "body": ""}),
+    );
+    call(
+        &mut store,
+        "link_documents",
+        json!({"project_id": project_id, "id": id(&original), "target_id": id(&deleted)}),
+    );
+    call(
+        &mut store,
+        "delete_document",
+        json!({"project_id": project_id, "id": id(&deleted)}),
+    );
+    let entry = call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id": project_id, "kind": "decision", "title": "저장 방식", "body": "SQLite 사용"
+        }),
+    );
+    let document = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "kind": "decision", "title": "저장 방식", "body": "일반 파일 사용"
+        }),
+    );
+    let report = call(
+        &mut store,
+        "quality_report",
+        json!({"project_id": project_id}),
+    );
+    let duplicates = report["duplicate_documents"][0]["documents"]
+        .as_array()
+        .unwrap();
+    assert!(duplicates.iter().any(|doc| doc["id"] == id(&original)));
+    assert!(duplicates.iter().any(|doc| doc["id"] == id(&duplicate)));
+    assert_eq!(report["stale_documents"][0]["id"], id(&original));
+    assert_eq!(report["stale_documents"][0]["reason"], "review_due");
+    let broken = report["broken_links"].as_array().unwrap();
+    assert!(
+        broken
+            .iter()
+            .any(|link| link["reason"] == "missing_wiki_target")
+    );
+    assert!(
+        broken
+            .iter()
+            .any(|link| link["reason"] == "target_in_trash" && link["target_id"] == id(&deleted))
+    );
+    let candidates = report["decision_conflicts"][0]["decisions"]
+        .as_array()
+        .unwrap();
+    assert!(candidates.iter().any(|item| item["id"] == id(&entry)));
+    assert!(candidates.iter().any(|item| item["id"] == id(&document)));
+}
+
+#[test]
+fn quality_report_matches_korean_revisions_and_ignores_wiki_examples() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let project_id = project(&mut store, "/work/품질");
+    let other = project(&mut store, "/work/다른 프로젝트");
+    let original = "검색 품질 검토에는 정확한 결과와 입력 지연 시간을 함께 확인한다.\n모든 실패 사례는 재현 절차와 함께 기록하고 담당자에게 전달한다.\n검증이 끝나면 결과표에 검토 시각과 확인한 문서 버전을 남긴다.";
+    let related = original.replace("담당자에게 전달한다", "리뷰 담당자에게 전달한다");
+    let save = |store: &mut Store, project: &str, title: &str, body: &str| {
+        call(
+            store,
+            "save_document",
+            json!({"project_id": project, "title": title, "body": body}),
+        )
+    };
+    let first = save(&mut store, &project_id, "검색 검증 절차", original);
+    let second = save(&mut store, &project_id, "검색 검증 절차 후속", &related);
+    let duplicate = save(
+        &mut store,
+        &project_id,
+        "줄바꿈 복제본",
+        &original.replace('\n', "\r\n"),
+    );
+    save(
+        &mut store,
+        &project_id,
+        "유리 공예 안내",
+        "유리컵의 모양을 만들 때는 충분한 열을 가한다. 작업 시간과 사용하는 재료가 참가자의 안전에 미치는 영향을 조사한다.",
+    );
+    let foreign = save(&mut store, &other, "별도 프로젝트 복제본", &related);
+    let first_target = save(&mut store, &project_id, "같은 제목", "첫 번째 대상");
+    save(&mut store, &project_id, "같은 제목", "두 번째 대상");
+    let links_doc = save(
+        &mut store,
+        &project_id,
+        "링크 검토",
+        concat!(
+            "[[같은 제목]] [[없는 문서]] [[링크 검토#현재 페이지]]\n",
+            "\x60[[예시 링크]]\x60\n",
+            "~~~\n[[코드 블록 예시]]\n~~~",
+        ),
+    );
+
+    let report = call(
+        &mut store,
+        "quality_report",
+        json!({"project_id": project_id}),
+    );
+    let duplicates = report["duplicate_documents"][0]["documents"]
+        .as_array()
+        .unwrap();
+    assert_eq!(duplicates.len(), 2);
+    assert!(duplicates.iter().any(|doc| doc["id"] == id(&first)));
+    assert!(duplicates.iter().any(|doc| doc["id"] == id(&duplicate)));
+    let similar = report["similar_documents"].as_array().unwrap();
+    assert_eq!(similar.len(), 1);
+    assert!(
+        similar[0]["score"]
+            .as_f64()
+            .is_some_and(|score| (0.68..1.0).contains(&score))
+    );
+    let similar_ids = similar[0]["documents"].as_array().unwrap();
+    assert!(similar_ids.iter().any(|doc| doc["id"] == id(&second)));
+    assert!(similar_ids.iter().all(|doc| doc["id"] != id(&foreign)));
+
+    let broken = report["broken_links"].as_array().unwrap();
+    assert_eq!(broken.len(), 2);
+    assert!(
+        broken
+            .iter()
+            .any(|link| link["reason"] == "ambiguous_wiki_target" && link["target"] == "같은 제목")
+    );
+    assert!(
+        broken
+            .iter()
+            .any(|link| link["reason"] == "missing_wiki_target" && link["target"] == "없는 문서")
+    );
+    let existing = call(
+        &mut store,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&links_doc)}),
+    );
+    assert_eq!(existing["explicit_link_ids"], json!([]));
+    assert_eq!(existing["unresolved"], json!(["같은 제목", "없는 문서"]));
+    let added = call(
+        &mut store,
+        "link_documents",
+        json!({
+            "project_id": project_id, "id": id(&links_doc), "target_id": id(&first_target)
+        }),
+    );
+    assert_eq!(added["explicit_link_ids"], json!([id(&first_target)]));
+    call(
+        &mut store,
+        "delete_document",
+        json!({"project_id": project_id, "id": id(&links_doc)}),
+    );
+    let trash = call(
+        &mut store,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&links_doc)}),
+    );
+    assert_eq!(trash["explicit_link_ids"], json!([]));
+}
+
+#[test]
+fn backup_restore_in_long_unicode_directory_preserves_project_and_wal_search() {
+    let root = tempdir().unwrap();
+    let count = if cfg!(windows) { 30 } else { 8 };
+    let dir = (0..count).fold(root.path().to_path_buf(), |path, index| {
+        path.join(format!("{index}-한글 경로 long-backup-folder-12345"))
+    });
+    let mut store = Store::open(&dir).unwrap();
+    let project_id = project(&mut store, r"\\?\C:\한글 프로젝트\소스 코드");
+    let doc = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "길이 검증", "body": "한글 프로젝트 저장소 테스트"
+        }),
+    );
+    call(&mut store, "backup", json!({}));
+    let backups = call(&mut store, "list_backups", json!({}));
+    let name = backups[0]["name"].as_str().unwrap();
+    call(
+        &mut store,
+        "delete_document",
+        json!({"project_id": project_id, "id": id(&doc)}),
+    );
+    call(&mut store, "restore_backup", json!({"name": name}));
+    drop(store);
+    let mut reopened = Store::open(&dir).unwrap();
+    let result = call(
+        &mut reopened,
+        "search_documents",
+        json!({"project_id": project_id, "query": "프로젝트 저장소"}),
+    );
+    assert_eq!(result[0]["title"], "길이 검증");
+    let project = call(
+        &mut reopened,
+        "get_project",
+        json!({"project_id": project_id}),
+    );
+    assert_eq!(project["path"], r"\\?\C:\한글 프로젝트\소스 코드");
+}
+
+#[test]
+fn restore_aligns_a_backup_page_size_with_live_wal() {
+    let source_root = tempdir().unwrap();
+    let other_page_size =
+        rusqlite::Connection::open(source_root.path().join("knowledge.db")).unwrap();
+    other_page_size
+        .pragma_update(None, "page_size", 8192)
+        .unwrap();
+    other_page_size.execute_batch("VACUUM").unwrap();
+    drop(other_page_size);
+    let mut source = Store::open(source_root.path()).unwrap();
+    let source_project = project(&mut source, "/work/source");
+    call(
+        &mut source,
+        "save_document",
+        json!({
+            "project_id": source_project, "title": "원본 페이지", "body": "복원 직후 검색되는 문서"
+        }),
+    );
+    let backup = call(&mut source, "backup", json!({}));
+    let backup_path = Path::new(backup["path"].as_str().unwrap());
+
+    let target_root = tempdir().unwrap();
+    let mut target = Store::open(target_root.path()).unwrap();
+    let dir = target_root.path().join("backups");
+    fs::create_dir_all(&dir).unwrap();
+    let name = backup_path.file_name().unwrap().to_str().unwrap();
+    fs::copy(backup_path, dir.join(name)).unwrap();
+    call(&mut target, "restore_backup", json!({"name": name}));
+    let found = call(
+        &mut target,
+        "search_documents",
+        json!({"project_id": source_project, "query": "복원 직후"}),
+    );
+    assert_eq!(found[0]["title"], "원본 페이지");
+    let live = rusqlite::Connection::open(target_root.path().join("knowledge.db")).unwrap();
+    let page_size: i64 = live
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    let journal: String = live
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    assert_eq!(page_size, 4096);
+    assert_eq!(journal, "wal");
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_directory_links_cannot_redirect_reads_or_writes() {
+    use std::os::unix::fs::symlink;
+    let location = tempdir().unwrap();
+    let external = tempdir().unwrap();
+    let mut store = Store::open(location.path()).unwrap();
+    symlink(external.path(), location.path().join("backups")).unwrap();
+    assert!(store.call("backup", json!({})).is_err());
+    assert!(store.call("list_backups", json!({})).is_err());
+    assert!(
+        store
+            .call(
+                "restore_backup",
+                json!({"name": "knowledge-manual-prev.sqlite3"})
+            )
+            .is_err()
+    );
+    assert!(external.path().read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
+    let root = tempdir().unwrap();
+    let mut original = Store::open(root.path()).unwrap();
+    let project_id = project(&mut original, "/work");
+    let document = call(
+        &mut original,
+        "save_document",
+        json!({
+            "project_id": project_id, "title": "예전 데이터", "body": "[[실제 링크]]\n\x60[[코드 예시]]\x60"
+        }),
+    );
+    drop(original);
+    let db = rusqlite::Connection::open(root.path().join("knowledge.db")).unwrap();
+    db.execute(
+        "INSERT INTO document_mentions (document_id, target_key, label) VALUES (?1, '코드 예시', '코드 예시')",
+        [id(&document)],
+    ).unwrap();
+    db.execute("DELETE FROM schema_migrations WHERE version = 4", [])
+        .unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
+    drop(db);
+
+    let mut reopened = Store::open(root.path()).unwrap();
+    let links = call(
+        &mut reopened,
+        "get_document_links",
+        json!({"project_id": project_id, "id": id(&document)}),
+    );
+    assert_eq!(links["unresolved"], json!(["실제 링크"]));
+    let versions = call(
+        &mut reopened,
+        "document_history",
+        json!({"project_id": project_id, "id": id(&document)}),
+    );
+    assert_eq!(versions.as_array().unwrap().len(), 1);
+    assert_eq!(versions[0]["body"], document["body"]);
+    let backups = call(&mut reopened, "list_backups", json!({}));
+    assert!(
+        backups[0]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("knowledge-migration-")
+    );
+}

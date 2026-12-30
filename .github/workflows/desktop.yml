@@ -1,0 +1,129 @@
+name: Desktop
+on:
+  push:
+    branches: [main, 'feature/**']
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macOS-arm64
+            installer: Knowledge-Local-arm64.dmg
+          - os: windows-2025
+            platform: Windows-x64
+            installer: Knowledge-Setup-x64.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/desktop/package-lock.json
+      - name: 빌드 도구 준비
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustc -vV
+          npm ci
+          npm ci --prefix apps/desktop
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target/release/deps
+            target/release/build
+            target/release/.fingerprint
+          key: cargo-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+      - name: 화면 검사와 빌드
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          npm run lint
+          npm test
+          npx playwright install chromium
+          npm run test:ui
+          npm run build
+      - run: cargo fmt --all --check
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --release --workspace --locked
+      - name: 네이티브 설치 파일 생성
+        run: npm run package
+      - name: HTTP 및 stdio 동시 연결 검사
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export KL_TEST_BRIDGE="$(cygpath -w "$PWD/target/release/knowledge-mcp.exe")"
+          else
+            export KL_TEST_BRIDGE="$PWD/target/release/knowledge-mcp"
+          fi
+          cargo test --release -p knowledge-host --locked --test transport -- --ignored
+      - name: macOS 디스크 이미지와 앱 실행 검사
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          image="target/distribution/${{ matrix.installer }}"
+          hdiutil verify "$image"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --deep --strict "$mount/Knowledge Local.app"
+          node scripts/smoke-bundle.mjs "$mount/Knowledge Local.app/Contents/MacOS"
+      - name: Windows 한글 경로 설치 및 앱 실행과 제거 검사
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP '한글 프로젝트 앱'
+          $setup = Resolve-Path 'target/distribution/${{ matrix.installer }}'
+          $install = Start-Process -FilePath $setup.Path -ArgumentList "/S /D=$dir" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "NSIS exit $($install.ExitCode)" }
+          node scripts/smoke-bundle.mjs "$dir"
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged app failed' }
+          $remove = Start-Process -FilePath "$dir\uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$dir\knowledge-local.exe")) { throw 'Removal failed' }
+      - name: 설치 파일의 SHA-256 생성
+        working-directory: target/distribution
+        shell: bash
+        run: |
+          node --input-type=module - "${{ matrix.installer }}" <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          import { createHash } from 'node:crypto'
+          const file = process.argv[2]
+          const hash = createHash('sha256').update(readFileSync(file)).digest('hex')
+          writeFileSync(file + '.sha256', hash + '  ' + file + '\n')
+          JS
+      - name: 검증된 설치 파일과 체크섬 보관
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Knowledge-Local-${{ matrix.platform }}
+          path: |
+            target/distribution/${{ matrix.installer }}
+            target/distribution/${{ matrix.installer }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
