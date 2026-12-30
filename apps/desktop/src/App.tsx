@@ -1,14 +1,18 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Plus, ScanSearch, X } from 'lucide-react';
-import { dispatch, errorMessage, type IndexStatus, type Project, type Settings as UserSettings } from './api';
-import { ActionsContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
+import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
+import { dispatch, errorMessage, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
+import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
 import { Dashboard } from './features/Dashboard';
 import { Documents } from './features/Documents';
 import { Entries } from './features/Entries';
+import { MenuEditor } from './features/MenuEditor';
+import { ApprovalDialog } from './features/OAuth';
+import { ProjectName } from './features/ProjectName';
 import { Search } from './features/Search';
 import { Mcp, Settings } from './features/Settings';
 import { LanguageContext, useLanguage } from './i18n';
-import { footerRoutes, icons, initialRoute, isEntryRoute, navGroups, type Route } from './navigation';
+import { MenusContext, isMenuRoute, menuKind, readMenus, type CustomMenu } from './menus';
+import { customIcons, footerRoutes, icons, initialRoute, isEntryRoute, navGroups, type Route, type StaticRoute } from './navigation';
 
 const GraphView = lazy(() => import('./features/Graph'));
 
@@ -45,14 +49,21 @@ export function App() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   }, [dark, settings.language]);
   return <LanguageContext.Provider value={settings.language === 'en' ? 'en' : 'ko'}>
-    <Workspace dark={dark} settings={settings} setSettings={setSettings} />
+    <MenusContext.Provider value={readMenus(settings.custom_menus)}>
+      <Workspace dark={dark} settings={settings} setSettings={setSettings} />
+    </MenusContext.Provider>
   </LanguageContext.Provider>;
 }
 
 function Workspace({ dark, settings, setSettings }: {
   dark: boolean; settings: UserSettings; setSettings: (settings: UserSettings) => void;
 }) {
-  const { t } = useLanguage();
+  const { t, known } = useLanguage();
+  const menus = useContext(MenusContext);
+  const [changes, setChanges] = useState(0);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [renaming, setRenaming] = useState(false);
+  const [menuEditor, setMenuEditor] = useState<{ menu?: CustomMenu }>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState(() => storageGet('project'));
   const [route, setRoute] = useState<Route>(initialRoute);
@@ -144,7 +155,7 @@ function Workspace({ dark, settings, setSettings }: {
     }
     if (!await guard()) return;
     setRoute(view);
-    setRecordId(view === 'documents' || isEntryRoute(view) ? destination : undefined);
+    setRecordId(view === 'documents' || isMenuRoute(view) || isEntryRoute(view) ? destination : undefined);
     setNodeId(view === 'graph' ? destination : undefined);
     setNavigation(false);
   };
@@ -202,20 +213,103 @@ function Workspace({ dark, settings, setSettings }: {
     setDataVersion((value) => value + 1);
     await refreshProjects();
   };
+  const activeMenu = menus.find((menu) => menuKind(menu) === route);
+  useEffect(() => { if (!loading && isMenuRoute(route) && !activeMenu) setRoute('documents'); }, [activeMenu, loading, route]);
+  const reloadMenus = async () => {
+    const saved = await dispatch('get_settings', {});
+    setSettings({ ...settings, ...saved, custom_menus: saved.custom_menus ?? [] });
+  };
+  const saveMenu = async (menu: CustomMenu) => {
+    const exists = menus.some((item) => item.id === menu.id);
+    await dispatch('save_menu', menu);
+    await reloadMenus();
+    setMenuEditor(undefined);
+    notice(t('saved'));
+    if (!exists) await navigate(menuKind(menu));
+  };
+  const deleteMenu = async (menu: CustomMenu) => {
+    if (!await confirm({ title: t('menuDeleteConfirm'), description: `${menu.name} · ${t('menuDeleteHint')}`, action: t('delete'), danger: true })) return;
+    if (!await guard()) return;
+    try {
+      await dispatch('delete_menu', { id: menu.id });
+      await reloadMenus();
+      setRoute('documents');
+      notice(t('deleted'));
+    } catch (reason) { notice(errorMessage(reason), true); }
+  };
+  // 화면을 비우지 않고 에이전트가 바꾼 프로젝트와 메뉴를 다시 읽는다.
+  const syncAgentChanges = useRef<() => Promise<void>>(undefined);
+  useEffect(() => {
+    syncAgentChanges.current = async () => {
+      const records = await dispatch('list_projects', {});
+      setProjects(records);
+      if (projectId && !records.some((item) => item.id === projectId)) setProjectId(undefined);
+      await reloadMenus();
+    };
+  });
+  useEffect(() => {
+    let seen: number | undefined;
+    const poll = async () => {
+      try {
+        const activity = await dispatch('get_activity', {});
+        setApprovals(activity.approvals);
+        if (seen !== undefined && seen !== activity.changes) {
+          await syncAgentChanges.current?.();
+          setChanges(activity.changes);
+        }
+        seen = activity.changes;
+      } catch {
+        // 다음 주기에 다시 확인한다.
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2500);
+    return () => window.clearInterval(timer);
+  }, []);
+  const renameProject = async (name: string) => {
+    const saved = await dispatch('update_project', { project_id: projectId!, name });
+    setProjects((previous) => previous.map((item) => item.id === saved.id ? saved : item));
+    setRenaming(false);
+    notice(t('saved'));
+  };
+  const removeProject = async () => {
+    if (!project || !await confirm({ title: t('projectRemoveConfirm'), description: `${project.name} · ${t('projectRemoveHint')}`, action: t('delete'), danger: true })) return;
+    try {
+      await dispatch('delete_project', { project_id: project.id });
+      dirty.current = false;
+      setRecordId(undefined);
+      setNodeId(undefined);
+      await refreshProjects();
+      notice(t('deleted'));
+    } catch (reason) { notice(errorMessage(reason), true); }
+  };
   const liveKey = `${dataVersion}:${projectId ?? 'local'}`;
   const shortcut = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
   const displayError = /__TAURI|reading ['"]invoke|undefined is not an object/i.test(error) ? t('desktopOnly') : error;
 
-  return <ActionsContext.Provider value={actions}>
+  return <ChangesContext.Provider value={changes}><ActionsContext.Provider value={actions}>
     <div className="app-shell">
       {navigation && <button className="nav-scrim" aria-label={t('close')} onClick={() => setNavigation(false)} />}
       <aside className={`sidebar ${navigation ? 'sidebar-open' : ''}`} aria-label={t('mainNavigation')}>
         <div className="brand"><span className="brand-mark"><Layers3 size={19} strokeWidth={2.15} /></span><strong>{t('app')}</strong></div>
-        <ProjectMenu projects={projects} active={project} choosing={choosing} activate={(id) => void activate(id)} add={() => void addProject()} />
+        <ProjectMenu projects={projects} active={project} choosing={choosing} activate={(id) => void activate(id)} add={() => void addProject()} rename={() => setRenaming(true)} remove={() => void removeProject()} />
         <nav className="nav-scroll">
-          {navGroups.map((group) => <div className="nav-group" key={group.name}><h2>{t(group.name)}</h2>
-            {group.routes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
-          </div>)}
+          {navGroups.map((group) => <Fragment key={group.name}>
+            <div className="nav-group"><h2>{t(group.name)}</h2>
+              {group.routes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
+            </div>
+            {group.name === 'workspace' && (
+              <div className="nav-group">
+                <div className="nav-group-head"><h2>{t('myMenus')}</h2>
+                  <button className="icon-button small" title={t('menuAdd')} aria-label={t('menuAdd')} disabled={loading} onClick={() => setMenuEditor({})}><Plus size={14} /></button></div>
+                {menus.map((menu) => {
+                  const Icon = customIcons[menu.icon] ?? customIcons.folder;
+                  const kind = menuKind(menu);
+                  return <button className="nav-item" key={menu.id} aria-current={route === kind ? 'page' : undefined} onClick={() => void navigate(kind)}><Icon size={16} strokeWidth={1.8} /><span>{menu.name}</span></button>;
+                })}
+              </div>
+            )}
+          </Fragment>)}
         </nav>
         <div className="nav-footer">
           {footerRoutes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
@@ -226,8 +320,12 @@ function Workspace({ dark, settings, setSettings }: {
         <header className="topbar">
           <button className="icon-button hamburger" aria-label={t('toggleNavigation')} aria-expanded={navigation} onClick={() => setNavigation(!navigation)}><Menu size={19} /></button>
           <div className="breadcrumbs">{project ? <><FolderOpen size={16} /><span>{project.name}</span></> : <><Layers3 size={16} /><span>{t('workspace')}</span></>}
-            <ChevronRight size={14} /><strong>{t(route)}</strong></div>
+            <ChevronRight size={14} /><strong>{known(route)}</strong></div>
           <div className="top-actions">
+            {activeMenu && <>
+              <button className="icon-button" title={t('menuEdit')} aria-label={t('menuEdit')} onClick={() => setMenuEditor({ menu: activeMenu })}><Pencil size={15} /></button>
+              <button className="icon-button" title={t('menuDelete')} aria-label={t('menuDelete')} onClick={() => void deleteMenu(activeMenu)}><Trash2 size={15} /></button>
+            </>}
             <button className="global-search" onClick={() => void navigate('search')}><ScanSearch size={15} /><span>{t('search')}</span><kbd>{shortcut} K</kbd></button>
             <button className="icon-button help-button" title={t('shortcuts')} aria-label={t('shortcuts')} onClick={() => setShortcuts(true)}><CircleHelp size={17} /></button>
           </div>
@@ -241,7 +339,7 @@ function Workspace({ dark, settings, setSettings }: {
               </div>
                 : route === 'dashboard' ? <Dashboard key={liveKey} project={project} index={currentIndex} indexing={isIndexing} indexError={activeIndexError} onImport={() => { setDataVersion((value) => value + 1); void trackIndex(project.id); }}
                   runIndex={() => void indexProject()} controlIndex={controlIndex} openDocument={(id) => void navigate('documents', id)} openDecision={(id) => void navigate('decision', id)} openGraph={() => void navigate('graph')} openDocuments={() => void navigate('documents')} />
-                  : route === 'documents' || route === 'wiki' ? <Documents key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} wiki={route === 'wiki'} openId={recordId} />
+                  : route === 'documents' || route === 'wiki' || isMenuRoute(route) ? <Documents key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} wiki={route === 'wiki'} menu={activeMenu} openId={recordId} />
                     : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project.id} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
                       : route === 'graph' ? <Suspense fallback={<Loading />}><GraphView key={`${liveKey}:${nodeId ?? ''}`} projectId={project.id} startNode={nodeId} indexProject={() => void indexProject()} isIndexing={isIndexing} dark={dark} indexRevision={currentIndex?.updated_at ?? currentIndex?.indexed_at} openDocument={(id) => void navigate('documents', id)} onImport={() => void trackIndex(project.id)} /></Suspense>
                         : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />}
@@ -251,23 +349,26 @@ function Workspace({ dark, settings, setSettings }: {
         {([['K', 'keyboardSearch'], ['N', 'keyboardNew'], ['S', 'keyboardSave']] as const).map(([key, label]) =>
           <div className="setting-row" key={key}><span>{t(label)}</span><span className="key-combo"><kbd>{shortcut}</kbd><kbd>{key}</kbd></span></div>)}
       </Modal>}
+      {renaming && project && <ProjectName project={project} onSave={renameProject} onClose={() => setRenaming(false)} />}
+      {approvals[0] && <ApprovalDialog key={approvals[0].id} request={approvals[0]} onDone={() => setApprovals((previous) => previous.slice(1))} />}
+      {menuEditor && <MenuEditor menu={menuEditor.menu} menus={menus} onSave={saveMenu} onClose={() => setMenuEditor(undefined)} />}
       {confirmation && <Confirmation options={confirmation} resolve={closeConfirm} />}
       {toast && <div className={`toast ${toast.error ? 'toast-error' : ''}`} role={toast.error ? 'alert' : 'status'}>
         {toast.error ? <X size={17} /> : <Check size={17} />}<span>{toast.message}</span>
         <button className="icon-button small" title={t('close')} aria-label={t('close')} onClick={() => setToast(undefined)}><X size={14} /></button>
       </div>}
     </div>
-  </ActionsContext.Provider>;
+  </ActionsContext.Provider></ChangesContext.Provider>;
 }
 
-function NavItem({ route, selected, navigate }: { route: Route; selected: boolean; navigate: () => void }) {
+function NavItem({ route, selected, navigate }: { route: StaticRoute; selected: boolean; navigate: () => void }) {
   const { t } = useLanguage();
   const Icon = icons[route];
   return <button className="nav-item" aria-current={selected ? 'page' : undefined} onClick={navigate}><Icon size={16} strokeWidth={1.8} /><span>{t(route)}</span></button>;
 }
 
-function ProjectMenu({ projects, active, choosing, activate, add }: {
-  projects: Project[]; active?: Project; choosing: boolean; activate: (id: string) => void; add: () => void;
+function ProjectMenu({ projects, active, choosing, activate, add, rename, remove }: {
+  projects: Project[]; active?: Project; choosing: boolean; activate: (id: string) => void; add: () => void; rename: () => void; remove: () => void;
 }) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(false);
@@ -294,6 +395,10 @@ function ProjectMenu({ projects, active, choosing, activate, add }: {
         <FolderOpen size={15} /><span><strong>{project.name}</strong><small>{project.path}</small></span>{active?.id === project.id && <Check size={15} />}
       </button>)}
       <button className="project-option add-project" disabled={choosing} onClick={() => { setOpen(false); add(); }}><Plus size={15} />{t('projectAdd')}</button>
+      {active && <>
+        <button className="project-option" onClick={() => { setOpen(false); rename(); }}><Pencil size={15} />{t('projectRename')}</button>
+        <button className="project-option" onClick={() => { setOpen(false); remove(); }}><Trash2 size={15} />{t('projectRemove')}</button>
+      </>}
     </div>}
   </div>;
 }

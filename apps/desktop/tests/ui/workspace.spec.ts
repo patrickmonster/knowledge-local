@@ -33,6 +33,11 @@ test.beforeEach(async ({ page }) => {
         requests.push({ op, args });
         switch (op) {
           case 'list_projects': return projects;
+          case 'get_activity': return { changes: 0, approvals: [] };
+          case 'save_menu': settings = { ...settings, custom_menus: [...(settings.custom_menus ?? []), args as never] }; return args;
+          case 'delete_menu': settings = { ...settings, custom_menus: settings.custom_menus?.filter((menu) => menu.id !== args.id) }; return {};
+          case 'get_oauth': return { public_url: '', url: 'http://127.0.0.1:8765/mcp', clients: [] };
+          case 'create_oauth_client': return { client_id: 'kl-test', client_secret: 'secret-test' };
           case 'choose_project': projects = [project]; return project;
           case 'get_project': return { ...project, document_count: documents.length };
           case 'get_index_status': return null;
@@ -206,4 +211,75 @@ test('품질 보고서 5가지 유형과 한국어·영어 표시, 기술 결정
   const englishReport = page.getByRole('dialog', { name: 'Quality report' });
   await englishReport.locator('summary').filter({ hasText: 'Broken links' }).click();
   await expect(englishReport.getByText('There is no document with this title.')).toBeVisible();
+});
+
+test('사용자 정의 메뉴를 추가하고 필드가 있는 항목을 저장한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '메뉴 추가', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '메뉴 추가' });
+  await dialog.getByRole('textbox', { name: '메뉴 이름' }).fill('고객');
+  await dialog.getByRole('button', { name: '필드 추가' }).click();
+  await dialog.getByRole('textbox', { name: '필드 이름 1' }).fill('담당자');
+  await dialog.getByRole('textbox', { name: '본문 템플릿' }).fill('## 상담 기록');
+  await dialog.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '고객', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '새 문서', exact: true }).first().click();
+  await page.getByRole('textbox', { name: '제목', exact: true }).fill('첫 고객');
+  await page.getByRole('textbox', { name: '담당자' }).fill('김 담당');
+  await expect(page.getByRole('textbox', { name: '본문', exact: true })).toHaveValue('## 상담 기록');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.getByRole('button', { name: /첫 고객.*김 담당/ })).toBeVisible();
+  const saved = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] })
+    .testRequests.find((request) => request.op === 'save_document')?.args);
+  expect(saved?.body).toBe('---\n담당자: 김 담당\n---\n\n## 상담 기록');
+  expect(String(saved?.kind)).toMatch(/^menu:/);
+  await page.getByRole('button', { name: '메뉴 삭제', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(page.getByRole('button', { name: '고객', exact: true })).toHaveCount(0);
+});
+
+test('Gemini용 OAuth 클라이언트를 만든다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
+  await page.getByRole('textbox', { name: '리디렉션 URI' }).fill('https://oauth-redirect.googleusercontent.com/r/user');
+  await page.getByRole('button', { name: '클라이언트 만들기' }).click();
+  await expect(page.getByText('secret-test')).toBeVisible();
+});
+
+test('연결 요청을 승인하고 작업 이력을 수정·삭제한다', async ({ page }) => {
+  await page.addInitScript(() => {
+    const local = window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[]; __TAURI_INTERNALS__: { invoke: (command: string, input: { op: string; args: Record<string, unknown> }) => Promise<unknown> } };
+    const original = local.__TAURI_INTERNALS__.invoke;
+    let approvals = [{ id: 'request', name: 'Gemini', code: 'AB12CD', redirect_uri: 'https://oauth-redirect.googleusercontent.com/r/user' }];
+    let entry = { id: 'run', project_id: 'project', kind: 'task', title: '이전 작업', body: '내용', status: 'completed', revision: 2, updated_at: '2026-01-01T00:00:00Z' };
+    local.__TAURI_INTERNALS__.invoke = async (command, input) => {
+      const { op, args } = input;
+      if (!['get_activity', 'decide_oauth', 'list_entries', 'save_entry', 'delete_entry', 'get_task_run'].includes(op)) return original(command, input);
+      local.testRequests.push({ op, args });
+      if (op === 'get_activity') return { changes: 0, approvals };
+      if (op === 'decide_oauth') approvals = [];
+      if (op === 'list_entries') return [entry];
+      if (op === 'get_task_run') return entry;
+      if (op === 'save_entry') { entry = { ...entry, title: String(args.title), revision: 3 }; return entry; }
+      return {};
+    };
+  });
+  await page.goto('/');
+  const dialog = page.getByRole('dialog', { name: '새 연결 요청' });
+  await expect(dialog.getByText('AB12CD')).toBeVisible();
+  await dialog.getByRole('button', { name: '승인', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '작업 이력', exact: true }).click();
+  await page.getByRole('button', { name: '편집', exact: true }).click();
+  await page.getByRole('textbox', { name: '제목', exact: true }).fill('고친 작업');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.getByRole('button', { name: /고친 작업/ })).toBeVisible();
+  await page.getByRole('button', { name: '삭제', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(page.getByRole('button', { name: /고친 작업/ })).toHaveCount(0);
+  const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
+  expect(requests.find((request) => request.op === 'decide_oauth')?.args).toEqual({ id: 'request', approve: true });
+  expect(requests.find((request) => request.op === 'save_entry')?.args.revision).toBe(2);
 });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArchiveRestore, Copy, DatabaseBackup, Download, Gauge, HardDrive, Keyboard, Monitor, Plug, RefreshCw, Settings2 } from 'lucide-react';
 import { dispatch, errorMessage, performanceModes, type Language, type PerformanceMode, type Project, type Settings as UserSettings, type Theme } from '../api';
 import { ErrorText, Loading, useActions, useResource } from '../components/ui';
+import { OAuthSettings } from './OAuth';
 import { useLanguage } from '../i18n';
 import { clientFiles, mcpConfig, type Client, type Transport } from './mcp-config';
 
@@ -307,6 +308,7 @@ export function Mcp({ projects }: { projects: Project[] }) {
         {effective === 'http' && <p className="config-hint">{t('mcpTokenHint')}</p>}
         <pre className="config-code">{mcpConfig(client, effective, status, true)}</pre>
       </section>}
+      <OAuthSettings />
     </>}
   </main></div>;
 }

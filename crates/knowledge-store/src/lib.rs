@@ -83,6 +83,16 @@ impl Store {
                 documents::set_deleted(&mut self.connection, decode(args)?, op == "delete_document")
             }
             "archive_document" => documents::archive(&mut self.connection, decode(args)?),
+            "purge_document" => documents::purge(&mut self.connection, decode(args)?),
+            "delete_project" => {
+                let id = decode::<ProjectId>(args)?.project_id;
+                require_project(&self.connection, &id)?;
+                // 되돌릴 수 있도록 삭제 전 데이터베이스를 남긴다.
+                backup::create_backup(&self.connection, &self.dir.join("backups"), "delete")?;
+                self.connection
+                    .execute("DELETE FROM projects WHERE id = ?1", [&id])?;
+                Ok(json!({"deleted": true}))
+            }
             "document_history" | "get_document_history" => {
                 documents::history(&self.connection, decode(args)?)
             }

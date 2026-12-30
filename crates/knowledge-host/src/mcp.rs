@@ -4,7 +4,7 @@ use axum::{
     extract::{Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -39,6 +39,169 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("check_health", "로컬 서비스 상태", "", false),
     ("list_projects", "허용된 프로젝트 목록", "", false),
     (
+        "list_menus",
+        "사용자 정의 메뉴. 항목은 반환한 kind를 지정해 문서 도구로 다루며, 필드 값은 본문 앞 front matter에 '이름: 값'으로 기록",
+        "",
+        false,
+    ),
+    (
+        "create_menu",
+        "메뉴 추가. fields는 {name,type,options} 배열이고 type은 text, number, date, select, checkbox",
+        "name* icon fields template",
+        true,
+    ),
+    (
+        "update_menu",
+        "메뉴 수정. 전달한 속성만 변경",
+        "id* name icon fields template",
+        true,
+    ),
+    ("delete_menu", "메뉴 삭제. 작성한 문서는 유지", "id*", true),
+    (
+        "update_project",
+        "프로젝트 이름 변경",
+        "project_id* name*",
+        true,
+    ),
+    (
+        "delete_project",
+        "앱에서 프로젝트와 저장한 지식 삭제. 원본 폴더는 유지하고 삭제 전 백업",
+        "project_id*",
+        true,
+    ),
+    (
+        "delete_document",
+        "문서를 휴지통으로 이동",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "restore_document",
+        "휴지통 문서 복원",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "restore_version",
+        "문서의 이전 버전 복원",
+        "project_id* id* revision* expected_revision",
+        true,
+    ),
+    (
+        "purge_document",
+        "휴지통 문서를 영구 삭제. 되돌릴 수 없음",
+        "project_id* id*",
+        true,
+    ),
+    ("get_rule", "규칙 상세", "project_id* id*", false),
+    ("get_memory", "기억 상세", "project_id* id*", false),
+    ("get_todo", "할 일 상세", "project_id* id*", false),
+    ("get_issue", "이슈 상세", "project_id* id*", false),
+    ("get_decision", "기술 결정 상세", "project_id* id*", false),
+    (
+        "list_decisions",
+        "기술 결정 목록",
+        "project_id* status query",
+        false,
+    ),
+    (
+        "create_rule",
+        "규칙 추가",
+        "project_id* title* body status",
+        true,
+    ),
+    (
+        "update_rule",
+        "규칙 수정. 전달한 속성만 변경",
+        "project_id* id* title body status revision",
+        true,
+    ),
+    ("delete_rule", "규칙 삭제", "project_id* id* revision", true),
+    (
+        "create_skill",
+        "스킬 추가",
+        "project_id* title* body status",
+        true,
+    ),
+    (
+        "update_skill",
+        "스킬 수정. 전달한 속성만 변경",
+        "project_id* id* title body status revision",
+        true,
+    ),
+    (
+        "delete_skill",
+        "스킬 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "create_task_prompt",
+        "작업 프롬프트 추가",
+        "project_id* title* body status",
+        true,
+    ),
+    (
+        "update_task_prompt",
+        "작업 프롬프트 수정. 전달한 속성만 변경",
+        "project_id* id* title body status revision",
+        true,
+    ),
+    (
+        "delete_task_prompt",
+        "작업 프롬프트 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "create_decision",
+        "기술 결정 추가",
+        "project_id* title* body status",
+        true,
+    ),
+    (
+        "update_decision",
+        "기술 결정 수정. 전달한 속성만 변경",
+        "project_id* id* title body status revision",
+        true,
+    ),
+    (
+        "delete_decision",
+        "기술 결정 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "delete_todo",
+        "할 일 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "update_issue",
+        "이슈 수정. 전달한 속성만 변경",
+        "project_id* id* title body status blocking revision",
+        true,
+    ),
+    (
+        "delete_issue",
+        "이슈 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
+        "update_task",
+        "작업 제목과 내용 수정. 상태는 finish_task와 resume_task로 변경",
+        "project_id* id* title body revision",
+        true,
+    ),
+    (
+        "delete_task",
+        "작업과 실행 이력 삭제",
+        "project_id* id* revision",
+        true,
+    ),
+    (
         "resolve_project",
         "경로 또는 원격 저장소로 식별. 여러 후보이면 직접 선택",
         "path repository project_id",
@@ -60,7 +223,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_documents",
         "문서 목록",
-        "project_id* query tag kind limit offset",
+        "project_id* query tag kind limit offset trash",
         false,
     ),
     ("get_document", "문서 열기", "project_id* id*", false),
@@ -85,7 +248,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "update_document",
         "현재 버전을 확인하고 문서 수정",
-        "project_id* id* revision* title* body* tags kind",
+        "project_id* id* revision* title body tags kind status",
         true,
     ),
     (
@@ -173,7 +336,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "update_memory",
         "기억 수정",
-        "project_id* id* title* body* revision",
+        "project_id* id* title body revision",
         true,
     ),
     ("forget_memory", "기억 삭제", "project_id* id*", true),
@@ -192,7 +355,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "update_todo",
         "할 일 수정",
-        "project_id* id* title* body* status",
+        "project_id* id* title body status revision",
         true,
     ),
     (
@@ -285,11 +448,13 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             required.push(name);
         }
         let item = match name {
-            "token_budget" | "limit" | "offset" | "revision" | "budget" | "depth" | "line" => {
+            "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
+            | "depth" | "line" => {
                 json!({"type":"integer","minimum":0})
             }
             "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
-            "helpful" | "blocking" => json!({"type":"boolean"}),
+            "fields" => json!({"type":"array","items":{"type":"object"}}),
+            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -300,6 +465,43 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
         ("required".into(), json!(required)),
         ("additionalProperties".into(), json!(false)),
     ])
+}
+
+/// 항목 도구의 이름에서 동작과 항목 종류를 정한다.
+fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
+    let (verb, noun) = match name {
+        "save_memory" => return Some(("create", "memory")),
+        "forget_memory" => return Some(("delete", "memory")),
+        "search_memory" => return Some(("list", "memory")),
+        "get_skill_guide" => return Some(("list", "skill")),
+        "list_task_runs" => return Some(("list", "task")),
+        _ => name.split_once('_')?,
+    };
+    let kind = match noun {
+        "rule" | "rules" => "rule",
+        "skill" | "skills" => "skill",
+        "task_prompt" | "task_prompts" => "prompt",
+        "memory" | "memories" => "memory",
+        "todo" | "todos" => "todo",
+        "issue" | "issues" => "issue",
+        "decision" | "decisions" => "decision",
+        "task" if matches!(verb, "update" | "delete") => "task",
+        _ => return None,
+    };
+    matches!(
+        verb,
+        "list" | "get" | "create" | "update" | "delete" | "answer" | "resolve"
+    )
+    .then_some((verb, kind))
+}
+
+/// 수정 요청에서 빠진 제목과 본문은 현재 값을 유지한다.
+fn fill(args: &mut Value, current: &Value) {
+    for key in ["title", "body"] {
+        if args[key].is_null() {
+            args[key] = current[key].clone();
+        }
+    }
 }
 
 impl Host {
@@ -316,9 +518,16 @@ impl Host {
                 Some("string") => v.is_string(),
                 Some("boolean") => v.is_boolean(),
                 Some("integer") => v.is_u64(),
-                Some("array") => v
-                    .as_array()
-                    .is_some_and(|vs| vs.iter().all(Value::is_string)),
+                Some("array") => v.as_array().is_some_and(|vs| {
+                    let item = &properties[key]["items"]["type"];
+                    vs.iter().all(|v| {
+                        if item == "object" {
+                            v.is_object()
+                        } else {
+                            v.is_string()
+                        }
+                    })
+                }),
                 _ => false,
             };
             ensure!(valid, "잘못된 인자: {key}");
@@ -384,31 +593,54 @@ impl Host {
                 "허용되지 않은 프로젝트입니다"
             );
         }
-        let mut op = name;
-        let kind = match name {
-            "list_rules" => Some("rule"),
-            "list_skills" | "get_skill" | "get_skill_guide" => Some("skill"),
-            "list_task_prompts" | "get_task_prompt" => Some("prompt"),
-            "list_task_runs" => Some("task"),
-            "list_memories" | "search_memory" | "save_memory" | "update_memory"
-            | "forget_memory" => Some("memory"),
-            "create_todo" | "update_todo" | "list_todos" => Some("todo"),
-            "create_issue" | "answer_issue" | "resolve_issue" | "list_issues" => Some("issue"),
-            _ => None,
+        let op = match name {
+            "list_menus" => {
+                let mut menus = self.menus().await?;
+                for menu in &mut menus {
+                    if let Some(id) = menu["id"].as_str() {
+                        menu["kind"] = json!(format!("menu:{id}"));
+                    }
+                }
+                return Ok(Value::Array(menus));
+            }
+            "create_menu" | "update_menu" => "save_menu",
+            _ => name,
         };
-        if let Some(kind) = kind {
+        if name == "update_menu" {
+            ensure!(
+                self.menus().await?.iter().any(|m| m["id"] == args["id"]),
+                "메뉴를 찾을 수 없습니다"
+            );
+        }
+        let mut op = op;
+        if name == "update_document" {
+            let current = self.0.store.call("get_document", args.clone()).await?;
+            fill(&mut args, &current);
+        }
+        if let Some((verb, kind)) = entry_tool(name) {
             args["kind"] = json!(kind);
-            op = match name {
-                "get_skill" | "get_task_prompt" | "forget_memory" | "answer_issue"
-                | "resolve_issue" => {
+            op = match verb {
+                "list" => "list_entries",
+                "create" => {
+                    if args["body"].is_null() {
+                        args["body"] = json!("");
+                    }
+                    "save_entry"
+                }
+                _ => {
                     let item = self.0.store.call("get_entry", args.clone()).await?;
                     ensure!(item["kind"] == kind, "항목 종류가 다릅니다");
-                    match name {
-                        "forget_memory" => "delete_entry",
-                        "answer_issue" | "resolve_issue" => {
+                    match verb {
+                        "get" => return Ok(item),
+                        "delete" => "delete_entry",
+                        "update" => {
+                            fill(&mut args, &item);
+                            "save_entry"
+                        }
+                        _ => {
                             args["title"] = item["title"].clone();
                             args["revision"] = item["revision"].clone();
-                            args["status"] = json!(if name == "answer_issue" {
+                            args["status"] = json!(if verb == "answer" {
                                 "answered"
                             } else {
                                 "resolved"
@@ -420,17 +652,8 @@ impl Host {
                             ));
                             "save_entry"
                         }
-                        _ => return Ok(item),
                     }
                 }
-                "create_todo" | "update_todo" | "create_issue" | "save_memory"
-                | "update_memory" => {
-                    if args["body"].is_null() {
-                        args["body"] = json!("");
-                    }
-                    "save_entry"
-                }
-                _ => "list_entries",
             };
         }
         if name == "cancel_task" {
@@ -444,6 +667,9 @@ impl Host {
             op = "get_index_status";
         }
         let mut result = self.dispatch(op, args).await?;
+        if write {
+            self.0.changes.fetch_add(1, Ordering::Relaxed);
+        }
         if name == "get_embedding_status"
             && let Some(item) = result.as_object_mut()
         {
@@ -499,29 +725,66 @@ impl ServerHandler for Host {
     }
 }
 
-async fn authorize(
+/// Host와 Origin을 확인한다. 공개 주소로 온 요청인지 이후 단계에 전달한다.
+async fn check_origin(
     State(host): State<Host>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    let h = req.headers();
-    if h.contains_key(header::ORIGIN)
-        || h.get(header::HOST)
-            .is_none_or(|s| s != "127.0.0.1:8765" && s != "localhost:8765")
-    {
+    let public = host.request_origin(req.headers()).await;
+    let Some(public) = public.filter(|_| !req.headers().contains_key(header::ORIGIN)) else {
         return Err(StatusCode::FORBIDDEN);
-    }
-    let expected = format!("Bearer {}", host.0.token);
-    if !h
-        .get(header::AUTHORIZATION)
-        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(expected.as_bytes())))
-    {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
+    };
+    req.extensions_mut().insert(Public(public));
     Ok(next.run(req).await)
 }
 
+#[derive(Clone, Copy)]
+struct Public(bool);
+
+async fn authorize(State(host): State<Host>, req: Request, next: Next) -> Response {
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    // 고정 토큰은 이 기기에서만 사용하고, 공개 주소에는 승인한 OAuth 토큰만 허용한다.
+    let local = req.extensions().get::<Public>().is_some_and(|p| !p.0);
+    let fixed = local && bool::from(token.as_bytes().ct_eq(host.0.token.as_bytes()));
+    if fixed || host.valid_access_token(token).await {
+        return next.run(req).await;
+    }
+    let challenge = format!(
+        "Bearer resource_metadata=\"{}\"",
+        host.resource_metadata_url().await
+    );
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, challenge)],
+    )
+        .into_response()
+}
+
 impl Host {
+    fn router(&self) -> Router {
+        let service_host = self.clone();
+        let service: StreamableHttpService<Host, LocalSessionManager> = StreamableHttpService::new(
+            move || Ok(service_host.clone()),
+            Default::default(),
+            StreamableHttpServerConfig::default()
+                .with_stateful_mode(false)
+                .with_json_response(true)
+                // Host 검사는 공개 주소 설정을 반영하는 check_origin에서 한다.
+                .disable_allowed_hosts(),
+        );
+        Router::new()
+            .nest_service("/mcp", service)
+            .layer(middleware::from_fn_with_state(self.clone(), authorize))
+            .merge(crate::oauth::routes(self.clone()))
+            .layer(middleware::from_fn_with_state(self.clone(), check_origin))
+    }
+
     pub(super) async fn start_mcp(&self) -> Result<()> {
         let ipc = self.clone();
         tokio::spawn(async move {
@@ -541,17 +804,7 @@ impl Host {
                 Err(error) => return Err(error.into()),
             }
         };
-        let service_host = self.clone();
-        let service: StreamableHttpService<Host, LocalSessionManager> = StreamableHttpService::new(
-            move || Ok(service_host.clone()),
-            Default::default(),
-            StreamableHttpServerConfig::default()
-                .with_stateful_mode(false)
-                .with_json_response(true),
-        );
-        let router = Router::new()
-            .nest_service("/mcp", service)
-            .layer(middleware::from_fn_with_state(self.clone(), authorize));
+        let router = self.router();
         self.0.http.store(true, Ordering::Relaxed);
         let result = axum::serve(tcp, router).await;
         self.0.http.store(false, Ordering::Relaxed);
@@ -595,5 +848,180 @@ impl Host {
             self.client(pipe);
             pipe = next;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt as _;
+
+    async fn call(
+        host: &Host,
+        method: &str,
+        uri: &str,
+        hostname: &str,
+        auth: &str,
+        body: &str,
+    ) -> Result<(StatusCode, String, String)> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, hostname)
+            .header(header::ACCEPT, "application/json, text/event-stream");
+        if !auth.is_empty() {
+            request = request.header(header::AUTHORIZATION, auth);
+        }
+        let content = if uri == "/token" {
+            "application/x-www-form-urlencoded"
+        } else {
+            "application/json"
+        };
+        let response = host
+            .router()
+            .oneshot(
+                request
+                    .header(header::CONTENT_TYPE, content)
+                    .body(Body::from(body.to_owned()))?,
+            )
+            .await?;
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let text = String::from_utf8(to_bytes(response.into_body(), 1 << 20).await?.to_vec())?;
+        Ok((status, location, text))
+    }
+
+    #[tokio::test]
+    async fn oauth_requires_app_approval_and_public_host_rejects_fixed_token() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let host = Host::open(
+            temp.path().join("data"),
+            temp.path().into(),
+            temp.path().into(),
+        )?;
+        host.dispatch(
+            "set_public_url",
+            json!({"public_url":"https://kb.example.com/"}),
+        )
+        .await?;
+        let public = "kb.example.com";
+        let redirect = "https://oauth-redirect.googleusercontent.com/r/user";
+        let client = host
+            .dispatch(
+                "create_oauth_client",
+                json!({"name":"Gemini","redirect_uri":redirect}),
+            )
+            .await?;
+        let id = client["client_id"].as_str().context("id")?;
+        let secret = client["client_secret"].as_str().context("secret")?;
+        let fixed = host.dispatch("get_mcp_status", json!({})).await?["token"]
+            .as_str()
+            .context("token")?
+            .to_owned();
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}).to_string();
+
+        let denied = call(
+            &host,
+            "POST",
+            "/mcp",
+            public,
+            &format!("Bearer {fixed}"),
+            &init,
+        )
+        .await?;
+        assert_eq!(denied.0, StatusCode::UNAUTHORIZED);
+        let unknown = call(&host, "POST", "/mcp", "evil.example", "", &init).await?;
+        assert_eq!(unknown.0, StatusCode::FORBIDDEN);
+        let metadata = call(
+            &host,
+            "GET",
+            "/.well-known/oauth-authorization-server",
+            public,
+            "",
+            "",
+        )
+        .await?;
+        assert!(
+            metadata.2.contains("https://kb.example.com/token"),
+            "{}",
+            metadata.2
+        );
+
+        let wrong = format!(
+            "/authorize?response_type=code&client_id={id}&redirect_uri=https://evil.example"
+        );
+        let wrong = call(&host, "GET", &wrong, public, "", "").await?;
+        assert_eq!((wrong.0, wrong.1.as_str()), (StatusCode::BAD_REQUEST, ""));
+
+        // PKCE S256 검증값은 RFC 7636 부록 B의 예시다.
+        let start = format!(
+            "/authorize?response_type=code&client_id={id}&redirect_uri={redirect}&state=a%26b&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
+        );
+        let wait = call(&host, "GET", &start, public, "", "").await?.1;
+        let waiting = call(&host, "GET", &wait, public, "", "").await?;
+        assert_eq!(waiting.0, StatusCode::OK);
+        let approvals = host.dispatch("get_activity", json!({})).await?["approvals"].clone();
+        assert!(
+            waiting
+                .2
+                .contains(approvals[0]["code"].as_str().context("확인 코드")?)
+        );
+        host.dispatch(
+            "decide_oauth",
+            json!({"id":approvals[0]["id"],"approve":true}),
+        )
+        .await?;
+        let location = call(&host, "GET", &wait, public, "", "").await?.1;
+        assert!(
+            location.starts_with(redirect) && location.ends_with("&state=a%26b"),
+            "{location}"
+        );
+        let code = location
+            .split("code=")
+            .nth(1)
+            .context("code")?
+            .split('&')
+            .next()
+            .context("code")?;
+
+        let form = format!(
+            "grant_type=authorization_code&code={code}&redirect_uri={redirect}&client_id={id}&client_secret={secret}&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        );
+        let issued = call(&host, "POST", "/token", public, "", &form).await?;
+        assert_eq!(issued.0, StatusCode::OK, "{}", issued.2);
+        let reused = call(&host, "POST", "/token", public, "", &form).await?;
+        assert!(reused.2.contains("invalid_grant"));
+        let tokens: Value = serde_json::from_str(&issued.2)?;
+        let bearer = format!(
+            "Bearer {}",
+            tokens["access_token"].as_str().context("access")?
+        );
+        let connected = call(&host, "POST", "/mcp", public, &bearer, &init).await?;
+        assert_eq!(connected.0, StatusCode::OK, "{}", connected.2);
+
+        let refresh = format!(
+            "grant_type=refresh_token&refresh_token={}&client_id={id}&client_secret={secret}",
+            tokens["refresh_token"].as_str().context("refresh")?
+        );
+        assert_eq!(
+            call(&host, "POST", "/token", public, "", &refresh).await?.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&host, "POST", "/token", public, "", &refresh).await?.0,
+            StatusCode::BAD_REQUEST
+        );
+
+        host.dispatch("delete_oauth_client", json!({"id":id}))
+            .await?;
+        let revoked = call(&host, "POST", "/mcp", public, &bearer, &init).await?;
+        assert_eq!(revoked.0, StatusCode::UNAUTHORIZED);
+        Ok(())
     }
 }

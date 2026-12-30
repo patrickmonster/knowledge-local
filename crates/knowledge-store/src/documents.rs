@@ -392,6 +392,20 @@ pub(super) fn set_deleted(
     encode(saved)
 }
 
+/// 휴지통에 있는 문서만 이력과 함께 영구 삭제한다.
+pub(super) fn purge(connection: &mut Connection, input: ResourceId) -> Result<Value> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current = read(&tx, &input.project_id, &input.id)?;
+    check_revision(input.revision, current.revision)?;
+    ensure!(
+        current.deleted_at.is_some(),
+        "휴지통에 있는 문서만 영구 삭제할 수 있습니다"
+    );
+    tx.execute("DELETE FROM documents WHERE id = ?1", [&input.id])?;
+    tx.commit()?;
+    Ok(json!({"deleted": true}))
+}
+
 pub(super) fn archive(connection: &mut Connection, input: ResourceId) -> Result<Value> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = read(&tx, &input.project_id, &input.id)?;

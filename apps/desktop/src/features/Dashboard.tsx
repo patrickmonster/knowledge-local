@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Database, Download, FileCode2, FileText, FolderOpen, GitBranch, Pause, Play, Square, Upload, Waypoints, type LucideIcon } from 'lucide-react';
 import { dispatch, errorMessage, type IndexStatus, type Project } from '../api';
-import { ErrorText, Loading, useActions, useResource } from '../components/ui';
+import { ErrorText, Loading, useActions, useExternalChanges, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { QualityReportCard } from './QualityReport';
 
@@ -20,6 +20,7 @@ export function Dashboard({ project, index, indexing, indexError, runIndex, open
   const details = useResource(readProject);
   const readStats = useCallback(() => dispatch('get_search_stats', { project_id: project.id }), [project.id]);
   const stats = useResource(readStats);
+  useExternalChanges(() => { recent.refresh(); details.refresh(); stats.refresh(); });
   const data = details.value ?? project;
   const branch = data.branch || data.git_branch;
   const remote = data.remote_url || data.git_remote;

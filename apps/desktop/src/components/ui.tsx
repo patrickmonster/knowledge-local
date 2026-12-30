@@ -21,6 +21,21 @@ export function useActions() {
   return useContext(ActionsContext);
 }
 
+// 에이전트가 MCP로 데이터를 바꾼 횟수다.
+export const ChangesContext = createContext(0);
+
+export function useExternalChanges(refresh: () => void) {
+  const changes = useContext(ChangesContext);
+  const seen = useRef(changes);
+  const latest = useRef(refresh);
+  useEffect(() => { latest.current = refresh; });
+  useEffect(() => {
+    if (seen.current === changes) return;
+    seen.current = changes;
+    latest.current();
+  }, [changes]);
+}
+
 export function useDirty(dirty: boolean) {
   const { registerDirty } = useActions();
   useEffect(() => {

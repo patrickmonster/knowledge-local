@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { CustomMenu } from './menus';
 
 export type Language = 'ko' | 'en';
 export type Theme = 'system' | 'light' | 'dark';
@@ -42,12 +43,14 @@ export type Entry = {
   title: string;
   body: string;
   status: string;
+  revision?: number;
   updated_at: string;
 };
 export type TaskEntry = Entry & { warnings?: unknown[]; blockers?: unknown[]; context?: unknown };
 export type Settings = {
   language?: Language;
   theme?: Theme;
+  custom_menus?: CustomMenu[];
   backup_interval_hours?: number;
   backup_retention?: number;
   performance_mode?: PerformanceMode;
@@ -100,15 +103,29 @@ export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: Grap
 export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; read_only?: boolean; project_id?: string | null };
 export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string };
 
+export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
+export type Approval = { id: string; name: string; code: string; redirect_uri: string };
+
 type ProjectArg = { project_id: string };
 type RecordArg = ProjectArg & { id: string; revision?: number };
 type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
-type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
+type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
 type Empty = Record<string, never>;
 
 // 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.
 type Operations = {
   choose_project: [Empty, Project | null];
+  update_project: [ProjectArg & { name: string }, Project];
+  delete_project: [ProjectArg, unknown];
+  purge_document: [RecordArg, unknown];
+  save_menu: [CustomMenu, CustomMenu];
+  delete_menu: [{ id: string }, unknown];
+  get_activity: [Empty, { changes: number; approvals: Approval[] }];
+  get_oauth: [Empty, OAuthStatus];
+  set_public_url: [{ public_url: string }, OAuthStatus];
+  create_oauth_client: [{ name: string; redirect_uri: string }, { client_id: string; client_secret: string }];
+  delete_oauth_client: [{ id: string }, OAuthStatus];
+  decide_oauth: [{ id: string; approve: boolean }, unknown];
   list_projects: [Empty, Project[]];
   get_project: [ProjectArg, Project];
   list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; limit?: number; offset?: number }, KnowledgeDocument[]];

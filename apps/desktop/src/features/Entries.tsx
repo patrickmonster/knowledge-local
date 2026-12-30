@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ListFilter, Play, Plus, Trash2 } from 'lucide-react';
 import { dispatch, errorMessage, type Entry, type EntryKind, type TaskEntry } from '../api';
-import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirty, useResource, useWorkspaceKey } from '../components/ui';
+import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirty, useExternalChanges, useResource, useWorkspaceKey } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { icons } from '../navigation';
 
@@ -40,6 +40,7 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
   const readEntry = useCallback(() => dispatch('get_entry', { project_id: projectId, id: openId! }), [openId, projectId]);
   const direct = useResource(readEntry, needsDirect);
   const current = listed ?? (needsDirect && direct.value?.kind === kind ? direct.value : undefined);
+  useExternalChanges(() => { entries.refresh(); if (needsDirect) direct.refresh(); });
   const Icon = icons[kind];
   useDirty(changes);
 
@@ -97,6 +98,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const [finish, setFinish] = useState(false);
   const [result, setResult] = useState('');
   const [context, setContext] = useState<TaskEntry | undefined>(entry);
+  const [base, setBase] = useState(entry);
   const entryId = entry?.id;
   const readRun = useCallback(() => dispatch('get_task_run', { project_id: projectId, id: entryId! }), [entryId, projectId]);
   const runDetails = useResource(readRun, kind === 'task' && Boolean(entry));
@@ -105,7 +107,13 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const title = useRef<HTMLInputElement>(null);
   const task = kind === 'task';
   const taskOpen = entry && ['active', 'open', 'in_progress', 'running', 'blocked'].includes(entry.status);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(makeDraft(kind, entry));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(makeDraft(kind, base));
+  // 편집하지 않은 화면은 에이전트의 수정을 바로 보여준다. 편집 중이면 저장할 때 충돌을 알린다.
+  useEffect(() => {
+    if (!entry || !base || entry.revision === base.revision || dirty) return;
+    setBase(entry);
+    setDraft(makeDraft(kind, entry));
+  }, [base, dirty, entry, kind]);
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
   useEffect(() => { if (!entry) title.current?.focus(); }, [entry]);
   const Icon = icons[kind];
@@ -117,6 +125,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
     try { await operation(); } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
   };
   const update = (saved: TaskEntry) => {
+    setBase(saved);
     setDraft(makeDraft(kind, saved));
     setContext(saved);
     onDirty(false);
@@ -124,17 +133,18 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
     if (task && entry) runDetails.refresh();
   };
   const save = () => {
-    if (!draft.title.trim() || (entry && !dirty) || (task && entry)) return;
+    if (!draft.title.trim() || (entry && !dirty)) return;
     void run(async () => {
-      const base = { project_id: projectId, title: draft.title.trim(), body: draft.body };
+      const values = { project_id: projectId, title: draft.title.trim(), body: draft.body };
+      const saved = base;
       if (task) requestKey.current ||= crypto.randomUUID();
-      update(task ? await dispatch('start_task', {
-        ...base, request_key: requestKey.current, branch: draft.branch.trim() || undefined,
+      update(task && !entry ? await dispatch('start_task', {
+        ...values, request_key: requestKey.current, branch: draft.branch.trim() || undefined,
         paths: draft.paths.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
-      }) : await dispatch('save_entry', { ...base, id: entry?.id, kind, status: draft.status }));
+      }) : await dispatch('save_entry', { ...values, id: entry?.id, revision: entry && saved?.revision, kind, status: task ? undefined : draft.status }));
     });
   };
-  useWorkspaceKey('s', save, !task || !entry);
+  useWorkspaceKey('s', save);
 
   const remove = async () => {
     if (!entry || !await confirm({ title: t('entryDelete'), description: entry.title, action: t('delete'), danger: true })) return;
@@ -160,29 +170,29 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   return <div className="document-editor entry-editor">
     <header className="editor-toolbar">
       <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
-      {task && entry ? <span className="chip">{known(entry.status)}</span> : <div className="segmented">
+      <div className="segmented">
         <button aria-pressed={!preview} onClick={() => setPreview(false)}>{t('edit')}</button>
         <button aria-pressed={preview} onClick={() => setPreview(true)}>{t('preview')}</button>
-      </div>}
+      </div>
+      {task && entry && <span className="chip">{known(entry.status)}</span>}
       <div className="toolbar-actions">
-        {entry && !task && <button className="icon-button" aria-label={t('delete')} title={t('delete')} onClick={() => void remove()} disabled={pending}><Trash2 size={17} /></button>}
-        {task && entry
-          ? <><button className="button secondary compact" onClick={resumeTask} disabled={pending}><Play size={15} />{t('resumeTask')}</button>
-            {taskOpen && <button className="button primary compact" onClick={() => setFinish(true)} disabled={pending}><Check size={15} />{t('finishTask')}</button>}</>
-          : <button className="button primary compact" onClick={save} disabled={pending || !draft.title.trim() || (!dirty && Boolean(entry))}>{t(pending ? 'saving' : task ? 'createTask' : 'save')}</button>}
+        {entry && <button className="icon-button" aria-label={t('delete')} title={t('delete')} onClick={() => void remove()} disabled={pending}><Trash2 size={17} /></button>}
+        {task && entry && <><button className="button secondary compact" onClick={resumeTask} disabled={pending}><Play size={15} />{t('resumeTask')}</button>
+            {taskOpen && <button className="button secondary compact" onClick={() => setFinish(true)} disabled={pending}><Check size={15} />{t('finishTask')}</button>}</>}
+        <button className="button primary compact" onClick={save} disabled={pending || !draft.title.trim() || (!dirty && Boolean(entry))}>{t(pending ? 'saving' : task && !entry ? 'createTask' : 'save')}</button>
       </div>
     </header>
     <div className="editor-scroll"><div className="document-sheet">
       <ErrorText error={error} />
       <div className="document-kicker"><Icon size={15} />{t(kind)}</div>
-      {preview || (task && entry) ? <h1 className="document-title">{draft.title || t('untitled')}</h1>
+      {preview ? <h1 className="document-title">{draft.title || t('untitled')}</h1>
         : <input ref={title} className="document-title title-input" placeholder={t('untitled')} aria-label={t('title')} value={draft.title} disabled={pending}
           onChange={(event) => setDraft({ ...draft, title: event.target.value })} />}
       {entry && <p className="document-date">{t('updated')} {date(entry.updated_at)}</p>}
       {!task && <label className="field entry-status"><span>{t('status')}</span><select value={draft.status} disabled={pending} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
         {[...new Set([...allowedStatuses[kind], draft.status])].map((status) => <option key={status} value={status}>{known(status)}</option>)}
       </select></label>}
-      {preview || (task && entry) ? <Markdown body={draft.body} />
+      {preview ? <Markdown body={draft.body} />
         : <textarea className="markdown-input" aria-label={t(task ? 'taskRequest' : 'body')} placeholder={t('bodyPlaceholder')} value={draft.body} disabled={pending}
           onChange={(event) => setDraft({ ...draft, body: event.target.value })} />}
       {task && !entry && <div className="entry-metadata">

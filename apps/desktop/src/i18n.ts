@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { Language } from './api';
+import { MenusContext, menuKind } from './menus';
 
 // 두 언어를 같은 키로 관리해 메뉴와 피드백이 함께 전환된다.
 export const copy = {
@@ -281,6 +282,49 @@ export const copy = {
   back: ['목록으로', 'Back to list'],
   resizeList: ['목록 너비 조절', 'Resize list'],
   modelNeeded: ['이 검색 방식은 임베딩 모델이 준비되어야 사용할 수 있습니다.', 'This search mode needs the embedding model.'],
+  myMenus: ['내 메뉴', 'My menus'],
+  menuAdd: ['메뉴 추가', 'Add menu'],
+  menuEdit: ['메뉴 편집', 'Edit menu'],
+  menuDelete: ['메뉴 삭제', 'Delete menu'],
+  menuDeleteConfirm: ['이 메뉴를 삭제할까요?', 'Delete this menu?'],
+  menuDeleteHint: ['작성한 항목은 삭제되지 않고 지식 문서에 남습니다.', 'Entries are kept and remain in Documents.'],
+  menuName: ['메뉴 이름', 'Menu name'],
+  menuIcon: ['아이콘', 'Icon'],
+  menuFields: ['입력 필드', 'Fields'],
+  menuFieldName: ['필드 이름', 'Field name'],
+  menuFieldAdd: ['필드 추가', 'Add field'],
+  menuOptions: ['선택지 (쉼표로 구분)', 'Options (comma separated)'],
+  menuTemplate: ['본문 템플릿', 'Content template'],
+  menuNameTaken: ['같은 이름의 메뉴가 있습니다.', 'A menu with this name already exists.'],
+  menuFieldInvalid: ['필드 이름은 비워 두거나 중복할 수 없으며 콜론(:)을 쓸 수 없습니다.', 'Field names must be filled in, unique, and cannot contain a colon.'],
+  menuOptionsRequired: ['선택 필드에는 선택지가 필요합니다.', 'Select fields need at least one option.'],
+  field_text: ['텍스트', 'Text'],
+  field_number: ['숫자', 'Number'],
+  field_date: ['날짜', 'Date'],
+  field_select: ['선택', 'Select'],
+  field_checkbox: ['체크박스', 'Checkbox'],
+  purge: ['영구 삭제', 'Delete permanently'],
+  documentPurge: ['이 문서를 영구 삭제할까요? 되돌릴 수 없습니다.', 'Delete this document permanently? This cannot be undone.'],
+  projectName: ['프로젝트 이름', 'Project name'],
+  projectRename: ['프로젝트 이름 변경', 'Rename project'],
+  projectRemove: ['프로젝트 제거', 'Remove project'],
+  projectRemoveConfirm: ['이 프로젝트를 앱에서 제거할까요?', 'Remove this project from the app?'],
+  projectRemoveHint: ['저장한 문서와 작업 기록이 삭제됩니다. 원본 폴더는 유지되고 삭제 전 데이터는 백업됩니다.', 'Saved documents and work records are deleted. Your folder is kept and a backup is made first.'],
+  oauthTitle: ['OAuth 연결 (Gemini 등)', 'OAuth connections (Gemini and others)'],
+  oauthHint: ['Gemini 웹·앱은 인터넷에서 접속하므로 공개 HTTPS 주소가 필요합니다. 터널 도구로 http://127.0.0.1:8765를 연결한 뒤 주소를 저장하세요. AI 앱의 리디렉션 URI로 클라이언트를 만들고 ID와 비밀번호를 입력합니다. 새 연결은 이 앱에서 승인해야 합니다.', 'Gemini web connects over the internet, so it needs a public HTTPS address. Point a tunnel at http://127.0.0.1:8765 and save its address. Create a client with the redirect URI from the AI app, then enter the ID and secret there. New connections must be approved in this app.'],
+  oauthPublicUrl: ['공개 주소', 'Public URL'],
+  oauthServerUrl: ['MCP 서버 주소', 'MCP server URL'],
+  oauthAppName: ['앱 이름', 'App name'],
+  oauthRedirect: ['리디렉션 URI', 'Redirect URI'],
+  oauthCreate: ['클라이언트 만들기', 'Create client'],
+  oauthClientId: ['클라이언트 ID', 'Client ID'],
+  oauthSecret: ['클라이언트 비밀번호', 'Client secret'],
+  oauthOnce: ['비밀번호는 지금 한 번만 표시됩니다.', 'The secret is shown only once.'],
+  oauthDelete: ['이 클라이언트의 연결을 해제할까요?', 'Disconnect this client?'],
+  oauthRequest: ['새 연결 요청', 'Connection request'],
+  oauthRequestHint: ['직접 시작한 연결이고 브라우저의 확인 코드가 같을 때만 승인하세요.', 'Approve only if you started this and the code matches the one in your browser.'],
+  oauthApprove: ['승인', 'Approve'],
+  oauthDeny: ['거부', 'Deny'],
 } as const;
 
 export type Message = keyof typeof copy;
@@ -288,8 +332,10 @@ export const LanguageContext = createContext<Language>('ko');
 
 export function useLanguage() {
   const language = useContext(LanguageContext);
+  const menus = useContext(MenusContext);
   const t = (key: Message) => copy[key][language === 'ko' ? 0 : 1];
-  const known = (value: string) => Object.prototype.hasOwnProperty.call(copy, value) ? t(value as Message) : value;
+  const known = (value: string) => Object.prototype.hasOwnProperty.call(copy, value) ? t(value as Message)
+    : menus.find((menu) => menuKind(menu) === value)?.name ?? value;
   const date = (value?: string) => {
     if (!value) return '—';
     const parsed = new Date(value);

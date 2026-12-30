@@ -1,6 +1,8 @@
 //! 데스크톱과 MCP가 공유하는 애플리케이션 서비스.
 mod guides;
 mod mcp;
+mod menus;
+mod oauth;
 #[cfg(windows)]
 mod protection;
 mod search;
@@ -17,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -41,6 +43,9 @@ struct Inner {
     download: Mutex<()>,
     watchers: Mutex<watch::Watchers>,
     dirty: tokio::sync::mpsc::Sender<String>,
+    oauth: Mutex<oauth::OAuth>,
+    /// 에이전트가 데이터를 바꾼 횟수. 화면은 값이 달라지면 다시 읽는다.
+    changes: AtomicU64,
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -116,6 +121,8 @@ impl Host {
         );
         let inner = Inner {
             token: secret(&root)?,
+            oauth: Mutex::new(oauth::OAuth::open(&root)?),
+            changes: AtomicU64::new(0),
             root,
             bridge,
             access: RwLock::new(access),
@@ -230,6 +237,33 @@ impl Host {
                 Ok(value)
             }
             "prepare_model" => self.model_setup().await,
+            "save_menu" => self.save_menu(args).await,
+            "delete_menu" => self.delete_menu(args).await,
+            "get_oauth"
+            | "set_public_url"
+            | "create_oauth_client"
+            | "delete_oauth_client"
+            | "decide_oauth" => self.oauth_admin(op, args).await,
+            "get_activity" => Ok(json!({
+                "changes": self.0.changes.load(Ordering::Relaxed),
+                "approvals": self.pending_approvals().await,
+            })),
+            "delete_project" => {
+                let _guard = self.0.indexing.lock().await;
+                let id = args["project_id"]
+                    .as_str()
+                    .context("프로젝트가 필요합니다")?
+                    .to_owned();
+                let result = self.0.store.call(op, args.clone()).await?;
+                self.0.watchers.lock().await.remove(&id);
+                self.0.jobs.write().await.remove(&id);
+                self.0.engine.call("remove_index", args).await?;
+                let empty = json!({"project_id":id,"first":true,"last":true,"items":[]});
+                if self.0.vectors.call("sync", empty).await.is_err() {
+                    eprintln!("삭제한 프로젝트의 의미 색인을 정리하지 못했습니다.");
+                }
+                Ok(result)
+            }
             "sync_guides" => self.guides(args).await,
             "get_embedding_status" => self.0.vectors.call(op, args).await,
             "get_mcp_status" => {
@@ -332,6 +366,7 @@ impl Host {
                         | "archive_document"
                         | "restore_version"
                         | "delete_document"
+                        | "purge_document"
                         | "restore_document"
                         | "link_documents"
                         | "unlink_documents"

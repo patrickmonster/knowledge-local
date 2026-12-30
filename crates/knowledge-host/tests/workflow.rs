@@ -50,11 +50,103 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
             .len(),
         1
     );
+    // 에이전트가 모든 종류를 만들고, 일부 속성만 고치고, 지울 수 있다.
+    for noun in ["rule", "skill", "task_prompt", "decision", "todo", "issue"] {
+        let made = h
+            .tool(
+                &format!("create_{noun}"),
+                json!({"project_id":id,"title":"처음","body":"본문"}),
+            )
+            .await?;
+        let key = json!({"project_id":id,"id":made["id"]});
+        let edited = h
+            .tool(
+                &format!("update_{noun}"),
+                json!({"project_id":id,"id":made["id"],"title":"수정"}),
+            )
+            .await?;
+        assert_eq!(
+            (edited["title"].as_str(), edited["body"].as_str()),
+            (Some("수정"), Some("본문"))
+        );
+        h.tool(&format!("delete_{noun}"), key.clone()).await?;
+        assert!(h.tool(&format!("get_{noun}"), key).await.is_err(), "{noun}");
+    }
+    let todo = h
+        .tool("create_todo", json!({"project_id":id,"title":"연결 할 일"}))
+        .await?;
+    let run = h
+        .tool(
+            "start_task",
+            json!({"project_id":id,"title":"작업","request_key":"crud","todo_id":todo["id"]}),
+        )
+        .await?;
+    let run_key = json!({"project_id":id,"id":run["id"]});
+    let edited = h
+        .tool(
+            "update_task",
+            json!({"project_id":id,"id":run["id"],"title":"고친 작업"}),
+        )
+        .await?;
+    assert_eq!(edited["title"], "고친 작업");
+    h.tool("delete_task", run_key).await?;
+    let todo = h
+        .tool("get_todo", json!({"project_id":id,"id":todo["id"]}))
+        .await?;
+    assert_eq!(todo["status"], "not_started");
+
+    let menu = h
+        .tool(
+            "create_menu",
+            json!({"name":"고객","fields":[{"name":"담당자","type":"text"}]}),
+        )
+        .await?;
+    let kind = format!("menu:{}", menu["id"].as_str().unwrap());
+    let renamed = h
+        .tool("update_menu", json!({"id":menu["id"],"name":"거래처"}))
+        .await?;
+    assert_eq!(renamed["fields"], menu["fields"]);
+    assert_eq!(h.tool("list_menus", json!({})).await?[0]["kind"], kind);
+    let doc = h
+        .tool(
+            "create_document",
+            json!({"project_id":id,"title":"첫 거래처","body":"---\n담당자: 김\n---\n","kind":kind}),
+        )
+        .await?;
+    let key = json!({"project_id":id,"id":doc["id"]});
+    let doc = h
+        .tool(
+            "update_document",
+            json!({"project_id":id,"id":doc["id"],"revision":doc["revision"],"title":"새 이름"}),
+        )
+        .await?;
+    assert_eq!(doc["body"], "---\n담당자: 김\n---\n");
+    assert!(h.tool("purge_document", key.clone()).await.is_err());
+    h.tool("delete_document", key.clone()).await?;
+    let trash = h
+        .tool("list_documents", json!({"project_id":id,"trash":true}))
+        .await?;
+    assert_eq!(trash[0]["id"], doc["id"]);
+    h.tool("restore_document", key.clone()).await?;
+    h.tool("delete_document", key.clone()).await?;
+    h.tool("purge_document", key.clone()).await?;
+    assert!(h.tool("get_document", key).await.is_err());
+    h.tool("delete_menu", json!({"id":menu["id"]})).await?;
+    let renamed = h
+        .tool(
+            "update_project",
+            json!({"project_id":id,"name":"새 프로젝트"}),
+        )
+        .await?;
+    assert_eq!(renamed["name"], "새 프로젝트");
     assert!(
         h.tool("get_project", json!({"project_id":other["id"]}))
             .await
             .is_err()
     );
+    for hidden in ["create_oauth_client", "decide_oauth", "set_public_url"] {
+        assert!(h.tool(hidden, json!({})).await.is_err(), "{hidden}");
+    }
     assert!(h.tool("get_mcp_status", json!({})).await.is_err());
     assert!(
         h.tool(

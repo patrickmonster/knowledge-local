@@ -125,15 +125,14 @@ fn default_status(kind: &str) -> &str {
 
 pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Value> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if input.kind == "task" {
+    if input.kind == "task"
+        && let Some(id) = input.id.as_deref()
+        && is_run(&tx, id)?
+    {
+        let current = read(&tx, &input.project_id, id)?;
         ensure!(
-            !input
-                .id
-                .as_deref()
-                .map(|id| is_run(&tx, id))
-                .transpose()?
-                .unwrap_or(false),
-            "작업 실행은 시작, 완료 또는 재개 연산에서 수정할 수 있습니다"
+            input.status.as_ref().is_none_or(|s| *s == current.status),
+            "작업 실행의 상태는 시작, 완료 또는 재개 연산에서 바꿀 수 있습니다"
         );
     }
     let saved = write(&tx, input)?;
@@ -255,11 +254,26 @@ pub(super) fn delete(connection: &mut Connection, input: ResourceId) -> Result<V
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = read(&tx, &input.project_id, &input.id)?;
     check_revision(input.revision, current.revision)?;
-    ensure!(
-        !is_run(&tx, &input.id)?,
-        "작업 실행 이력은 작업 상태로 관리합니다"
-    );
+    // 끝나지 않은 작업을 지우면 연결한 할 일을 대기 상태로 돌린다.
+    let todo: Option<String> = tx
+        .query_row(
+            "SELECT todo_id FROM task_runs WHERE id = ?1 AND finished_at IS NULL",
+            [&input.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
     tx.execute("DELETE FROM entries WHERE id = ?1", [&input.id])?;
+    if let Some(todo) = todo {
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_runs WHERE todo_id = ?1 AND finished_at IS NULL)",
+            [&todo],
+            |row| row.get(0),
+        )?;
+        if !busy && read(&tx, &input.project_id, &todo)?.status == "in_progress" {
+            set_status(&tx, &input.project_id, &todo, "not_started")?;
+        }
+    }
     tx.commit()?;
     Ok(serde_json::json!({"deleted": true}))
 }
