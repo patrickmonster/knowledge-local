@@ -131,6 +131,7 @@ jobs:
           mount=$(mktemp -d /private/tmp/knowledge-mount.XXXXXX)
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
           trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
           codesign --verify --deep --strict "$mount/Knowledge Local.app"
           node scripts/smoke-bundle.mjs "$mount/Knowledge Local.app/Contents/MacOS"
       - name: Windows 한글 경로 설치와 업데이트 및 앱 실행과 제거 검사
