@@ -171,6 +171,9 @@ type Operations = {
   set_mcp_access: [{ read_only: boolean; project_id: string | null }, unknown];
   get_embedding_status: [Empty, EmbeddingStatus];
   prepare_model: [Empty, unknown];
+  app_version: [Empty, { version: string; installed: boolean }];
+  check_update: [Empty, string | null];
+  install_update: [{ version: string }, never];
   get_autostart: [Empty, boolean];
   set_autostart: [{ enabled: boolean }, boolean];
   get_file_context: [ProjectArg & { path: string; line?: number; limit?: number }, { path: string; nodes: GraphNode[]; chunks: SearchResult[] }];

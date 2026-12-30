@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod updater;
 use knowledge_host::Host;
 use serde_json::{Value, json};
 use tauri::{
@@ -26,6 +27,14 @@ async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     match op.as_str() {
+        "app_version" => Ok(json!({
+            "version": app.package_info().version.to_string(),
+            "installed": updater::installed(),
+        })),
+        "check_update" => updater::check(&app).await,
+        "install_update" => {
+            updater::install(&app, args["version"].as_str().ok_or("version")?).await
+        }
         "index_project" => host
             .dispatch("resume_index", args)
             .await
@@ -163,6 +172,7 @@ fn main() -> tauri::Result<()> {
     );
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let bridge = std::env::current_exe()?
                 .with_file_name(format!("knowledge-mcp{}", std::env::consts::EXE_SUFFIX));
