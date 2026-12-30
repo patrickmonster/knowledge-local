@@ -100,7 +100,7 @@ export type GraphNode = { id: string; label: string; kind: string; path?: string
 export type GraphEdge = { source: string; target: string; kind: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
-export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; read_only?: boolean; project_id?: string | null };
+export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; project_id?: string | null };
 export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string };
 
 export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
@@ -168,7 +168,7 @@ type Operations = {
   get_graph: [ProjectArg & { query?: string; node_id?: string; depth?: number; limit?: number }, Graph];
   analyze_impact: [ProjectArg & { node_id: string }, Impact];
   get_mcp_status: [Empty, McpStatus];
-  set_mcp_access: [{ read_only: boolean; project_id: string | null }, unknown];
+  set_mcp_access: [{ project_id: string | null }, unknown];
   get_embedding_status: [Empty, EmbeddingStatus];
   prepare_model: [Empty, unknown];
   app_version: [Empty, { version: string; installed: boolean }];

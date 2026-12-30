@@ -257,12 +257,12 @@ export function Mcp({ projects }: { projects: Project[] }) {
   const status = mcp.value;
   const effective = transport === 'stdio' && !status?.bridge ? 'http' : transport;
   const configAvailable = Boolean(status && (effective === 'stdio' ? status.bridge : status.url && status.token && status.enabled));
-  const access = async (readOnly: boolean, projectId: string | null) => {
+  const setScope = async (projectId: string | null) => {
     setPending(true);
     setError('');
     try {
-      await dispatch('set_mcp_access', { read_only: readOnly, project_id: projectId });
-      mcp.setValue((previous) => previous ? { ...previous, read_only: readOnly, project_id: projectId } : previous);
+      await dispatch('set_mcp_access', { project_id: projectId });
+      mcp.setValue((previous) => previous ? { ...previous, project_id: projectId } : previous);
       notice(t('saved'));
     } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
   };
@@ -285,14 +285,9 @@ export function Mcp({ projects }: { projects: Project[] }) {
         {status.bridge && <div className="setting-row wrap"><span>{t('bridge')}</span><code>{status.bridge}</code></div>}
       </section>
       <section className="settings-card">
-        <h2>{t('mcpAccess')}</h2>
-        <div className="setting-row"><span>{t('mcpAccess')}</span>
-          <select value={status.read_only ? 'read' : 'write'} aria-label={t('mcpAccess')} disabled={pending} onChange={(event) => void access(event.target.value === 'read', status.project_id ?? null)}>
-            <option value="read">{t('readOnly')}</option><option value="write">{t('allowWrite')}</option>
-          </select>
-        </div>
+        <h2>{t('scope')}</h2>
         <div className="setting-row"><span>{t('scope')}</span>
-          <select value={status.project_id ?? ''} aria-label={t('scope')} disabled={pending} onChange={(event) => void access(Boolean(status.read_only), event.target.value || null)}>
+          <select value={status.project_id ?? ''} aria-label={t('scope')} disabled={pending} onChange={(event) => void setScope(event.target.value || null)}>
             <option value="">{t('allProjects')}</option>
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>

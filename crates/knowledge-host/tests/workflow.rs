@@ -23,6 +23,11 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
         "fn signin() { verify(); } fn verify() {}",
     )?;
     fs::write(a.join(".env"), "password=never-index-this")?;
+    // 이전 버전의 읽기 전용 설정이 남아 있어도 쓰기가 가능해야 한다.
+    fs::write(
+        root.join("access.json"),
+        r#"{"read_only":true,"project_id":null}"#,
+    )?;
     let h = new_host(root)?;
     let project = h.register(a.clone()).await?;
     let id = &project["id"];
@@ -32,15 +37,12 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
             .await
             .is_err()
     );
-    assert!(
-        h.tool(
-            "save_memory",
-            json!({"project_id":id,"title":"x","body":"y"})
-        )
-        .await
-        .is_err()
-    );
-    h.dispatch("set_mcp_access", json!({"read_only":false,"project_id":id}))
+    h.tool(
+        "save_memory",
+        json!({"project_id":id,"title":"x","body":"y"}),
+    )
+    .await?;
+    h.dispatch("set_mcp_access", json!({"project_id":id}))
         .await?;
     assert_eq!(
         h.tool("list_projects", json!({}))
@@ -153,11 +155,8 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
         .dispatch("export_project", json!({"project_id":id}))
         .await?;
     fs::write(&bundle, serde_json::to_vec(&data)?)?;
-    h.dispatch(
-        "set_mcp_access",
-        json!({"read_only":false,"project_id":null}),
-    )
-    .await?;
+    h.dispatch("set_mcp_access", json!({"project_id":null}))
+        .await?;
     let imported = h
         .tool(
             "import_project",
@@ -176,7 +175,7 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
         .await
         .is_err()
     );
-    h.dispatch("set_mcp_access", json!({"read_only":false,"project_id":id}))
+    h.dispatch("set_mcp_access", json!({"project_id":id}))
         .await?;
     for hidden in ["create_oauth_client", "decide_oauth", "set_public_url"] {
         assert!(h.tool(hidden, json!({})).await.is_err(), "{hidden}");

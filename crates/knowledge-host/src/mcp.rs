@@ -560,10 +560,6 @@ impl Host {
             ensure!(map.contains_key(key), "필수 인자 누락: {key}");
         }
         let access = self.0.access.read().await;
-        ensure!(
-            !write || access["read_only"] == false,
-            "읽기 전용 연결입니다"
-        );
         let scope = &access["project_id"];
         if matches!(
             name,
@@ -722,11 +718,9 @@ impl ServerHandler for Host {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let read_only = self.0.access.read().await["read_only"] != false;
         Ok(ListToolsResult::with_all_items(
             TOOLS
                 .iter()
-                .filter(|t| !read_only || !t.3)
                 .map(|&(name, desc, fields, _)| Tool::new(name, desc, schema(fields)))
                 .collect(),
         ))
