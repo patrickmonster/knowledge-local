@@ -3,7 +3,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { get } from 'node:http'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -19,12 +19,11 @@ const dir = join(process.env.LOCALAPPDATA, 'Programs', 'Knowledge Local')
 const exe = join(dir, 'knowledge-local.exe')
 const setup = resolve('target/distribution/Offline')
 const env = { ...process.env, PATH: [process.env.SystemRoot,join(process.env.SystemRoot,'System32'),join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0')].join(';') }
-const project = mkdtempSync(join(process.env.RUNNER_TEMP,'검증 프로젝트 '))
+const project = join(process.env.RUNNER_TEMP,'검증 프로젝트')
+const state = join(process.env.RUNNER_TEMP,'acceptance-state.json')
 const runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
 const script = command => execFileSync('pwsh.exe', ['-NoProfile','-NonInteractive','-Command', "$ErrorActionPreference='Stop'; " + command], {encoding:'utf8',timeout:30000}).trim()
 const startup = () => script(`(Get-ItemProperty -Path '${runKey}' -ErrorAction SilentlyContinue).'Knowledge Local'`)
-assert.ok(!existsSync(db) && !existsSync(dir) && !existsSync(join(root,'access.json')) && !startup(), '새 러너 프로필이 필요합니다.')
-writeFileSync(join(project,'인증.rs'), 'fn verify_account() {}')
 const install = () => {
   execFileSync('cmd.exe',['/d','/c','Install-Windows.cmd','/S'],{cwd:setup,env,timeout:300000,stdio:'inherit'})
   for (const file of [exe,join(dir,'knowledge-mcp.exe'),join(dir,'onnxruntime.dll'),join(root,'models/bge-m3/model.onnx_data')]) assert.ok(existsSync(file), file)
@@ -59,7 +58,7 @@ async function remove() {
 async function withApp(background, body) {
   console.log(background?'백그라운드 앱 실행':'설정 화면 검사 시작')
   const args = background ? ['--background'] : []
-  const proc = spawn(exe,args,{cwd:dir,stdio:'inherit',env:background ? env : {
+  const proc = spawn(exe,args,{cwd:dir,stdio:'ignore',env:background ? env : {
     ...env, WEBVIEW2_USER_DATA_FOLDER:join(process.env.RUNNER_TEMP,'WebView2Acceptance'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9222 --disable-background-networking'
   }})
@@ -70,7 +69,7 @@ async function withApp(background, body) {
       assert.ok(proc.exitCode === null && proc.signalCode === null,'앱 조기 종료')
       return (await fetch('http://127.0.0.1:8765/mcp',{method:'POST',signal:AbortSignal.timeout(3000)}).catch(()=>null))?.status===401
     },'로컬 서버',95)
-    bridge = spawn(join(dir,'knowledge-mcp.exe'),[],{cwd:dir,env,stdio:['pipe','pipe','inherit']})
+    bridge = spawn(join(dir,'knowledge-mcp.exe'),[],{cwd:dir,env,stdio:['pipe','pipe','ignore']})
     const lines = createInterface({input:bridge.stdout})[Symbol.asyncIterator]()
     let counter=0
     async function rpc(method,params) {
@@ -98,19 +97,26 @@ async function withApp(background, body) {
   }
 }
 
-install()
-await withApp(true,async call=>assert.equal((await call('get_embedding_status')).ready,true))
+// 프로세스마다 새 검사 단계를 시작한다. GitHub Actions가 사용자 프로필을 유지한다.
+const step=process.argv[2]
+if (step==='install') {
+  assert.ok(!existsSync(db) && !existsSync(dir) && !existsSync(join(root,'access.json')) && !startup(), '새 러너 프로필이 필요합니다.')
+  mkdirSync(project)
+  writeFileSync(join(project,'인증.rs'), 'fn verify_account() {}')
+  install()
+} else if (step==='initialize') {
+  await withApp(true,async call=>assert.equal((await call('get_embedding_status')).ready,true))
 
-// 네이티브 폴더 선택은 러너에서 수동으로 할 수 없어 검사용 폴더 한 곳을 등록한다.
-const store=new DatabaseSync(db)
-const canonical = toNamespacedPath(project)
-store.prepare('INSERT INTO projects(id,name,path) VALUES(?,?,?)').run('one','테스트 프로젝트',canonical)
-store.prepare('INSERT INTO project_paths(project_id,path) VALUES(?,?)').run('one',canonical)
-store.close()
-writeFileSync(join(root,'access.json'), JSON.stringify({read_only:false,project_id:'one'}))
-let task, memory
-for (const first of [true,false]) {
-  if (!first) install()
+  // 네이티브 폴더 선택은 러너에서 수동으로 할 수 없어 검사용 폴더 한 곳을 등록한다.
+  const store=new DatabaseSync(db)
+  const canonical = toNamespacedPath(project)
+  store.prepare('INSERT INTO projects(id,name,path) VALUES(?,?,?)').run('one','테스트 프로젝트',canonical)
+  store.prepare('INSERT INTO project_paths(project_id,path) VALUES(?,?)').run('one',canonical)
+  store.close()
+  writeFileSync(join(root,'access.json'), JSON.stringify({read_only:false,project_id:'one'}))
+} else if (step==='create'||step==='restore') {
+  const first=step==='create'
+  let {task,memory}=first?{}:JSON.parse(readFileSync(state,'utf8'))
   await withApp(true,async call=>{
     const invoke=(name,args={})=>call(name,{project_id:'one',...args})
     if(first) {
@@ -141,8 +147,16 @@ for (const first of [true,false]) {
     assert.ok(status.ready && status.loaded)
     console.log(first?'최초 설치':'재설치', '실제 CPU 모델, 영한 검색 1위, 한글 파일 및 작업 기록 확인')
   })
-  if (!first) await withApp(false,checkWindow)
+  if (first) writeFileSync(state,JSON.stringify({task:{id:task.id},memory:{id:memory.id}}))
+} else if (step==='remove') {
   await remove()
+} else if (step==='reinstall') {
+  assert.ok(existsSync(db) && !existsSync(exe))
+  install()
+} else if (step==='window') {
+  await withApp(false,checkWindow)
+} else {
+  throw Error('검사 단계 누락')
 }
 
 async function checkWindow(call,proc){
@@ -160,7 +174,7 @@ async function checkWindow(call,proc){
   let diagnostic='응답 없음'
   const cdp='http://127.0.0.1:9222'
   try {
-  await eventually(()=>new Promise(resolve=>{
+    await eventually(()=>new Promise(resolve=>{
     const req=get(cdp+'/json/version',res=>{
       res.resume()
       diagnostic=String(res.statusCode)
@@ -170,24 +184,24 @@ async function checkWindow(call,proc){
     req.on('error',error=>{diagnostic=error.code;resolve(false)})
   }),'테스트 웹뷰',25)
   } catch(error) {
-  console.error('웹뷰 진단',diagnostic,script(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object ParentProcessId -eq ${proc.pid} | ForEach-Object { [regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value }`))
-  throw error
+    console.error('웹뷰 진단',diagnostic,script(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object ParentProcessId -eq ${proc.pid} | ForEach-Object { [regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value }`))
+    throw error
   }
   const browser=await chromium.connectOverCDP(cdp,{timeout:30000})
   try {
-  const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
+    const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
     page.setDefaultTimeout(15000)
     console.log('앱의 웹뷰 연결 확인')
-  await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
-  const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
-  await toggle.waitFor({timeout:15000})
-  assert.equal(await toggle.isChecked(),false)
-  await toggle.click()
-  const value=await eventually(startup,'자동 실행 등록')
-  assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
-  await toggle.click()
-  await eventually(()=>!startup(),'자동 실행 해제')
-  console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
+    await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
+    const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
+    await toggle.waitFor({timeout:15000})
+    assert.equal(await toggle.isChecked(),false)
+    await toggle.click()
+    const value=await eventually(startup,'자동 실행 등록')
+    assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
+    await toggle.click()
+    await eventually(()=>!startup(),'자동 실행 해제')
+    console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
   } finally {
     await bounded(browser.close(),'웹뷰 연결 해제')
   }

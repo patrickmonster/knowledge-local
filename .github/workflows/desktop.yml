@@ -15,7 +15,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -207,9 +207,9 @@ jobs:
         run: |
           npm ci --prefix apps/desktop
           node scripts/offline.mjs --fetch
-      - name: 외부 통신을 제한한 설치와 실제 앱 동작 및 데이터 보존 확인
+      - name: 앱과 설치 프로그램의 인터넷 통신 차단
         shell: pwsh
-        timeout-minutes: 18
+        timeout-minutes: 3
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
           $group = "KnowledgeLocal-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
@@ -219,12 +219,37 @@ jobs:
             "$setup\Knowledge-Setup-Offline-x64.exe", "$setup\vc_redist.x64.exe",
             "$bin\knowledge-local.exe", "$bin\knowledge-mcp.exe", "$bin\uninstall.exe"
           )
-          try {
-            foreach ($program in $programs) {
-              New-NetFirewallRule -DisplayName "$group $program" -Group $group -Program $program -Direction Outbound -Action Block -Profile Any -RemoteAddress Internet -ErrorAction Stop | Out-Null
-            }
-            node scripts/windows-acceptance.mjs
-            if ($LASTEXITCODE -ne 0) { throw 'Offline acceptance failed' }
-          } finally {
-            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          foreach ($program in $programs) {
+            New-NetFirewallRule -DisplayName "$group $program" -Group $group -Program $program -Direction Outbound -Action Block -Profile Any -RemoteAddress Internet -ErrorAction Stop | Out-Null
           }
+      - name: 오프라인 설치
+        timeout-minutes: 4
+        run: node scripts/windows-acceptance.mjs install
+      - name: 앱 최초 실행과 모델 파일 확인
+        timeout-minutes: 3
+        run: node scripts/windows-acceptance.mjs initialize
+      - name: BGE-M3 CPU 추론과 검색 4종 및 작업 맥락 검사
+        timeout-minutes: 5
+        run: node scripts/windows-acceptance.mjs create
+      - name: 제거 후 사용자 데이터 확인
+        timeout-minutes: 2
+        run: node scripts/windows-acceptance.mjs remove
+      - name: 오프라인 재설치
+        timeout-minutes: 4
+        run: node scripts/windows-acceptance.mjs reinstall
+      - name: 재설치 후 한글 검색과 작업 복구
+        timeout-minutes: 5
+        run: node scripts/windows-acceptance.mjs restore
+      - name: 창 숨김과 복원 및 로그인 자동 실행 설정
+        timeout-minutes: 4
+        run: node scripts/windows-acceptance.mjs window
+      - name: 최종 제거와 데이터 보존
+        timeout-minutes: 2
+        run: node scripts/windows-acceptance.mjs remove
+
+      - name: 임시 방화벽 규칙 정리
+        if: always()
+        shell: pwsh
+        run: |
+          $group = "KnowledgeLocal-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
