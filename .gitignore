@@ -3,3 +3,17 @@
 .env.*
 !.env.example
 *.log
+/target/
+node_modules/
+dist/
+*.tsbuildinfo
+**/src-tauri/gen/
+**/src-tauri/binaries/
+.cache/
+*.onnx
+*.onnx_data
+*.dylib
+*.dll
+
+/releases/
+__pycache__/

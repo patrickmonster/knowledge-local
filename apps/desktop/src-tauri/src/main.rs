@@ -1,0 +1,215 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use knowledge_host::Host;
+use serde_json::{Value, json};
+use tauri::{
+    Manager,
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+};
+#[cfg(target_os = "macos")]
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+
+fn show(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+async fn dispatch(
+    app: tauri::AppHandle,
+    host: tauri::State<'_, Host>,
+    op: String,
+    args: Value,
+) -> Result<Value, String> {
+    match op.as_str() {
+        "index_project" => host
+            .dispatch("resume_index", args)
+            .await
+            .map_err(|e| e.to_string()),
+        "choose_project" => {
+            let Some(selected) = app.dialog().file().blocking_pick_folder() else {
+                return Ok(Value::Null);
+            };
+            let path = selected.into_path().map_err(|e| e.to_string())?;
+            host.register(path).await.map_err(|e| e.to_string())
+        }
+        "export_project" => {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .set_file_name("knowledge.json")
+                .add_filter("JSON", &["json"])
+                .blocking_save_file()
+            else {
+                return Ok(Value::Null);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            let data = host.dispatch(&op, args).await.map_err(|e| e.to_string())?;
+            let contents = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
+            if path.is_symlink() {
+                return Err("링크에 내보낼 수 없습니다".into());
+            }
+            std::fs::write(&path, contents).map_err(|e| e.to_string())?;
+            Ok(json!(path))
+        }
+        "import_graphify" => {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .add_filter("Graphify", &["json"])
+                .blocking_pick_file()
+            else {
+                return Ok(Value::Null);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            if path.is_symlink() {
+                return Err("링크를 선택할 수 없습니다".into());
+            }
+            let mut args = args;
+            args["path"] = json!(path.canonicalize().map_err(|err| err.to_string())?);
+            host.dispatch(&op, args).await.map_err(|e| e.to_string())
+        }
+        "import_project" => {
+            let Some(file) = app
+                .dialog()
+                .file()
+                .add_filter("JSON", &["json"])
+                .blocking_pick_file()
+            else {
+                return Ok(Value::Null);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
+                return Err("128MB 이하 일반 파일을 선택해주세요".into());
+            }
+            let mut args = args;
+            args["data"] =
+                serde_json::from_reader(std::fs::File::open(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            host.dispatch(&op, args).await.map_err(|e| e.to_string())
+        }
+        "get_autostart" | "set_autostart" => {
+            let requested = if op == "set_autostart" {
+                Some(args["enabled"].as_bool().ok_or("자동 실행 설정 누락")?)
+            } else {
+                None
+            };
+            autostart(&app, requested).map(Value::Bool)
+        }
+        _ => host.dispatch(&op, args).await.map_err(|e| e.to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn autostart(app: &tauri::AppHandle, requested: Option<bool>) -> Result<bool, String> {
+    let start = app.autolaunch();
+    if let Some(enabled) = requested {
+        if enabled {
+            start.enable()
+        } else {
+            start.disable()
+        }
+        .map_err(|e| e.to_string())?;
+    }
+    start.is_enabled().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn autostart(app: &tauri::AppHandle, requested: Option<bool>) -> Result<bool, String> {
+    // 상승 권한으로 실행한 경우에도 로그인 설정은 현재 계정에만 적용한다.
+    let name = &app.package_info().name;
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let command = format!(
+        r#""{}" --background"#,
+        exe.to_str().ok_or("실행 경로 인코딩 오류")?
+    );
+    let key = windows_registry::CURRENT_USER
+        .create(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|err| err.to_string())?;
+    let read = || match key.get_string(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.code().0 as u32 == 0x80070002 => Ok(None),
+        Err(err) => Err(err.to_string()),
+    };
+    match requested {
+        Some(true) => key
+            .set_string(name, &command)
+            .map_err(|err| err.to_string())?,
+        Some(false) if read()?.is_some() => {
+            key.remove_value(name).map_err(|err| err.to_string())?
+        }
+        _ => {}
+    }
+    Ok(read()?.as_deref() == Some(command.as_str()))
+}
+
+fn main() -> tauri::Result<()> {
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|s| s == "--background") {
+                show(app);
+            }
+        }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .arg("--background")
+            .build(),
+    );
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let bridge = std::env::current_exe()?
+                .with_file_name(format!("knowledge-mcp{}", std::env::consts::EXE_SUFFIX));
+            let resources = app.path().resource_dir()?;
+            let host = tauri::async_runtime::block_on(async {
+                Host::open(knowledge_host::data_dir()?, resources, bridge)
+            })?;
+            app.manage(host.clone());
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = host.serve().await {
+                    eprintln!("로컬 HTTP 연결 실패: {e}");
+                }
+            });
+            let open = MenuItem::with_id(app, "open", "Knowledge Local 열기", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let icon = app.default_window_icon().ok_or("앱 아이콘 누락")?.clone();
+            TrayIconBuilder::new()
+                .icon(icon)
+                .tooltip("Knowledge Local")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => show(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            if std::env::args_os().any(|arg| arg == "--background")
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window.hide()?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![dispatch])
+        .build(tauri::generate_context!())?
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+                show(_app);
+            }
+        });
+    Ok(())
+}

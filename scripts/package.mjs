@@ -1,0 +1,61 @@
+// 빌드 호스트에서만 실행한다. 대상 OS에 맞는 브리지와 검증된 런타임을 번들에 포함한다.
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const desktop = join(root, 'apps', 'desktop')
+const tauri = join(desktop, 'src-tauri')
+const cache = join(root, '.cache')
+const bin = join(tauri, 'binaries')
+const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio:'inherit' })
+const host = execFileSync('rustc', ['-vV'], {encoding:'utf8'}).match(/^host: (.*)$/m)[1].trim()
+const target = process.argv[2] || host
+const version = JSON.parse(readFileSync(join(tauri,'tauri.conf.json'),'utf8')).version
+const win = target.startsWith('x86_64-pc-windows-')
+if (!['aarch64-apple-darwin','x86_64-pc-windows-msvc','x86_64-pc-windows-gnu'].includes(target)) throw Error('지원하는 대상은 macOS arm64 또는 Windows x64입니다.')
+const suffix = win ? '.exe' : ''
+const lib = win ? 'onnxruntime.dll' : 'libonnxruntime.1.24.3.dylib'
+const archive = join(cache, 'onnxruntime-node-1.24.3.tgz')
+const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+mkdirSync(cache, {recursive:true})
+mkdirSync(bin, {recursive:true})
+if (!existsSync(archive)) run('curl', ['--fail','--location','--retry','3','-o',archive,'https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.24.3.tgz'])
+if (digest(archive)!=='aa1bb5fa261ea68de05dd53efbba210cd7adf2d2850f4c3a201054c74cc78040') throw Error('런타임 압축 파일의 해시가 일치하지 않습니다.')
+const path = 'package/bin/napi-v6/'+(win?'win32/x64/':'darwin/arm64/')+lib
+run('tar',['-xzf',archive,'-C',cache,path])
+copyFileSync(join(cache,path),join(bin,lib))
+const targetArgs = target===host?[]:['--target',target]
+run('cargo',['build','--locked','--release','-p','knowledge-mcp',...targetArgs])
+const dir = resolve(root,process.env.CARGO_TARGET_DIR||'target',target===host?'':target,'release')
+copyFileSync(join(dir,'knowledge-mcp'+suffix),join(bin,'knowledge-mcp-'+target+suffix))
+const bundle = {
+  externalBin:['binaries/knowledge-mcp'],
+  resources:{['binaries/'+lib]:lib,'licenses/':'licenses/'},
+  targets:win?['nsis']:['app']
+}
+if (win && process.env.KL_OFFLINE==='1') bundle.windows={webviewInstallMode:{type:'offlineInstaller'}}
+const config=join(cache,'bundle-'+target+'.json')
+writeFileSync(config,JSON.stringify({bundle}))
+const cli=process.env.TAURI_CLI || join(root,'node_modules','@tauri-apps','cli','tauri.js')
+run(process.execPath,[cli,'build','--ci','--config',config,...targetArgs],desktop)
+const destination = join(root,'target','distribution')
+const offline = join(destination,'Offline')
+mkdirSync(offline,{recursive:true})
+if (win) {
+    const archiveDir=join(dir,'bundle','nsis')
+    const setup=readdirSync(archiveDir).find(name=>name.endsWith('_x64-setup.exe') && name.includes('_'+version+'_'))
+    if (!setup) throw Error('Windows 설치판을 찾을 수 없습니다.')
+    const output=process.env.KL_OFFLINE==='1'?join(offline,'Knowledge-Setup-Offline-x64.exe'):join(destination,'Knowledge-Setup-x64.exe')
+    copyFileSync(join(archiveDir,setup),output)
+} else {
+    const app = join(dir,'bundle/app/Knowledge Local.app')
+    const actual = existsSync(app)?app:join(dir,'bundle/macos/Knowledge Local.app')
+    if (!process.env.APPLE_SIGNING_IDENTITY) run('codesign',['--force','--deep','--sign','-',actual])
+    run('codesign',['--verify','--deep','--strict',actual])
+    run('hdiutil',['create','-ov','-format','UDZO','-volname','Knowledge Local','-srcfolder',actual,join(dir,'bundle/Knowledge-Local-arm64.dmg')])
+    copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(destination,'Knowledge-Local-arm64.dmg'))
+    copyFileSync(join(dir,'bundle/Knowledge-Local-arm64.dmg'),join(offline,'Knowledge-Local-arm64.dmg'))
+}
