@@ -4,6 +4,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, writeFileSync, existsSync } from 'node:fs'
+import { get } from 'node:http'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { join, resolve, toNamespacedPath } from 'node:path'
@@ -48,7 +49,8 @@ async function remove() {
 async function withApp(background, body) {
   const args = background ? ['--background'] : []
   const proc = spawn(exe,args,{cwd:dir,stdio:'inherit',env:background ? env : {
-    ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=19373 --remote-debugging-address=127.0.0.1 --disable-background-networking'
+    ...env, WEBVIEW2_USER_DATA_FOLDER:join(process.env.RUNNER_TEMP,'WebView2Acceptance'),
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9222 --disable-background-networking'
   }})
   const stopped = once(proc,'exit')
   let bridge
@@ -86,36 +88,7 @@ async function withApp(background, body) {
 }
 
 install()
-await withApp(false,async (call,proc)=>{
-  assert.equal((await call('get_embedding_status')).ready,true)
-  const cdp='http://127.0.0.1:19373'
-  await eventually(async()=> (await fetch(cdp+'/json/version').catch(()=>null))?.ok,'테스트 웹뷰')
-  const browser=await chromium.connectOverCDP(cdp,{timeout:30000})
-  try {
-    const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
-    await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
-    const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
-    await toggle.waitFor({timeout:15000})
-    assert.equal(await toggle.isChecked(),false)
-    await toggle.click()
-    const value=await eventually(startup,'자동 실행 등록')
-    assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
-    await toggle.click()
-    await eventually(()=>!startup(),'자동 실행 해제')
-    console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
-    const visible=()=>script(`(Get-Process -Id ${proc.pid}).MainWindowHandle.ToInt64()`)!=='0'
-    assert.ok(visible())
-    assert.equal(script(`(Get-Process -Id ${proc.pid}).CloseMainWindow()`),'True')
-    await eventually(()=>!visible(),'트레이로 숨김')
-    await call('list_projects')
-    const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore'})
-    assert.equal((await once(reopen,'exit'))[0],0)
-    await eventually(visible,'기존 창 복원')
-    console.log('창 닫기 후 백그라운드 MCP 유지 및 단일 인스턴스 창 복원 확인')
-  } finally {
-    await browser.close()
-  }
-})
+await withApp(true,async call=>assert.equal((await call('get_embedding_status')).ready,true))
 
 // 네이티브 폴더 선택은 러너에서 수동으로 할 수 없어 검사용 폴더 한 곳을 등록한다.
 const store=new DatabaseSync(db)
@@ -157,5 +130,52 @@ for (const first of [true,false]) {
     assert.ok(status.ready && status.loaded)
     console.log(first?'최초 설치':'재설치', '실제 CPU 모델, 영한 검색 1위, 한글 파일 및 작업 기록 확인')
   })
+  if (!first) await withApp(false,checkWindow)
   await remove()
+}
+
+async function checkWindow(call,proc){
+  assert.equal((await call('get_embedding_status')).ready,true)
+  const visible=()=>script(`(Get-Process -Id ${proc.pid}).MainWindowHandle.ToInt64()`)!=='0'
+  assert.ok(visible())
+  assert.equal(script(`(Get-Process -Id ${proc.pid}).CloseMainWindow()`),'True')
+  await eventually(()=>!visible(),'트레이로 숨김')
+  await call('list_projects')
+  const reopen=spawn(exe,[],{cwd:dir,env,stdio:'ignore'})
+  assert.equal((await once(reopen,'exit'))[0],0)
+  await eventually(visible,'기존 창 복원')
+  console.log('창 닫기 후 백그라운드 MCP 유지 및 단일 인스턴스 창 복원 확인')
+  // CDP는 로컬 HTTP 요청의 헤더에 따라 브라우저에서 접근을 거부할 수 있다.
+  let diagnostic='응답 없음'
+  const cdp='http://127.0.0.1:9222'
+  try {
+  await eventually(()=>new Promise(resolve=>{
+    const req=get(cdp+'/json/version',res=>{
+      res.resume()
+      diagnostic=String(res.statusCode)
+      resolve(res.statusCode===200)
+    })
+    req.setTimeout(2000,()=>req.destroy())
+    req.on('error',error=>{diagnostic=error.code;resolve(false)})
+  }),'테스트 웹뷰',25)
+  } catch(error) {
+  console.error('웹뷰 진단',diagnostic,script(`Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object ParentProcessId -eq ${proc.pid} | ForEach-Object { [regex]::Match($_.CommandLine,'--remote-debugging-port=[0-9]+').Value }`))
+  throw error
+  }
+  const browser=await chromium.connectOverCDP(cdp,{timeout:30000})
+  try {
+  const page=await eventually(()=>browser.contexts().flatMap(context=>context.pages()).find(p=>p.url().includes('tauri.localhost')),'앱 화면')
+  await page.getByRole('button',{name:/^(설정|Settings)$/}).first().click({timeout:20000})
+  const toggle=page.getByRole('switch',{name:/로그인 시 앱 실행|Launch at sign-in/})
+  await toggle.waitFor({timeout:15000})
+  assert.equal(await toggle.isChecked(),false)
+  await toggle.click()
+  const value=await eventually(startup,'자동 실행 등록')
+  assert.ok(value.toLowerCase().includes(exe.toLowerCase()) && value.includes('--background'))
+  await toggle.click()
+  await eventually(()=>!startup(),'자동 실행 해제')
+  console.log('설치된 앱 화면에서 사용자별 로그인 자동 실행 등록 및 해제 확인')
+  } finally {
+  await browser.close()
+  }
 }
