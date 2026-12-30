@@ -1,13 +1,25 @@
 // 인터넷이 되는 빌드 시스템에서 미리 준비한 공식 파일로 두 OS의 공용 오프라인 폴더를 만든다.
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { copyFile, mkdir, writeFile, chmod } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const out = fileURLToPath(new URL('../target/distribution/Offline/', import.meta.url))
-const src = process.env.KL_TEST_MODEL
-const vc = process.env.KL_VC_REDIST
+const revision = '5617a9f61b028005a4858fdac845db406aefb181'
+const expectedVC='cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
+const fetchInputs = process.argv.includes('--fetch')
+const cache = fileURLToPath(new URL('../.cache/offline-inputs/', import.meta.url))
+const src = fetchInputs ? cache : process.env.KL_TEST_MODEL
+const vc = fetchInputs ? join(cache, 'vc_redist.x64.exe') : process.env.KL_VC_REDIST
+function download(url, dest) {
+  execFileSync('curl', ['--fail','--location','--retry','4','--silent','--show-error','--proto','=https','--proto-redir','=https','-o',dest,url], {stdio:'inherit'})
+}
+if (fetchInputs) {
+  await mkdir(cache,{recursive:true})
+  download('https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/'+expectedVC.toUpperCase()+'/VC_redist.x64.exe',vc)
+}
 if (!src || !vc) throw new Error('KL_TEST_MODEL과 KL_VC_REDIST를 지정해주세요.')
 const dir = join(out, 'bge-m3')
 const files = {
@@ -19,26 +31,30 @@ const files = {
 await mkdir(dir,{recursive:true})
 for (const [file, hash] of Object.entries(files)) {
   const source = resolve(src, file)
+  if (fetchInputs) download('https://huggingface.co/BAAI/bge-m3/resolve/'+revision+'/onnx/'+file+'?download=true',source)
   const sha = createHash('sha256')
   for await (const block of createReadStream(source)) sha.update(block)
   if (sha.digest('hex') !== hash) throw new Error(file+' 무결성 오류')
   await copyFile(source, join(dir, file))
 }
 await writeFile(join(dir, 'manifest.json'), JSON.stringify({
-  model:'BAAI/bge-m3', revision:'5617a9f61b028005a4858fdac845db406aefb181',
+  model:'BAAI/bge-m3', revision,
   runtime:'1.24.3', dimensions:1024, pooling:'sentence_embedding', normalization:'L2', precision:'FP32', license:'MIT', files
 },null,2))
 const redistHash=createHash('sha256')
 for await (const block of createReadStream(vc)) redistHash.update(block)
-const expectedVC='cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
 if(redistHash.digest('hex')!==expectedVC)throw Error('검증된 VC++ 재배포 파일을 지정해주세요.')
 await copyFile(vc,join(out,'vc_redist.x64.exe'))
 await writeFile(join(out,'Install-Windows.cmd'),String.raw`@echo off
-setlocal
-pushd "%~dp0"
+setlocal DisableDelayedExpansion
+pushd "%~dp0" || exit /b 1
+set "needsVC="
+if /i not "%PROCESSOR_ARCHITECTURE%"=="AMD64" if /i not "%PROCESSOR_ARCHITEW6432%"=="AMD64" goto failed
 if not exist "Knowledge-Setup-Offline-x64.exe" goto failed
 if not exist "bge-m3\model.onnx_data" goto failed
-powershell.exe -NoProfile -NonInteractive -Command "if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\vc_redist.x64.exe').Hash -ne '${expectedVC}') { exit 1 }"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:LOCALAPPDATA)).AvailableFreeSpace -lt 3GB) { throw 'At least 3 GB free space required.' }; if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\vc_redist.x64.exe').Hash -ne '${expectedVC}') { exit 1 }"
+if errorlevel 1 goto failed
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; ${Object.entries(files).map(([name,hash]) => "if ((Get-FileHash -Algorithm SHA256 -LiteralPath '.\\bge-m3\\"+name+"').Hash -ne '"+hash+"') { throw 'Model integrity error' }").join('; ')}"
 if errorlevel 1 goto failed
 for %%L in (msvcp140.dll msvcp140_1.dll vcruntime140.dll vcruntime140_1.dll) do (
   if not exist "%SystemRoot%\System32\%%L" set "needsVC=1"
@@ -53,13 +69,17 @@ if not exist "%LOCALAPPDATA%\Knowledge Local\models\bge-m3" mkdir "%LOCALAPPDATA
 for %%F in (model.onnx model.onnx_data tokenizer.json Constant_7_attr__value manifest.json) do (
   copy /y "bge-m3\%%F" "%LOCALAPPDATA%\Knowledge Local\models\bge-m3\%%F" >nul || goto failed
 )
-start /wait "" "Knowledge-Setup-Offline-x64.exe"
+if /i "%~1"=="/S" (
+  start /wait "" "Knowledge-Setup-Offline-x64.exe" /S /D=%LOCALAPPDATA%\Programs\Knowledge Local
+) else (
+  start /wait "" "Knowledge-Setup-Offline-x64.exe"
+)
 if errorlevel 1 goto failed
 popd
 exit /b 0
 :failed
 echo Installation failed. Check the package, Microsoft runtime and disk space.
-pause
+if /i not "%~1"=="/S" pause
 popd
 exit /b 1
 `.replaceAll('\n','\r\n'))

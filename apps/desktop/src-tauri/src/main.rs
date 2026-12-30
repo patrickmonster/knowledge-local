@@ -6,6 +6,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
+#[cfg(target_os = "macos")]
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
@@ -93,37 +94,74 @@ async fn dispatch(
             host.dispatch(&op, args).await.map_err(|e| e.to_string())
         }
         "get_autostart" | "set_autostart" => {
-            let start = app.autolaunch();
-            if op == "set_autostart" {
-                let enabled = args["enabled"].as_bool().ok_or("자동 실행 설정 누락")?;
-                if enabled {
-                    start.enable()
-                } else {
-                    start.disable()
-                }
-                .map_err(|e| e.to_string())?;
-            }
-            start
-                .is_enabled()
-                .map(|s| json!(s))
-                .map_err(|e| e.to_string())
+            let requested = if op == "set_autostart" {
+                Some(args["enabled"].as_bool().ok_or("자동 실행 설정 누락")?)
+            } else {
+                None
+            };
+            autostart(&app, requested).map(Value::Bool)
         }
         _ => host.dispatch(&op, args).await.map_err(|e| e.to_string()),
     }
 }
 
+#[cfg(target_os = "macos")]
+fn autostart(app: &tauri::AppHandle, requested: Option<bool>) -> Result<bool, String> {
+    let start = app.autolaunch();
+    if let Some(enabled) = requested {
+        if enabled {
+            start.enable()
+        } else {
+            start.disable()
+        }
+        .map_err(|e| e.to_string())?;
+    }
+    start.is_enabled().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn autostart(app: &tauri::AppHandle, requested: Option<bool>) -> Result<bool, String> {
+    // 상승 권한으로 실행한 경우에도 로그인 설정은 현재 계정에만 적용한다.
+    let name = &app.package_info().name;
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let command = format!(
+        r#""{}" --background"#,
+        exe.to_str().ok_or("실행 경로 인코딩 오류")?
+    );
+    let key = windows_registry::CURRENT_USER
+        .create(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|err| err.to_string())?;
+    let read = || match key.get_string(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.code().0 as u32 == 0x80070002 => Ok(None),
+        Err(err) => Err(err.to_string()),
+    };
+    match requested {
+        Some(true) => key
+            .set_string(name, &command)
+            .map_err(|err| err.to_string())?,
+        Some(false) if read()?.is_some() => {
+            key.remove_value(name).map_err(|err| err.to_string())?
+        }
+        _ => {}
+    }
+    Ok(read()?.as_deref() == Some(command.as_str()))
+}
+
 fn main() -> tauri::Result<()> {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+    let builder =
+        tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|s| s == "--background") {
                 show(app);
             }
-        }))
-        .plugin(
-            tauri_plugin_autostart::Builder::new()
-                .arg("--background")
-                .build(),
-        )
+        }));
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .arg("--background")
+            .build(),
+    );
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let bridge = std::env::current_exe()?

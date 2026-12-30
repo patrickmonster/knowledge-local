@@ -2501,7 +2501,7 @@ dependencies = [
 
 [[package]]
 name = "knowledge-embedding"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "ort",
@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "knowledge-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -2548,7 +2548,7 @@ dependencies = [
 
 [[package]]
 name = "knowledge-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -2568,7 +2568,7 @@ dependencies = [
 
 [[package]]
 name = "knowledge-local"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "knowledge-host",
  "serde_json",
@@ -2577,11 +2577,12 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "windows-registry",
 ]
 
 [[package]]
 name = "knowledge-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -2590,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "knowledge-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "regex",

@@ -2,6 +2,11 @@ name: Desktop
 on:
   push:
     branches: [main, 'feature/**']
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - 'scripts/soak-macos.py'
+      - 'scripts/smoke-clients.py'
   workflow_dispatch:
   pull_request:
 
@@ -59,6 +64,7 @@ jobs:
             target/release/deps
             target/release/build
             target/release/.fingerprint
+          restore-keys: cargo-${{ matrix.platform }}-
           key: cargo-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
       - name: 화면 검사와 빌드
         working-directory: apps/desktop
@@ -127,3 +133,61 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+      - name: Windows 오프라인 인수용 WebView2 포함 설치 파일 생성
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        env:
+          KL_OFFLINE: '1'
+        run: npm run package
+      - name: 인수 검사에 쓸 설치 파일 전달
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Windows-offline-test-input
+          path: target/distribution/Offline/Knowledge-Setup-Offline-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  offline:
+    name: Windows 오프라인 인수 검사
+    needs: desktop
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Windows-offline-test-input
+          path: target/distribution/Offline
+      - name: 모델과 VC++ 런타임 준비 및 해시 검사
+        shell: bash
+        run: |
+          npm ci --prefix apps/desktop
+          node scripts/offline.mjs --fetch
+      - name: 외부 통신을 제한한 설치와 실제 앱 동작 및 데이터 보존 확인
+        shell: pwsh
+        timeout-minutes: 18
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $group = "KnowledgeLocal-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\Knowledge Local'
+          $setup = Resolve-Path 'target/distribution/Offline'
+          $programs = @(
+            "$setup\Knowledge-Setup-Offline-x64.exe", "$setup\vc_redist.x64.exe",
+            "$bin\knowledge-local.exe", "$bin\knowledge-mcp.exe", "$bin\uninstall.exe"
+          )
+          try {
+            foreach ($program in $programs) {
+              New-NetFirewallRule -DisplayName "$group $program" -Group $group -Program $program -Direction Outbound -Action Block -Profile Any -RemoteAddress Internet -ErrorAction Stop | Out-Null
+            }
+            node scripts/windows-acceptance.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Offline acceptance failed' }
+          } finally {
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          }
