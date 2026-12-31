@@ -33,3 +33,6 @@ CREATE TABLE github_issues (
     entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
     PRIMARY KEY(project_id, url)
 ) STRICT;
+
+CREATE INDEX document_merge_match ON documents(project_id,kind,title);
+CREATE INDEX entry_merge_match ON entries(project_id,kind,title);

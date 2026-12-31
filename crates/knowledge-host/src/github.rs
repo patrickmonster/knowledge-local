@@ -138,6 +138,11 @@ impl Client {
 
 impl Host {
     pub(super) async fn github(&self, op: &str, args: Value) -> Result<Value> {
+        let _guard = self
+            .0
+            .github_refresh
+            .try_lock()
+            .context("GitHub 상태를 확인하는 중입니다")?;
         let id = &args["project_id"];
         let project = self
             .0
@@ -169,6 +174,16 @@ impl Host {
         }
         if !import && pending.is_empty() {
             return Ok(json!({"checked":0,"updated":0,"failed":0}));
+        }
+        // Rotate long queues so inactive merges do not monopolize API calls.
+        if pending.len() > 20 {
+            let minute = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs()
+                / 600;
+            let offset = (minute as usize * 20) % pending.len();
+            pending.rotate_left(offset);
+            pending.truncate(20);
         }
         let expected = repo.clone();
         let response = tokio::task::spawn_blocking(move || -> Result<Value> {

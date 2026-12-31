@@ -460,14 +460,22 @@ fn map_existing(
     let existing = db
         .query_row(
             &format!(
-                "SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND
-        (id=?3 OR id=(SELECT local_id FROM imported_records WHERE project_id=?1 AND original_id=?3)
-          OR (title=?4 AND body=?5)) ORDER BY id=?3 DESC,id LIMIT 1"
+                "SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND id IN
+            (?3, (SELECT local_id FROM imported_records WHERE project_id=?1 AND original_id=?3))
+            ORDER BY id=?3 DESC LIMIT 1"
             ),
-            params![project, kind, old, title, body],
+            params![project, kind, old],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
+    let existing = if existing.is_some() {
+        existing
+    } else {
+        db.query_row(
+            &format!("SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND title=?3 AND body=?4 ORDER BY id LIMIT 1"),
+            params![project,kind,title,body], |r|r.get::<_,String>(0)
+        ).optional()?
+    };
     if let Some(id) = existing {
         ids.insert(old.into(), id);
         return Ok(true);

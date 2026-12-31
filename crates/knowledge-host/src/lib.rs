@@ -43,6 +43,7 @@ struct Inner {
     jobs: RwLock<std::collections::HashMap<String, Value>>,
     settings: Mutex<()>,
     download: Mutex<()>,
+    github_refresh: Mutex<()>,
     watchers: Mutex<watch::Watchers>,
     dirty: tokio::sync::mpsc::Sender<String>,
     oauth: Mutex<oauth::OAuth>,
@@ -138,6 +139,7 @@ impl Host {
             jobs: RwLock::new(Default::default()),
             settings: Mutex::new(()),
             download: Mutex::new(()),
+            github_refresh: Mutex::new(()),
             watchers: Mutex::new(Default::default()),
             dirty,
         };
@@ -384,24 +386,27 @@ impl Host {
             "check_health" => Ok(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")})),
             _ => {
                 let id = args["project_id"].clone();
+                let preview = op == "import_project" && args["preview"] == true;
                 let value = self.0.store.call(op, args).await?;
-                if matches!(
-                    op,
-                    "save_document"
-                        | "create_document"
-                        | "update_document"
-                        | "archive_document"
-                        | "restore_version"
-                        | "delete_document"
-                        | "purge_document"
-                        | "restore_document"
-                        | "link_documents"
-                        | "unlink_documents"
-                        | "import_project"
-                        | "save_entry"
-                        | "finish_task"
-                        | "delete_entry"
-                ) {
+                if !preview
+                    && matches!(
+                        op,
+                        "save_document"
+                            | "create_document"
+                            | "update_document"
+                            | "archive_document"
+                            | "restore_version"
+                            | "delete_document"
+                            | "purge_document"
+                            | "restore_document"
+                            | "link_documents"
+                            | "unlink_documents"
+                            | "import_project"
+                            | "save_entry"
+                            | "finish_task"
+                            | "delete_entry"
+                    )
+                {
                     self.schedule(&id).await;
                 }
                 Ok(value)

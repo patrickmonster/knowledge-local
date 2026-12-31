@@ -87,7 +87,6 @@ impl Store {
             | "request_project_upstream"
             | "remove_project_upstream"
             | "create_upstream_issue" => connections::manage(&mut self.connection, op, args),
-            "task_project_sources" => connections::task_sources(&self.connection, args),
             "ingest_github_issues" => connections::import_issues(&mut self.connection, args),
             "list_projects" => projects::list(&self.connection),
             "register_project" => projects::register(&mut self.connection, decode(args)?),
@@ -188,11 +187,8 @@ impl Store {
             if let Some(id) = response.get("id") {
                 source_args["id"] = id.clone();
             }
-            let sources = connections::task_sources(&self.connection, source_args)?;
-            if let (Some(context), Value::Object(fields)) =
-                (response["context"].as_object_mut(), sources)
-            {
-                context.extend(fields);
+            if let Some(context) = response["context"].as_object_mut() {
+                connections::attach_sources(&self.connection, source_args, context)?;
             }
         }
         Ok(response)

@@ -801,8 +801,9 @@ impl Host {
         if name == "get_graph_status" {
             op = "get_index_status";
         }
+        let preview = name == "import_project" && args["preview"] == true;
         let mut result = self.dispatch(op, args).await?;
-        if write {
+        if write && !preview {
             self.0.changes.fetch_add(1, Ordering::Relaxed);
         }
         if name == "get_embedding_status"

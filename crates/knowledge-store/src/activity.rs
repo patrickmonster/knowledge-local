@@ -55,9 +55,14 @@ pub(super) fn stats(db: &Connection, args: Value) -> Result<Value> {
     } else {
         Vec::new()
     };
-    let backlog = series("SELECT json_object('label',coalesce(json_extract(metadata,'$.priority'),'medium'),'count',count(*))
-        FROM entries WHERE project_id=?1 AND kind='todo' AND status NOT IN ('completed','idea') AND ?2>0
+    let backlog = {
+        let mut statement=db.prepare("SELECT json_object('label',coalesce(json_extract(metadata,'$.priority'),'medium'),'count',count(*))
+        FROM entries WHERE project_id=?1 AND kind='todo' AND status NOT IN ('completed','idea')
         GROUP BY coalesce(json_extract(metadata,'$.priority'),'medium') ORDER BY count(*) DESC")?;
+        let rows = statement.query_map([project], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str::<Value>(&r?)?))
+            .collect::<Result<Vec<_>>>()?
+    };
     let (total,done,average):(i64,i64,Option<f64>) = db.query_row(
         "WITH todos AS (
             SELECT id,created_at,status, (SELECT json_extract(v.snapshot,'$.updated_at')

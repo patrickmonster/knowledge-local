@@ -1,7 +1,7 @@
 use super::{decode, documents, encode, entries, nonempty, require_project};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// Match HTTPS, SSH and scp-style remotes without retaining credentials or ports.
 pub fn repository_key(input: &str) -> Option<String> {
@@ -72,9 +72,12 @@ pub(super) fn manage(db: &mut Connection, op: &str, args: Value) -> Result<Value
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             match op {
                 "request_project_upstream" => {
-                    let cycle:bool = tx.query_row("WITH RECURSIVE parents(id) AS (
+                    let cycle: bool = tx.query_row(
+                        "WITH RECURSIVE parents(id) AS (
                         SELECT ?1 UNION SELECT upstream_id FROM upstreams JOIN parents ON project_id=parents.id
-                    ) SELECT EXISTS(SELECT 1 FROM parents WHERE id=?2)",params![target,project],|r|r.get(0))?;
+                    ) SELECT EXISTS(SELECT 1 FROM parents WHERE id=?2)",
+                        params![target,project],|r|r.get(0),
+                    )?;
                     ensure!(!cycle, "순환 연결은 허용하지 않습니다");
                     tx.execute(
                         "INSERT OR IGNORE INTO upstreams VALUES (?1,?2)",
@@ -88,8 +91,10 @@ pub(super) fn manage(db: &mut Connection, op: &str, args: Value) -> Result<Value
                     )?;
                 }
                 "create_upstream_issue" => {
-                    let linked:bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM upstreams WHERE project_id=?1 AND upstream_id=?2)",
-                        params![project,target], |r|r.get(0))?;
+                    let linked: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM upstreams WHERE project_id=?1 AND upstream_id=?2)",
+                        params![project,target], |r|r.get(0),
+                    )?;
                     ensure!(linked, "연결된 상위 프로젝트를 선택하세요");
                     let issue = entries::write(
                         &tx,
@@ -110,7 +115,63 @@ pub(super) fn manage(db: &mut Connection, op: &str, args: Value) -> Result<Value
 }
 
 // Resolve references on each read. Never copy another project's text into task_events.
-pub(super) fn task_sources(db: &Connection, args: Value) -> Result<Value> {
+pub(super) fn attach_sources(
+    db: &Connection,
+    args: Value,
+    context: &mut Map<String, Value>,
+) -> Result<()> {
+    let budget = context
+        .get("token_budget")
+        .and_then(Value::as_u64)
+        .unwrap_or(6000) as usize;
+    let mut extra = task_sources(db, args, budget)?;
+    if extra.is_empty() {
+        return Ok(());
+    }
+    // Include all excerpts in the same context budget. Project instructions win over optional excerpts.
+    let mut used = context
+        .get("estimated_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let mut additional = extra
+        .values()
+        .map(|rows| rows.to_string().len())
+        .sum::<usize>();
+    if let Some(Value::Array(local)) = context.get_mut("sources") {
+        while used + additional > budget
+            && local
+                .last()
+                .is_some_and(|r| r["instruction"] == false && r["kind"] != "project")
+        {
+            let removed = local.pop().expect("source exists");
+            used = used.saturating_sub(removed.to_string().len() + 1);
+        }
+    }
+    for key in ["related_sources", "upstream_sources"] {
+        if let Some(Value::Array(rows)) = extra.get_mut(key) {
+            while used + additional > budget
+                && let Some(last) = rows.pop()
+            {
+                additional = additional.saturating_sub(last.to_string().len() + 1);
+            }
+            if rows.is_empty() {
+                extra.remove(key);
+                additional = additional.saturating_sub(1);
+            }
+        }
+    }
+    if !extra.is_empty() {
+        context.insert("estimated_tokens".into(), json!(used + additional));
+        context.insert(
+            "source_priority".into(),
+            json!(["upstream_sources", "sources", "related_sources"]),
+        );
+        context.extend(extra);
+    }
+    Ok(())
+}
+
+fn task_sources(db: &Connection, args: Value, budget: usize) -> Result<Map<String, Value>> {
     let project = args["project_id"].as_str().context("프로젝트 누락")?;
     let task = args["id"].as_str().context("작업 누락")?;
     let entry = entries::read(db, project, task)?;
@@ -133,12 +194,7 @@ pub(super) fn task_sources(db: &Connection, args: Value) -> Result<Value> {
         .cloned()
         .unwrap_or_default();
     related.retain(|id| id != project && !upstreams.iter().any(|p| id == p));
-    let mut result = json!({});
-    let budget = entry
-        .metadata
-        .get("token_budget")
-        .and_then(Value::as_u64)
-        .unwrap_or(6000) as usize;
+    let mut result = Map::new();
     for (field, ids) in [
         ("upstream_sources", json!(upstreams)),
         ("related_sources", Value::Array(related)),
@@ -185,7 +241,7 @@ pub(super) fn task_sources(db: &Connection, args: Value) -> Result<Value> {
             }
         }
         if !rows.is_empty() {
-            result[field] = Value::Array(rows);
+            result.insert(field.into(), Value::Array(rows));
         }
     }
     Ok(result)
