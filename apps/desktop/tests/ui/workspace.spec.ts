@@ -853,7 +853,7 @@ test('같은 대화의 후속 질문은 앞 답변을 포함해 순서대로 실
   expect(await prompts()).toHaveLength(2);
 });
 
-test('통합 검색에서 이전 대화의 답변을 찾아 해당 문답으로 이동한다', async ({ page }) => {
+test('통합 검색에서 선택한 문답만 미리 보고 상세로 해당 문답에 이동한다', async ({ page }) => {
   await page.goto('/');
   await page.evaluate(() => sessionStorage.setItem('testChats', JSON.stringify([
     { id: 'new', project_id: 'project', provider: 'codex', title: '최근 대화', updated_at: '2026-06-30', turns: [] },
@@ -867,16 +867,36 @@ test('통합 검색에서 이전 대화의 답변을 찾아 해당 문답으로 
   ])));
   await page.reload();
   await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '새 문서', exact: true }).first().click();
+  await page.getByRole('textbox', { name: '제목', exact: true }).fill('배포 메모');
+  await page.getByRole('textbox', { name: '본문', exact: true }).fill('문서 내용');
+  await page.getByRole('button', { name: '저장', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '배포 메모' })).toBeVisible();
   await page.getByRole('button', { name: '통합 검색', exact: true }).first().click();
   const input = page.getByRole('textbox', { name: '문서, 코드, 대화 기록에서 검색…' });
   await input.fill('배포');
   await input.press('Enter');
   await expect(page.locator('.chat-results mark')).toHaveCount(2);
+  const preview = page.locator('.search-result-grid .result-detail');
+  await expect(preview).toContainText('문서 내용');
+  await page.locator('.chat-results').getByRole('button', { name: /일반 기록/ }).click();
+  await expect(preview).toContainText('배포 질문');
+  await expect(preview).not.toContainText('문서 내용');
+  await expect(input).toHaveValue('배포');
+  await page.locator('.search-results').getByRole('button', { name: /배포 메모/ }).click();
+  await expect(preview).toContainText('문서 내용');
+  await page.locator('.chat-results').getByRole('button', { name: /일반 기록/ }).click();
   await page.getByText('검색 범위 및 옵션').click();
   await page.getByRole('checkbox', { name: '일반 대화 포함' }).uncheck();
   await expect(page.locator('.chat-results mark')).toHaveCount(1);
+  await expect(preview).toContainText('문서 내용');
   await page.getByRole('button', { name: '대화 기록', exact: true }).click();
   await page.locator('.chat-results').getByRole('button', { name: /예전 대화/ }).click();
+  await expect(page.locator('.chat-results [aria-current=true]')).toContainText('예전 대화');
+  await expect(preview).toContainText('두 번째 질문');
+  await expect(preview).toContainText('배포 지침을 작성합니다.');
+  await expect(preview).not.toContainText(/첫 질문|후속 질문|배포 질문/);
+  await preview.getByRole('button', { name: '상세', exact: true }).click();
   await expect(page.locator('.ai-turn[data-match]')).toContainText('두 번째 질문');
   await expect(page.locator('.ai-turn[data-match]')).toBeInViewport();
   await expect(page.locator('.ai-record[aria-current=true]')).toContainText('예전 대화');
@@ -893,7 +913,14 @@ test('프로젝트가 없어도 일반 대화의 질문을 통합 검색으로 �
   const input = page.getByRole('textbox', { name: '대화 기록에서 검색…' });
   await input.fill('없는 대화');
   await input.press('Enter');
+  await page.setViewportSize({ width: 540, height: 800 });
   await page.locator('.chat-results button').click();
+  const preview = page.locator('.search-result-grid .result-detail');
+  await expect(preview).toContainText('codex 답변');
+  await expect(page.locator('.chat-results')).toBeHidden();
+  await preview.getByRole('button', { name: /목록으로/ }).click();
+  await page.locator('.chat-results button').click();
+  await preview.getByRole('button', { name: '상세', exact: true }).click();
   await expect(page.locator('.ai-turn[data-match]')).toContainText('프로젝트 없는 대화');
 });
 
@@ -911,6 +938,11 @@ test('한 대화에서 일치한 문답이 100개를 넘어도 이어서 표시�
   await expect(page.locator('.chat-results .search-row')).toHaveCount(100);
   await page.getByRole('button', { name: '더 보기', exact: true }).click();
   await expect(page.locator('.chat-results .search-row')).toHaveCount(101);
+  const question = page.locator('.result-detail .ai-question');
+  await page.locator('.chat-results .search-row').last().click();
+  await expect(question).toHaveText('검색 대상 100');
+  await page.locator('.chat-results .search-row').first().click();
+  await expect(question).toHaveText('검색 대상 0');
 });
 
 test('내부 도구 진행 상태와 스킬 선택 근거를 표시하고 다음 프롬프트에서 제외한다', async ({ page }) => {
