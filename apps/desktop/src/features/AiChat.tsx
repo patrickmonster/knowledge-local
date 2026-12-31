@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, History, Paperclip, Plus, Search, Send, Settings2, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type AiId, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type SaveTurn } from '../api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
+import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type SaveTurn } from '../api';
 import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
+import { ChatUsage } from './ChatUsage';
+import { conversationContext } from './conversationContext';
 
 function Attach({ project, add, close }: { project: Project; add: (excerpt: Excerpt) => void; close: () => void }) {
   const { t } = useLanguage();
@@ -29,6 +31,88 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
 }
 
 type HistoryData = { chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
+type Attachment = { excerpt: Excerpt; image?: string; truncated?: boolean };
+const attachmentLimit = 4;
+const effortLabels: Record<string, [string, string]> = {
+  none: ['없음', 'None'], minimal: ['최소', 'Minimal'], low: ['낮음', 'Low'], medium: ['중간', 'Medium'],
+  high: ['높음', 'High'], xhigh: ['매우 높음', 'Extra High'], max: ['최대', 'Max'],
+  ultra: ['울트라', 'Ultra'], persistent: ['지속', 'Persistent'],
+};
+
+function ModelPicker({ provider, available, model, effort, disabled, changeProvider, changeModel, changeEffort }: {
+  provider: AiId; available: AiId[]; model?: string; effort?: string; disabled: boolean;
+  changeProvider: (provider: AiId) => Promise<boolean>;
+  changeModel: (model?: string) => void; changeEffort: (effort?: string) => void;
+}) {
+  const { t, language } = useLanguage();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const load = useCallback(async () => ({ provider, models: await dispatch('ai_models', { provider }) }), [provider]);
+  const catalog = useResource(load, open && available.includes(provider));
+  const models = catalog.value?.provider === provider ? catalog.value.models : [];
+  const selected = models.find((item) => item.id === model) ?? (!model ? models.find((item) => item.is_default) : undefined);
+  const needle = query.trim().toLowerCase();
+  const visible = models.filter(({ id, name }) => (id + ' ' + name).toLowerCase().includes(needle));
+  const showDefault = t('aiDefaultModel').toLowerCase().includes(needle);
+  const displayedEffort = effort || selected?.default_effort;
+  const displayEffort = (value: string) => effortLabels[value]?.[language === 'ko' ? 0 : 1] ?? value;
+  const close = () => { setOpen(false); setQuery(''); };
+  const finish = () => { close(); trigger.current?.focus(); };
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) {
+        setOpen(false);
+        setQuery('');
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, [open]);
+
+  return <div className="ai-model" ref={root} onKeyDown={(event) => {
+    if (open && event.key === 'Escape') { event.stopPropagation(); finish(); }
+  }}>
+    <button className="ai-model-trigger" ref={trigger} type="button" disabled={disabled} aria-expanded={open}
+      aria-label={t('aiModel')} onClick={() => open ? close() : setOpen(true)}>
+      <Bot size={16} /><span>{selected?.name ?? model ?? providers[provider]}</span>
+      {displayedEffort && <small>{displayEffort(displayedEffort)}</small>}
+      <ChevronDown size={13} />
+    </button>
+    {open && !disabled && <div className="ai-model-popup" role="group" aria-label={t('aiModel')}>
+      <div className="ai-model-providers" role="group" aria-label={t('aiProvider')}>
+        {available.map((id) => <button type="button" key={id} aria-pressed={id === provider} onClick={() => {
+          void changeProvider(id).then((changed) => { if (changed) setQuery(''); });
+        }}>{providers[id]}</button>)}
+      </div>
+      <div className="ai-model-grid">
+        <div>
+          <label className="ai-model-search"><Search size={16} /><input autoFocus value={query}
+            aria-label={t('aiModelSearch')} placeholder={t('aiModelSearch')} onChange={(event) => setQuery(event.target.value)} /></label>
+          <div className="ai-model-options">
+            {showDefault &&
+              <button type="button" aria-pressed={!model} onClick={() => { changeModel(); if (!models.some((item) => item.is_default && item.efforts.length)) finish(); }}>{t('aiDefaultModel')}{!model && <Check size={15} />}</button>}
+            {catalog.loading && <Loading />}
+            {visible.map((item: AiModel) => <button type="button" key={item.id} aria-pressed={model === item.id}
+              onClick={() => { changeModel(item.id); if (!item.efforts.length) finish(); }}>{item.name}{model === item.id && <Check size={15} />}</button>)}
+            {!showDefault && !catalog.loading && !visible.length && <small>{t('noResults')}</small>}
+          </div>
+        </div>
+        {!!selected?.efforts.length && <div className="ai-model-options ai-model-efforts">
+          <strong>{t('aiReasoning')}</strong>
+          <button type="button" aria-pressed={!effort} onClick={() => { changeEffort(); finish(); }}>
+            {t('aiDefaultEffort')}{!effort && <Check size={15} />}
+          </button>
+          {selected.efforts.map((value) => <button type="button" key={value} aria-pressed={effort === value} onClick={() => {
+            changeEffort(value); finish();
+          }}>{displayEffort(value)}{effort === value && <Check size={15} />}</button>)}
+        </div>}
+      </div>
+    </div>}
+  </div>;
+}
 
 function Conversation({ initial, project, available, settings }: {
   initial: HistoryData; project?: Project; available: AiId[]; settings: () => void;
@@ -38,49 +122,73 @@ function Conversation({ initial, project, available, settings }: {
   const [chats, setChats] = useState(initial.chats);
   const [active, setActive] = useState(initial.recent);
   const [selected, setSelected] = useState<AiId>();
+  const [model, setModel] = useState<string>();
+  const [effort, setEffort] = useState<string>();
   const [showHistory, setShowHistory] = useState(false);
   const [pending, setPending] = useState<SaveTurn>();
+  const [sending, setSending] = useState<Pick<Turn, 'question' | 'excerpts'>>();
   const [turns, setTurns] = useState(initial.turns);
   const provider = active?.provider ?? selected ?? available[0];
   const connected = available.includes(provider);
-  const scope = active ? active.project_id : project?.id ?? null;
+  const [scope, setScope] = useState(initial.recent ? initial.recent.project_id : project?.id ?? null);
+  const scopedProject = scope && project?.id === scope ? project : undefined;
+  const [context, setContext] = useState(true);
   const [input, setInput] = useState('');
-  const [excerpts, setExcerpts] = useState<Excerpt[]>([]);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attach, setAttach] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const request = useRef('');
   const latest = useRef<HTMLDivElement>(null);
-  const dirty = Boolean(pending || input.trim() || excerpts.length);
-  useDirty(busy || dirty);
+  const composing = useRef(false);
+  const compositionEnded = useRef(-Infinity);
+  const dirty = Boolean(pending || input.trim() || attachments.length);
+  const locked = busy || picking;
+  const incompatibleImages = provider !== 'codex' && attachments.some((item) => item.image);
+  useDirty(locked || dirty);
   useEffect(() => () => {
     if (request.current) void dispatch('ai_cancel', { request: request.current }).catch(() => undefined);
   }, []);
-  useEffect(() => { latest.current?.scrollIntoView({ block: 'start' }); }, [turns, busy]);
+  useEffect(() => { latest.current?.scrollIntoView({ block: 'end' }); }, [turns, sending]);
 
   const discard = () => !dirty || confirm({ title: t('dirty'), action: t('discard'), danger: true });
-  const reset = (chat: ChatSummary | undefined, messages: Turn[], next?: AiId) => {
+  const reset = (chat: ChatSummary | undefined, messages: Turn[], nextScope: string | null, next?: AiId) => {
     setActive(chat);
     setSelected(next);
+    setModel(undefined);
+    setEffort(undefined);
+    setScope(nextScope);
+    setContext(true);
     setTurns(messages);
     setInput('');
-    setExcerpts([]);
+    setAttachments([]);
     setPending(undefined);
     setError('');
     setShowHistory(false);
   };
-  const newChat = async (next?: AiId) => {
+  const newChat = async (nextScope: string | null) => {
     if (!await discard()) return;
-    if (connected && !dirty && turns.length && next !== provider && !await confirm({ title: t('aiSwitch'), action: t('aiNew') })) return;
-    reset(undefined, [], next);
+    reset(undefined, [], nextScope, connected ? provider : available[0]);
+  };
+  const changeProvider = async (next: AiId) => {
+    if (locked || pending || next === provider) return false;
+    if (active && !await confirm({ title: t('aiSwitch'), action: t('aiNew') })) return false;
+    setActive(undefined);
+    setTurns([]);
+    setSelected(next);
+    setModel(undefined);
+    setEffort(undefined);
+    setError('');
+    return true;
   };
   const open = async (chat: ChatSummary) => {
     if (chat.id === active?.id) { setShowHistory(false); return; }
     if (!await discard()) return;
     setBusy(true);
     try {
-      reset(chat, await dispatch('get_ai_chat', chat));
-    } catch (reason) { setShowHistory(false); notice(errorMessage(reason), true); }
+      reset(chat, await dispatch('get_ai_chat', chat), chat.project_id);
+    } catch (reason) { notice(errorMessage(reason), true); }
     finally { setBusy(false); }
   };
   const remove = async (chat: ChatSummary) => {
@@ -90,8 +198,8 @@ function Conversation({ initial, project, available, settings }: {
     try {
       await dispatch('delete_ai_chat', chat);
       setChats((items) => items.filter((item) => item.id !== chat.id));
-      if (chat.id === active?.id) reset(undefined, [], connected ? provider : available[0]);
-    } catch (reason) { setShowHistory(false); notice(errorMessage(reason), true); }
+      if (chat.id === active?.id) reset(undefined, [], scope, connected ? provider : available[0]);
+    } catch (reason) { notice(errorMessage(reason), true); }
     finally { setBusy(false); }
   };
   const save = async (turn: SaveTurn) => {
@@ -104,93 +212,155 @@ function Conversation({ initial, project, available, settings }: {
     } catch { setPending(turn); }
     finally { setBusy(false); }
   };
+  const add = (attachment: Attachment) => {
+    setAttachments((items) => items.length >= attachmentLimit ? items : [...items, attachment]);
+  };
+  const pickFile = async () => {
+    setPicking(true);
+    setError('');
+    try {
+      const file = await dispatch('ai_attach_file', { provider });
+      if (file) {
+        const { title, text, image_base64, truncated } = file;
+        add({ excerpt: { title, text, file: true }, image: image_base64, truncated });
+      }
+    } catch (reason) { setError(errorMessage(reason)); }
+    finally { setPicking(false); }
+  };
 
+  const recentContext = useMemo(() => conversationContext(turns), [turns]);
+  const canSend = connected && !locked && !pending && !incompatibleImages && Boolean(input.trim());
   const submit = async () => {
-    if (busy || pending || !connected || request.current || !input.trim()) return;
+    if (!canSend || request.current || composing.current) return;
     const question = input.trim();
-    const history: Turn[] = [];
-    for (const turn of turns.slice(-6).reverse()) {
-      if (JSON.stringify([turn, ...history]).length > 16000) break;
-      history.unshift(turn);
-    }
-    const prompt = JSON.stringify({ history, excerpts, question });
+    const excerpts = attachments.map((item) => item.excerpt);
+    const images = provider === 'codex' ? attachments.flatMap((item) => item.image ? [item.image] : []) : [];
+    const prompt = JSON.stringify({ ...recentContext, excerpts, question });
     request.current = crypto.randomUUID();
+    setSending({ question, excerpts });
     setBusy(true);
     setError('');
     try {
-      const answer = await dispatch('ai_ask', { provider, prompt, request: request.current });
+      const answer = await dispatch('ai_ask', {
+        provider, prompt, request: request.current, project_id: context ? scopedProject?.id ?? null : null,
+        ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(images.length ? { images } : {}),
+      });
       const turn = { question, excerpts, answer };
       setTurns([...turns, turn]);
+      setSending(undefined);
       setInput('');
-      setExcerpts([]);
+      setAttachments([]);
       await save({ ...turn, request: request.current, id: active?.id ?? crypto.randomUUID(), provider, project_id: scope });
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
+      setSending(undefined);
       request.current = '';
       setBusy(false);
     }
   };
+  const questionBubble = (turn: Pick<Turn, 'question' | 'excerpts'>) => <div className="ai-question">
+    <p>{turn.question}</p>
+    {turn.excerpts.map((item, i) => item.text
+      ? <details key={i}><summary>{item.title}</summary><p>{item.text}</p></details>
+      : <small key={i}>{item.title}</small>)}
+  </div>;
+
   return <>
-    <header className="page-heading"><h1>{t('aiChat')}</h1>
-      <div className="button-row">
-        <button className="button secondary" disabled={busy} onClick={() => setShowHistory(true)}><History size={15} />{t('aiHistory')}</button>
-        <button className="button secondary" disabled={busy || !available.length} onClick={() => void newChat(connected ? provider : available[0])}><Plus size={15} />{t('aiNew')}</button>
-        {provider && <select disabled={busy} aria-label={t('aiProvider')} value={provider} onChange={(event) => void newChat(event.target.value as AiId)}>
-          {!connected && <option disabled value={provider}>{providers[provider]}</option>}
-          {available.map((id) => <option key={id} value={id}>{providers[id]}</option>)}
-        </select>}
-        <button className="button secondary" onClick={settings}><Settings2 size={15} />{t('aiConnections')}</button>
-      </div>
-    </header>
-    {active && <div className="ai-title"><span>{active.title}</span><small>{scope ? project?.name : t('aiGeneral')}</small></div>}
-    {showHistory && <Modal title={t('aiHistory')} onClose={() => setShowHistory(false)} className="ai-history">
-      {!chats.length && <p>{t('aiEmptyHistory')}</p>}
-      {chats.map((chat) => <div key={chat.id} className="setting-row">
-        <button className="ai-record" aria-current={chat.id === active?.id} disabled={busy} onClick={() => void open(chat)}>
-          <strong>{chat.title}</strong>
-          <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')} · {date(chat.updated_at)}</small>
-        </button>
-        <button className="icon-button" disabled={busy} aria-label={t('delete') + ' ' + chat.title} onClick={() => void remove(chat)}><Trash2 size={15} /></button>
-      </div>)}
-    </Modal>}
-    <div className="ai-log" aria-live="polite">
-      {!turns.length && !busy && <Empty icon={Bot} title={t('aiStart')} description={t(connected ? 'aiAbout' : 'aiNoProvider')} />}
-      {turns.map((turn, index) => <div className="ai-turn" key={index} ref={!busy && index === turns.length - 1 ? latest : undefined}>
-        <div className="ai-question"><strong>{t('aiYou')}</strong><p>{turn.question}</p>
-          {turn.excerpts.map((item, i) => <details key={i}><summary>{item.title}</summary><p>{item.text}</p></details>)}
+    <section className="ai-thread" aria-label={t('aiChat')}>
+      <header className="ai-thread-toolbar">
+        <div className="ai-title">
+          {active && <strong title={active.title}>{active.title}</strong>}
+          <span>{scopedProject?.name ?? t('aiGeneral')}</span>
         </div>
-        <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
-        <Markdown body={turn.answer} />
-      </div>)}
-      {busy && <div ref={latest} className="ai-byline" role="status"><Bot size={16} />{t('aiThinking')}</div>}
-    </div>
-    <ErrorText error={known(error)} />
-    {pending && <ErrorText error={t('aiSaveError')} onRetry={busy ? undefined : () => void save(pending)} />}
-    {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
-    {connected && !pending && <div className="ai-compose">
-      {excerpts.length > 0 && <div className="button-row">{excerpts.map((item, i) =>
-        <button key={i} className="chip" disabled={busy} onClick={() => setExcerpts(excerpts.filter((_, j) => i !== j))}
-          aria-label={t('delete') + ' ' + item.title}>{item.title} <X size={13} /></button>)}</div>}
-      <textarea aria-label={t('aiPrompt')} placeholder={t('aiPrompt')} rows={3} disabled={busy} maxLength={10000}
-        value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => {
-          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            void submit();
-          }
-        }} />
-      <div className="ai-heading">
         <div className="button-row">
-          {scope && project && <button className="button secondary compact" disabled={busy || excerpts.length >= 4} onClick={() => setAttach(true)}>
-            <Paperclip size={14} />{t('aiAttach')}</button>}
+          <button className="button secondary compact ai-history-toggle" aria-expanded={showHistory} aria-controls="ai-history"
+            onClick={() => setShowHistory(!showHistory)}><History size={15} />{t('aiHistory')}</button>
+          <button className="button secondary compact" onClick={settings}><Settings2 size={15} />{t('aiConnections')}</button>
         </div>
-        {busy ? <button className="button secondary" onClick={() => void dispatch('ai_cancel', { request: request.current }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>
-          : <button className="button primary" disabled={!input.trim()} onClick={() => void submit()}><Send size={14} />{t('aiAsk')}</button>}
+      </header>
+      <div className="ai-log" aria-live="polite">
+        {!turns.length && !sending && <Empty icon={Bot} title={t('aiStart')} description={t(connected ? 'aiAbout' : 'aiNoProvider')} />}
+        {turns.map((turn, index) => <div className="ai-turn" key={index} ref={!sending && index === turns.length - 1 ? latest : undefined}>
+          {questionBubble(turn)}
+          <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
+          <Markdown body={turn.answer} />
+        </div>)}
+        {sending && <div className="ai-turn" ref={latest}>
+          {questionBubble(sending)}
+          <div className="ai-byline" role="status"><Bot size={16} />{t('aiThinking')}</div>
+        </div>}
       </div>
-    </div>}
-    <p className="config-hint">{t('aiPrivacy')}</p>
-    {attach && project && <Attach project={project} close={() => setAttach(false)}
-      add={(item) => { setExcerpts([...excerpts, item]); setAttach(false); }} />}
+      <ErrorText error={known(error)} />
+      {pending && <ErrorText error={t('aiSaveError')} onRetry={busy ? undefined : () => void save(pending)} />}
+      {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
+      {!!available.length && !pending && <div className="ai-compose">
+        {scopedProject && <label className="ai-context">
+          <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
+            onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
+        </label>}
+        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, truncated }, i) =>
+          <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
+            title={truncated ? t('aiFileTruncated') : excerpt.title}
+            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}</span><X size={13} /></button>)}</div>}
+        {attachments.some((item) => item.truncated) && <p className="config-hint">{t('aiFileTruncated')}</p>}
+        {incompatibleImages && <p className="config-hint">{t('aiImagesNeedCodex')}</p>}
+        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t('aiPrompt')} aria-describedby="ai-privacy"
+          rows={2} readOnly={locked} maxLength={10000} value={sending ? '' : input}
+          onChange={(event) => setInput(event.target.value)}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }}
+          onKeyUp={(event) => { if (event.key === 'Enter') compositionEnded.current = -Infinity; }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return;
+            if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            // WebKit can dispatch compositionend before the Enter that commits the candidate.
+            if (performance.now() - compositionEnded.current < 35) { event.preventDefault(); return; }
+            if (event.shiftKey) return;
+            event.preventDefault();
+            if (!event.repeat) void submit();
+          }} />}
+        <div className="ai-compose-toolbar">
+          <div className="button-row">
+            {connected && <ChatUsage provider={provider} settings={settings} />}
+            {connected && <button className="button secondary compact" title={t('aiFileTypes')}
+              disabled={locked || attachments.length >= attachmentLimit} onClick={() => void pickFile()}>
+              <Paperclip size={14} />{t('aiAttachFile')}</button>}
+            {scopedProject && connected && <button className="button secondary compact"
+              disabled={locked || attachments.length >= attachmentLimit} onClick={() => setAttach(true)}>{t('aiAttach')}</button>}
+          </div>
+          <div className="ai-send-controls">
+            <ModelPicker provider={provider} available={available} model={model} effort={effort} disabled={locked}
+              changeProvider={changeProvider} changeModel={(next) => { setModel(next); setEffort(undefined); }} changeEffort={setEffort} />
+            {sending ? <button className="button secondary compact" onClick={() => void dispatch('ai_cancel', { request: request.current }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>
+              : connected && <button className="button primary ai-send" aria-label={t('aiAsk')} title={t('aiAsk')}
+                disabled={!canSend} onClick={() => void submit()}><ArrowUp size={19} /></button>}
+          </div>
+        </div>
+      </div>}
+      <p className="config-hint ai-privacy" id="ai-privacy">{t('aiPrivacy')}{scopedProject && context && <> {t('aiContextPrivacy')}</>}{recentContext.summary && <> {t('aiCompressed')}</>}</p>
+    </section>
+    <aside className={showHistory ? 'ai-history is-open' : 'ai-history'} id="ai-history" aria-label={t('aiHistory')}>
+      <div className="ai-history-heading">
+        <h2><History size={16} />{t('aiHistory')}</h2>
+        <button className="button secondary compact" disabled={locked || !available.length}
+          onClick={() => void newChat(project?.id ?? null)}><Plus size={15} />{t('aiNew')}</button>
+      </div>
+      {project && <button className="ai-general-button" disabled={locked || !available.length} onClick={() => void newChat(null)}>{t('aiNewGeneral')}</button>}
+      <div className="ai-history-list">
+        {!chats.length && <p className="config-hint">{t('aiEmptyHistory')}</p>}
+        {chats.map((chat) => <div key={chat.id} className="ai-history-row">
+          <button className="ai-record" aria-current={chat.id === active?.id} disabled={locked} onClick={() => void open(chat)}>
+            <strong>{chat.title}</strong>
+            <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')} · {date(chat.updated_at)}</small>
+          </button>
+          <button className="icon-button" disabled={locked} aria-label={t('delete') + ' ' + chat.title}
+            onClick={() => void remove(chat)}><Trash2 size={15} /></button>
+        </div>)}
+      </div>
+    </aside>
+    {attach && scopedProject && <Attach project={scopedProject} close={() => setAttach(false)}
+      add={(excerpt) => { add({ excerpt }); setAttach(false); }} />}
   </>;
 }
 
