@@ -36,17 +36,18 @@ mode에는 keyword, semantic, hybrid, graph를 선택할 수 있다. graph에는
 
 작업을 기록하려면 start_task에 project_id, title과 재시도에 사용할 고유한 request_key를 전달한다. 응답의 id로 get_task_run을 조회하고, finish_task에 project_id, id, body를 전달한다. 할 일에 연결하거나 인계한 작업은 응답의 `session_id`를 이후 변경 요청에 포함한다. 실행 중인 작업을 인계할 때는 `resume_task`에 현재 `takeover_session_id`를 명시하고 반환된 새 세션 ID를 사용한다.
 
-- `heartbeat_task`로 점유를 갱신하고 `link_task_todo`로 할 일 연결을 변경한다. `refresh_task_context`는 시작 당시 맥락을 보존한다. `cleanup_stale_task_runs`의 대상은 적용 전 확인할 수 있다.
-- `finish_task`는 결과와 문서, PR 목록을 함께 기록한다. 같은 요청을 재시도할 때는 입력을 유지한다. `record_context_feedback`은 사용한 출처와 잘못된 출처, 누락 지식을 받는다.
+- `heartbeat_task`로 점유를 갱신하고 `link_task_todo`로 할 일 연결을 변경한다. `refresh_task_context`는 시작 당시 맥락을 보존한다. `cleanup_stale_task_runs`의 대상은 적용 전 확인할 수 있다. 미리 본 ID를 `expected_task_ids`로 보내면 대상이 바뀐 경우 정리를 중단한다. `list_todos`에서 `status=completed`와 `resolution=dropped`를 조합하면 폐기한 항목과 사유를 조회할 수 있다.
+- `finish_task`는 결과와 문서, PR 목록을 함께 기록한다. 같은 요청을 재시도할 때는 입력을 유지한다. `record_context_feedback`은 사용한 출처와 잘못된 출처, 누락 지식을 받는다. 검색어 기록 동의 후 시작한 작업이 완료되면 최초 맥락에 있던 `used_sources` 중 현재도 같은 버전의 활성 문서를 `retrieval_dataset` 평가 표본으로 사용한다.
 - `resolve_project`는 활성 규칙과 호출 가능한 프롬프트 요약을 제공한다. `get_task_prompt`는 ID, 이름, 자연어 요청 중 하나와 선택적인 `arguments`를 받는다. 여러 후보나 필수 인자 누락을 확인한 뒤 사용한다.
-- `search_knowledge`의 기본 응답은 기존 목록이다. `diagnostics: true` 또는 `graph: true`를 지정하면 요청·실행 모드와 결과를 묶어 반환한다. `search_across_projects`는 허용된 프로젝트 중 `project_ids`로 대상을 제한한다.
+- `issue_kind=question`인 질의가 해결되고 답변이 있으면 지식 문서가 자동으로 생성된다. `edit_issue_message`로 답변을 고치면 같은 문서에 반영된다. `follow_up_issue`는 후속 질문을 추가한다.
+- `search_knowledge`의 기본 응답은 기존 목록이다. `diagnostics: true` 또는 `graph: true`를 지정하면 요청·실행 모드와 결과를 묶어 반환한다. `search_across_projects`는 허용된 프로젝트 중 `project_ids`로 대상을 제한한다. `set_search_thresholds`의 `min_score`는 0~2 사이의 값이며 개별 검색에서 더 높은 하한을 지정할 수 있다. 미색인 청크 수와 하한 미달 제외 건수는 각각 `unindexed_chunks`와 `score_excluded`에 표시된다.
 - `review_document`에 문서 ID, 버전, `outcome`과 사유를 전달한다. `link_documents`의 관계는 `related`, `cites`, `implements`, `supersedes` 중 하나다. `list_attachments`와 `upload_attachment`는 `owner_kind`와 `owner_id`로 문서나 이슈를 지정한다.
 
 ## 프로젝트 연결과 이전
 
 - `add_project_repository`와 `remove_project_repository`의 `repository`에는 SSH 또는 HTTPS 주소를 사용한다. `resolve_project`는 등록 폴더와 추가 주소를 검사한다.
 - `request_project_upstream`과 `remove_project_upstream`에는 현재 `project_id`와 참조할 `upstream_id`를 전달한다. 단일 사용자 앱에서 요청은 즉시 적용된다. `list_project_upstreams`로 연결을 확인하고 `create_upstream_issue`에 두 ID, `title`, `body`를 보내 질의를 등록한다.
-- `start_task` 또는 `get_task_context`에 선택적으로 `related_project_ids`를 지정한다. 상위 프로젝트의 `upstream_sources`를 먼저 참고하고, 다른 프로젝트의 `related_sources`는 추가 근거로 사용한다. 프로젝트 하나만 허용한 MCP 연결에서는 해당 프로젝트만 조회할 수 있다.
+- `start_task` 또는 `get_task_context`에 선택적으로 `related_project_ids`를 지정한다. 상위 프로젝트의 `upstream_sources`에는 활성 아키텍처·명세·설계·정책 문서와 `공통설계`·`공통정책`·`shared-design`·`shared-policy` 태그가 붙은 공통 자료를 검색어에 관계없이 우선 배치한다. 대체된 문서와 이력은 제외한다. 상위 자료는 읽기 전용으로 참고하고, 다른 프로젝트의 `related_sources`는 추가 근거로 사용한다. 프로젝트 하나만 허용한 MCP 연결에서는 해당 프로젝트만 조회할 수 있다.
 - `import_project`에 `project_id`와 `path`(절대 경로)를 지정한다. 기본 대상은 빈 프로젝트다. 기존 프로젝트는 `merge: true`를 추가하고 `preview: true`로 먼저 건수를 조회한다. 같은 파일에 `preview: false`를 지정하면 실제로 저장한다. JSON과 압축을 푼 export.json 크기는 각각 128 MiB까지다.
 - 앱에서 GitHub를 연결한 뒤 `import_github_issues`로 `page`(1부터, 페이지당 100개)를 가져오고 `check_task_deployments`로 PR 상태를 갱신한다.
 - `get_usage_stats`의 `days`는 1~365일이며 기본값은 30일이다.

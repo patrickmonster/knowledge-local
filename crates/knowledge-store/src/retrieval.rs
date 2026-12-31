@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use regex::RegexBuilder;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 fn rows(db: &Connection, sql: &str, project: &str) -> Result<Vec<Value>> {
     Ok(db
@@ -68,33 +69,17 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
             queue.truncate(args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize);
             Ok(json!(queue))
         }
+        "get_document_concepts" => Ok(db.query_row(
+            "SELECT json_object('id',d.id,'title',d.title,'body',d.body,'status',d.status,
+                'revision',d.revision,'extracted_revision',c.revision,
+                'concepts',json(coalesce(c.concepts,'[]')),'relations',json(coalesce(c.relations,'[]')))
+             FROM documents d LEFT JOIN retrieval_concepts c ON c.document_id=d.id
+             WHERE d.project_id=?1 AND d.id=?2 AND d.deleted_at IS NULL",
+            params![project, args["document_id"].as_str().context("문서가 필요합니다")?],
+            |row| read_json::<Value>(row, 0),
+        )?),
         "save_document_concepts" => save_concepts(db, project, &args),
-        "retrieval_dataset" => {
-            if super::setting(db, "global")?["search_log_queries"] != true {
-                return Ok(json!([]));
-            }
-            let mut statement = db.prepare("
-                SELECT json_object('id',events.id,'query',events.query,'relevant',
-                  json_group_array(json_object('document_id',judged.document_id,'revision',judged.revision)
-                    ORDER BY judged.document_id))
-                FROM search_events events JOIN search_feedback feedback ON feedback.search_id=events.id
-                  JOIN retrieval_feedback_documents judged ON judged.search_id=events.id
-                  JOIN documents d ON d.id=judged.document_id AND d.revision=judged.revision
-                WHERE events.project_id=?1 AND events.query IS NOT NULL AND feedback.helpful=1
-                  AND d.deleted_at IS NULL AND d.status='active'
-                  AND (?2 IS NULL OR events.id IN (SELECT value FROM json_each(?2)))
-                GROUP BY events.id ORDER BY events.created_at DESC,events.id LIMIT 100")?;
-            let sample_ids = args["sample_ids"]
-                .as_array()
-                .map(|ids| json!(ids).to_string());
-            Ok(json!(
-                statement
-                    .query_map(params![project, sample_ids], |row| read_json::<Value>(
-                        row, 0
-                    ))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            ))
-        }
+        "retrieval_dataset" => Ok(json!(dataset(db, project, args["sample_ids"].as_array())?)),
         "list_benchmark_runs" => {
             let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100);
             let offset = args["offset"].as_u64().unwrap_or(0).min(i64::MAX as u64);
@@ -109,6 +94,14 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
             )?))
         }
         "retrieval_save_run" => {
+            let ids = args["run"]["sample_ids"].as_array().context("평가 표본 누락")?;
+            let samples = dataset(db, project, Some(ids))?;
+            let ordered = ids.iter().map(|id| {
+                samples.iter().find(|row| row["id"] == *id).context("기준 피드백이 변경되었습니다")
+            }).collect::<Result<Vec<_>>>()?;
+            ensure!(!ordered.is_empty() && args["run"]["dataset_hash"] ==
+                format!("{:x}", Sha256::digest(serde_json::to_vec(&ordered)?)),
+                "기준 피드백이 변경되었습니다");
             let id = uuid::Uuid::new_v4().to_string();
             db.execute(
                 "INSERT INTO retrieval_runs(id,project_id,result) VALUES(?1,?2,?3)",
@@ -117,24 +110,26 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
             Ok(json!({"id":id}))
         }
         "get_search_thresholds" | "set_search_thresholds" => {
+            let mut saved = setting(db, project, "thresholds")?;
             if op == "set_search_thresholds" {
-                let vector = args["vector_p95_ms"].as_f64().unwrap_or(0.0);
-                let chunks = args["scanned_chunks"].as_u64().unwrap_or(0);
+                let number = |key: &str| args.get(key).or_else(|| saved.get(key));
+                let vector = number("vector_p95_ms").and_then(Value::as_f64).unwrap_or_default();
+                let chunks = number("scanned_chunks").and_then(Value::as_u64).unwrap_or_default();
+                let min_score = number("min_score").map(|value| {
+                    value.as_f64().context("검색 점수 하한은 숫자여야 합니다")
+                }).transpose()?.unwrap_or_default();
                 ensure!(
-                    (0.0..=60000.0).contains(&vector) && chunks <= 10_000_000,
+                    (0.0..=60000.0).contains(&vector) && chunks <= 10_000_000
+                        && (0.0..=2.0).contains(&min_score),
                     "검색 기준 범위 오류"
                 );
-                save_setting(
-                    db,
-                    project,
-                    "thresholds",
-                    &json!({"vector_p95_ms":vector,"scanned_chunks":chunks}),
-                )?;
+                saved = json!({"vector_p95_ms":vector,"scanned_chunks":chunks,"min_score":min_score});
+                save_setting(db, project, "thresholds", &saved)?;
             }
-            let saved = setting(db, project, "thresholds")?;
             Ok(json!({
                 "vector_p95_ms": saved["vector_p95_ms"].as_f64().filter(|n| *n > 0.0).unwrap_or(100.0),
                 "scanned_chunks": saved["scanned_chunks"].as_u64().filter(|n| *n > 0).unwrap_or(20000),
+                "min_score": saved["min_score"].as_f64().unwrap_or_default(),
                 "overrides": saved
             }))
         }
@@ -147,11 +142,76 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
         }
         "retrieval_monitor_state" => setting(db, project, "monitor"),
         "retrieval_save_monitor" => {
+            if !args["monitor"].is_null() {
+                let exists: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM retrieval_runs WHERE project_id=?1 AND id=?2)",
+                    params![project,args["monitor"]["baseline_id"].as_str()], |row| row.get(0)
+                )?;
+                ensure!(exists && super::setting(db, "global")?["search_log_queries"] == true,
+                    "검색어 기록과 기준 평가가 필요합니다");
+            }
             save_setting(db, project, "monitor", &args["monitor"])?;
             Ok(Value::Null)
         }
         _ => unreachable!(),
     }
+}
+
+pub(super) fn purge_query_data(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "UPDATE search_events SET query=NULL WHERE query IS NOT NULL;
+        DELETE FROM retrieval_task_queries;
+        DELETE FROM retrieval_settings WHERE kind='monitor';
+        DELETE FROM retrieval_runs;",
+    )?;
+    Ok(())
+}
+
+fn dataset(db: &Connection, project: &str, ids: Option<&Vec<Value>>) -> Result<Vec<Value>> {
+    if super::setting(db, "global")?["search_log_queries"] != true {
+        return Ok(Vec::new());
+    }
+    let mut statement = db.prepare("
+        WITH reviews AS (
+            SELECT events.id, events.query, events.created_at, judged.document_id, judged.revision
+            FROM search_events events JOIN search_feedback feedback ON feedback.search_id=events.id
+            JOIN retrieval_feedback_documents judged ON judged.search_id=events.id
+            WHERE events.project_id=?1 AND events.query IS NOT NULL AND feedback.helpful=1
+            UNION ALL
+            SELECT 'task:' || run.id, q.query, run.finished_at,
+                json_extract(source.value,'$.id'), json_extract(source.value,'$.revision')
+            FROM retrieval_task_queries q JOIN task_runs run ON run.id=q.task_id
+            JOIN entries entry ON entry.id=run.id
+            JOIN task_events start ON start.task_id=run.id AND start.action='start'
+            JOIN task_events feedback ON feedback.sequence=(
+                SELECT max(sequence) FROM task_events
+                WHERE task_id=run.id AND action='context_feedback'
+            )
+            JOIN json_each(start.detail,'$.context.sources') source
+            WHERE run.project_id=?1 AND run.finished_at IS NOT NULL AND entry.status='completed'
+            AND json_extract(source.value,'$.kind')='document'
+            AND json_extract(source.value,'$.id') IN (
+                SELECT value FROM json_each(feedback.detail,'$.used_sources')
+            )
+            AND json_extract(source.value,'$.id') NOT IN (
+                SELECT value FROM json_each(feedback.detail,'$.misleading_sources')
+            )
+        )
+        SELECT json_object('id',reviews.id,'query',reviews.query,
+          'relevant',json_group_array(json_object('document_id',reviews.document_id,'revision',reviews.revision)
+            ORDER BY reviews.document_id))
+        FROM reviews LEFT JOIN documents d
+          ON d.id=reviews.document_id AND d.project_id=?1 AND d.revision=reviews.revision
+          AND d.deleted_at IS NULL AND d.status='active'
+        WHERE (?2 IS NULL OR reviews.id IN (SELECT value FROM json_each(?2)))
+        GROUP BY reviews.id HAVING count(d.id)=count(*)
+        ORDER BY max(reviews.created_at) DESC,reviews.id LIMIT 100")?;
+    Ok(statement
+        .query_map(
+            params![project, ids.map(serde_json::to_string).transpose()?],
+            |row| read_json(row, 0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn setting(db: &Connection, project: &str, kind: &str) -> Result<Value> {

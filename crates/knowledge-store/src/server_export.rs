@@ -17,14 +17,22 @@ fn document(row: &Value) -> Result<Value> {
     let mut versions = vec![];
     let mut revisions = row["revisions"].as_array().cloned().unwrap_or_default();
     revisions.sort_by_key(|item| item["revision"].as_i64());
+    // The current row is authoritative, but the revision carries the reason for that change.
+    let reason = revisions
+        .iter()
+        .find(|item| item["revision"] == row["revision"])
+        .map(|item| item["reason"].clone());
     revisions.retain(|item| item["revision"] != row["revision"]);
-    revisions.push(json!({"snapshot":row,"revision":row["revision"]}));
+    revisions.push(json!({"snapshot":row,"revision":row["revision"],"reason":reason}));
     for item in revisions {
         let old = &item["snapshot"];
         let mut metadata = json!({"source_revision":item["revision"]});
         for (key, value) in [
             ("author", &row["created_by_name"]),
-            ("source_url", &row["source_url"]),
+            (
+                "source_url",
+                old.get("source_url").unwrap_or(&row["source_url"]),
+            ),
             ("review_reason", &item["reason"]),
         ] {
             if value.is_string() {
@@ -76,6 +84,11 @@ fn entry(row: &Value, kind: &str) -> Result<Value> {
         if row[key].is_string() {
             meta[destination] = row[key].clone();
         }
+    }
+    if kind == "todo"
+        && let Some(completed) = row["completed_at"].as_str().filter(|s| !s.is_empty())
+    {
+        meta["completed_at"] = json!(date(&json!(completed))?);
     }
     if let Some(deps) = row["blocked_by"].as_array() {
         meta["blocked_by"] = Value::Array(deps.iter().map(|dep| dep["id"].clone()).collect());
@@ -130,7 +143,7 @@ pub(super) fn convert(data: Value) -> Result<Value> {
         data["version"] == 1 && data["documents"].is_array(),
         "지원하지 않는 서버 내보내기 형식입니다"
     );
-    let documents = data["documents"]
+    let mut documents = data["documents"]
         .as_array()
         .context("문서 목록 누락")?
         .iter()
@@ -143,8 +156,21 @@ pub(super) fn convert(data: Value) -> Result<Value> {
             "내보낸 항목 목록을 확인하세요"
         );
         for row in data[key].as_array().into_iter().flatten() {
+            if kind == "issue"
+                && let Some(id) = row["knowledge_document_id"].as_str()
+                && let Some(doc) = documents.iter_mut().find(|d| d["source_id"] == id)
+                && let Some(version) = doc["versions"].as_array_mut().and_then(|v| v.last_mut())
+            {
+                version["metadata"]["issue_id"] = row["id"].clone();
+            }
             entries.push(entry(row, kind)?);
         }
+    }
+    for field in ["links", "work_areas"] {
+        ensure!(
+            data[field].is_null() || data[field].is_array(),
+            "연결 및 작업 영역 목록 형식을 확인하세요"
+        );
     }
     let areas:Vec<_>=data["work_areas"].as_array().into_iter().flatten().map(|a|json!({"id":a["id"],"name":a["name"],"description":a["description"].as_str().unwrap_or_default(),"assignee_label":a["owner_name"].as_str().unwrap_or_default()})).collect();
     let links:Vec<_>=data["links"].as_array().into_iter().flatten()

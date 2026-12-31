@@ -154,3 +154,86 @@ fn reviews_work_areas_and_binary_backups_round_trip() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn server_graph_survives_local_edits_and_fractional_ordering() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let p = db.call(
+        "register_project",
+        json!({"name":"local","path":"/import-test"}),
+    )?["id"]
+        .clone();
+    let doc = "5f388329-bbcd-46b0-bf05-9850c3068ac1";
+    let todo = "78be45a4-f432-4fba-888d-65cb88ae2377";
+    let area = "6a16b373-a514-4207-b34f-c248432cacbf";
+    let date = "2026-12-30T00:00:00Z";
+    let input = json!({"project_id":p,"merge":true,"data":{"format":"knowledge-base-export","version":1,
+        "documents":[{"id":doc,"title":"Architecture","content":"initial","revision":2,"kind":"brief","status":"active","created_at":date,"updated_at":date,
+        "revisions":[{"revision":2,"reason":"accepted","snapshot":{}}]}],
+        "work_areas":[{"id":area,"name":"Billing","owner_name":"Owner"}],
+        "todos":[{"id":todo,"title":"Test","status":"not_started","priority":"medium","position":2.5,"created_at":date,"updated_at":date}],
+        "issues":[{"id":"38778219-0862-49df-bc33-12d99510289b","title":"How","kind":"question","status":"answered","document_id":doc,"todo_id":todo,"area_id":area,
+        "answer":"Yes","answered_at":date,"created_at":date,"updated_at":date,
+        "comments":[{"id":"c1","author_name":"A","body":"follow-up","created_at":date}]}]}});
+    db.call("import_project", input.clone())?;
+    let filter = json!({"project_id":p});
+    let local = db.call("list_documents", filter.clone())?[0].clone();
+    assert_eq!(local["metadata"]["review_reason"], "accepted");
+    let issue = db.call("list_entries", json!({"project_id":p,"kind":"issue"}))?[0].clone();
+    let meta = &issue["metadata"];
+    assert_eq!(meta["document_id"], local["id"]);
+    assert_eq!(
+        meta["todo_id"],
+        db.call("list_entries", json!({"project_id":p,"kind":"todo"}))?[0]["id"]
+    );
+    assert_eq!(
+        meta["area_id"],
+        db.call("list_work_areas", filter.clone())?[0]["id"]
+    );
+    assert_eq!(meta["answer"]["body"], "Yes");
+    assert_eq!(meta["comments"][0]["body"], "follow-up");
+    db.call(
+        "save_entry",
+        json!({"project_id":p,"kind":"todo","title":"Following","body":"","status":"not_started"}),
+    )?;
+    db.call("save_document",json!({"project_id":p,"id":local["id"],"revision":local["revision"],"kind":"architecture","title":"Revised","body":"local edit"}))?;
+    assert_eq!(db.call("import_project", input)?["skipped"], 3);
+    let documents = db.call("list_documents", filter)?;
+    assert_eq!(documents.as_array().unwrap().len(), 1);
+    assert_eq!(documents[0]["body"], "local edit");
+    Ok(())
+}
+
+#[test]
+fn answer_edits_survive_transfer_without_forking_the_published_guide() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let a = db.call("register_project", json!({"name":"A","path":"/source-qa"}))?["id"].clone();
+    let b = db.call("register_project", json!({"name":"B","path":"/target-qa"}))?["id"].clone();
+    let question=db.call("save_entry",json!({"project_id":a,"kind":"issue","title":"Question","body":"What?","status":"resolved","metadata":{"issue_kind":"question"}}))?;
+    let response = db.call(
+        "answer_issue",
+        json!({"project_id":a,"id":question["id"],"body":"First"}),
+    )?;
+    let message = &response["metadata"]["answer"]["id"];
+    db.call(
+        "edit_issue_message",
+        json!({"project_id":a,"id":question["id"],"message_id":message,"body":"Second"}),
+    )?;
+    let bundle = db.call("export_project", json!({"project_id":a}))?;
+    let input = json!({"project_id":b,"merge":true,"data":bundle});
+    db.call("import_project", input.clone())?;
+    let issue = db.call("list_entries", json!({"project_id":b,"kind":"issue"}))?[0].clone();
+    assert_eq!(issue["metadata"]["answer"]["history"][0]["body"], "First");
+    db.call(
+        "edit_issue_message",
+        json!({"project_id":b,"id":issue["id"],"message_id":message,"body":"Third"}),
+    )?;
+    assert_eq!(db.call("import_project", input)?["skipped"], 2);
+    let docs = db.call("list_documents", json!({"project_id":b}))?;
+    assert_eq!(docs.as_array().unwrap().len(), 1);
+    assert_eq!(docs[0]["id"], issue["metadata"]["knowledge_document_id"]);
+    assert!(docs[0]["body"].as_str().unwrap().contains("Third"));
+    Ok(())
+}

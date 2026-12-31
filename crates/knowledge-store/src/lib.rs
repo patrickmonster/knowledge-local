@@ -42,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_knowledge.sql"),
     include_str!("../migrations/008_retrieval.sql"),
     include_str!("../migrations/009_integrations.sql"),
+    include_str!("../migrations/010_task_retrieval_feedback.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -112,6 +113,8 @@ impl Store {
             "register_project_path" => projects::register_path(&mut self.connection, decode(args)?),
             "get_document_templates" => Ok(knowledge::templates()),
             "create_templated_document" => knowledge::create_template(&mut self.connection, args),
+            "count_pending_reviews" => knowledge::review_count(&self.connection, decode(args)?),
+            "attachment_storage" => attachments::storage(&self.connection, decode(args)?),
             "review_document" => knowledge::review(&mut self.connection, decode(args)?),
             "get_document_reviews" => knowledge::reviews(&self.connection, decode(args)?),
             "assign_recheck_owner" | "confirm_recheck" | "get_recheck" => {
@@ -125,6 +128,7 @@ impl Store {
             | "delete_attachment"
             | "reextract_attachment" => attachments::run(&self.connection, op, decode(args)?),
             "get_design_css" => attachments::css(&self.connection, decode(args)?),
+            "list_active_rules" => library::active_rules(&self.connection, decode(args)?),
             "list_callable_triggers" => library::callable(&self.connection, decode(args)?),
             "get_task_prompt" => library::prompt(&self.connection, decode(args)?),
             "copy_rules" => library::copy_rules(&mut self.connection, decode(args)?),
@@ -136,6 +140,7 @@ impl Store {
             | "retrieval_revisions"
             | "retrieval_superseded"
             | "list_concept_queue"
+            | "get_document_concepts"
             | "save_document_concepts"
             | "retrieval_dataset"
             | "list_benchmark_runs"
@@ -194,6 +199,12 @@ impl Store {
             "answer_issue" => {
                 workflow::issue_message(&mut self.connection, decode(args)?, "answer")
             }
+            "follow_up_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "follow_up")
+            }
+            "edit_issue_message" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "edit")
+            }
             "publish_issue_answer" => workflow::publish_issue(&mut self.connection, decode(args)?),
             "link_issue_todo" => workflow::link_issue(&mut self.connection, decode(args)?),
             "heartbeat_task" => tasks::heartbeat(&mut self.connection, decode(args)?),
@@ -223,6 +234,9 @@ impl Store {
                      ON CONFLICT (name) DO UPDATE SET data = excluded.data",
                     [serde_json::to_string(&data)?],
                 )?;
+                if data.get("search_log_queries") != Some(&Value::Bool(true)) {
+                    retrieval::purge_query_data(&tx)?;
+                }
                 tx.commit()?;
                 encode(data)
             }
@@ -239,6 +253,8 @@ impl Store {
     fn task_call(&mut self, op: &str, mut args: Value) -> Result<Value> {
         let object = args.as_object_mut().context("작업 인자 누락")?;
         let scoped = object.remove("_scoped") == Some(Value::Bool(true));
+        let include_start_projects = op == "get_task_run"
+            && object.remove("include_start_projects") == Some(Value::Bool(true));
         let related = object.remove("related_project_ids").unwrap_or(json!([]));
         ensure!(
             related.as_array().is_some_and(|ids| ids.len() <= 20),
@@ -250,10 +266,10 @@ impl Store {
         if op == "start_task" {
             args["related_project_ids"] = related.clone();
         }
-        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related});
+        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related,"include_start_projects":include_start_projects});
         let mut response = match op {
             "refresh_task_context" => tasks::refresh(&mut self.connection, decode(args)?),
-            "start_task" => tasks::start(&mut self.connection, decode(args)?),
+            "start_task" => tasks::start(&mut self.connection, &self.dir, decode(args)?),
             "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
             "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
             "get_task_run" => tasks::get(&self.connection, decode(args)?),
@@ -470,6 +486,11 @@ fn validate_schema(
             .into_iter()
             .filter(|_| version >= 9),
         )
+        .chain(
+            ["retrieval_task_queries"]
+                .into_iter()
+                .filter(|_| version >= 10),
+        )
     {
         let exists: bool = connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
@@ -530,6 +551,57 @@ fn migrate(connection: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v9_upgrade_honors_query_consent_and_preserves_anonymous_counts() -> Result<()> {
+        for enabled in [false, true] {
+            let root = tempfile::tempdir()?;
+            let old = Connection::open(root.path().join(DATABASE_NAME))?;
+            configure(&old)?;
+            old.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);")?;
+            for (i, sql) in MIGRATIONS[..9].iter().enumerate() {
+                old.execute_batch(sql)?;
+                old.execute(
+                    "INSERT INTO schema_migrations VALUES(?1,datetime('now'))",
+                    [i as i64 + 1],
+                )?;
+            }
+            old.pragma_update(None, "application_id", APPLICATION_ID)?;
+            old.pragma_update(None, "user_version", 9)?;
+            old.execute_batch(
+                "INSERT INTO projects(id,name,path) VALUES('p','Project','/project');
+                INSERT INTO project_paths(project_id,path) VALUES('p','/project');
+                INSERT INTO search_events(id,project_id,mode,query,result_count,elapsed_ms)
+                    VALUES('s','p','keyword','old query',0,1.0);
+                INSERT INTO retrieval_runs(id,project_id,result) VALUES('r','p','{}');
+                INSERT INTO retrieval_settings VALUES('p','monitor','{}');",
+            )?;
+            old.execute(
+                "INSERT INTO settings VALUES ('global',?1)",
+                [json!({"search_log_queries":enabled}).to_string()],
+            )?;
+            drop(old);
+            let store = Store::open(root.path())?;
+            let counts = store.connection.query_row(
+                "SELECT count(*),count(query),(SELECT count(*) FROM retrieval_runs),
+                 (SELECT count(*) FROM retrieval_settings WHERE kind='monitor'),
+                 (SELECT count(*) FROM retrieval_task_queries) FROM search_events",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )?;
+            let kept = i64::from(enabled);
+            assert_eq!(counts, (1, kept, kept, kept, 0));
+        }
+        Ok(())
+    }
 
     #[test]
     fn migration_and_restore_preserve_existing_document_data() -> Result<()> {

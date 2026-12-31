@@ -210,13 +210,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_decision",
         "기술 결정 추가",
-        "project_id* title* body status",
+        "project_id* title* body status metadata",
         true,
     ),
     (
         "update_decision",
         "기술 결정 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status metadata revision",
         true,
     ),
     (
@@ -338,25 +338,31 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "search_knowledge",
         "문서와 코드 검색. mode는 keyword, semantic, hybrid, graph",
-        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind",
+        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind min_score",
         false,
     ),
     (
         "search_across_projects",
         "허용된 프로젝트 통합 검색",
-        "query* mode project_ids no_synonyms limit status kind",
+        "query* mode project_ids no_synonyms graph graph_limit limit status kind min_score",
         false,
     ),
     (
         "get_document_graph",
         "문서 관계 그래프",
-        "project_id* center_id depth status kinds limit suggest min_similarity",
+        "project_id* center_id depth status kinds limit isolated suggest min_similarity",
         false,
     ),
     (
         "list_concept_queue",
         "개념 추출 대기열",
         "project_id* kinds limit",
+        false,
+    ),
+    (
+        "get_document_concepts",
+        "문서와 저장된 개념, 관계 및 근거 조회",
+        "project_id* document_id*",
         false,
     ),
     (
@@ -410,12 +416,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "set_search_thresholds",
         "검색 검토 기준 변경",
-        "project_id* vector_p95_ms scanned_chunks",
+        "project_id* vector_p95_ms scanned_chunks min_score",
         true,
     ),
     (
         "retrieval_dataset",
-        "검색 피드백 평가 표본",
+        "동의 후 수집한 작업 사용 문서 및 검색 투표 평가 표본",
         "project_id*",
         false,
     ),
@@ -504,6 +510,18 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "필수 절을 검증하고 문서 작성",
         "project_id* kind* title* body sections status tags metadata",
         true,
+    ),
+    (
+        "count_pending_reviews",
+        "프로젝트의 검토 대기 문서 수",
+        "project_id*",
+        false,
+    ),
+    (
+        "attachment_storage",
+        "프로젝트에 저장된 첨부 파일 수와 원본 바이트 합계",
+        "project_id*",
+        false,
     ),
     (
         "review_document",
@@ -626,8 +644,8 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("forget_memory", "기억 삭제", "project_id* id*", true),
     (
         "list_todos",
-        "할 일 목록",
-        "project_id* status query priority category limit",
+        "할 일 목록. status=active는 진행 항목, status=completed는 종료된 항목. resolution=done 또는 dropped로 종료 유형 필터",
+        "project_id* status query priority category resolution limit",
         false,
     ),
     (
@@ -645,7 +663,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_issues",
         "이슈 목록",
-        "project_id* status query issue_kind area_id assignee_label todo_id task_id limit",
+        "project_id* status query issue_kind area_id assignee_label todo_id task_id tag document_id limit",
         false,
     ),
     (
@@ -660,7 +678,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "project_id* id* body* assignee_label revision",
         true,
     ),
-    ("resolve_issue", "이슈 해결", "project_id* id* body", true),
+    (
+        "resolve_issue",
+        "이슈 해결",
+        "project_id* id* body revision",
+        true,
+    ),
     (
         "save_todo",
         "할 일 저장",
@@ -683,6 +706,18 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "comment_issue",
         "이슈 댓글 추가",
         "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "follow_up_issue",
+        "이슈 후속 질문 추가",
+        "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "edit_issue_message",
+        "댓글, 후속 질문 또는 답변 수정 및 이전 본문 보존",
+        "project_id* id* message_id* body* revision",
         true,
     ),
     (
@@ -737,7 +772,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "cleanup_stale_task_runs",
         "오래된 작업 미리보기 및 정리",
-        "project_id* older_than_days limit apply reason",
+        "project_id* older_than_days limit apply reason expected_task_ids",
         true,
     ),
     (
@@ -839,6 +874,7 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             | "pull_requests"
             | "used_sources"
             | "misleading_sources"
+            | "expected_task_ids"
             | "missing_knowledge" => {
                 json!({"type":"array","items":{"type":"string"}})
             }
@@ -847,11 +883,11 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             }
             "preview" | "remove" | "merge" | "helpful" | "blocking" | "trash" | "apply"
             | "regex" | "case_sensitive" | "no_synonyms" | "diagnostics" | "graph" | "suggest"
-            | "enabled" => {
+            | "isolated" | "enabled" => {
                 json!({"type":"boolean"})
             }
             "metadata" | "arguments" | "sections" => json!({"type":"object"}),
-            "min_similarity" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
+            "min_similarity" | "min_score" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
             | "latency_increase" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         };
@@ -907,7 +943,18 @@ impl Host {
     pub async fn tool(&self, name: &str, args: Value) -> Result<Value> {
         let id = args["project_id"].clone();
         let response = self.invoke_tool(name, args).await?;
-        if id.is_string() {
+        if name == "search_across_projects" {
+            for project in response["projects"].as_array().into_iter().flatten() {
+                let _ = self
+                    .0
+                    .store
+                    .call(
+                        "record_activity",
+                        json!({"project_id":project["project_id"],"tool":name}),
+                    )
+                    .await;
+            }
+        } else if id.is_string() {
             let _ = self
                 .0
                 .store
@@ -969,6 +1016,12 @@ impl Host {
             let repo = args["repository"]
                 .as_str()
                 .and_then(knowledge_store::repository_key);
+            let path = args["path"].as_str().map(Path::new).filter(|path| {
+                !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+            });
+            let canonical_path = path.and_then(|path| path.canonicalize().ok());
             projects.retain(|p| {
                 repo.as_ref().is_some_and(|key| {
                     p["repositories"]
@@ -977,15 +1030,12 @@ impl Host {
                 }) || (args["project_id"].is_string() && p["id"] == args["project_id"])
                     || p["paths"].as_array().is_some_and(|paths| {
                         paths.iter().any(|item| {
-                            let by_path = args["path"]
-                                .as_str()
-                                .zip(item["path"].as_str())
-                                .is_some_and(|(a, b)| {
-                                    Path::new(a).starts_with(b)
-                                        && !Path::new(a)
-                                            .components()
-                                            .any(|c| c == std::path::Component::ParentDir)
-                                });
+                            let by_path = item["path"].as_str().is_some_and(|registered| {
+                                path.is_some_and(|path| path.starts_with(registered))
+                                    || canonical_path
+                                        .as_ref()
+                                        .is_some_and(|path| path.starts_with(registered))
+                            });
                             by_path
                                 || (args["repository"].is_string()
                                     && (item["git_remote"] == args["repository"]
@@ -1001,18 +1051,11 @@ impl Host {
                 {
                     let id = &projects[0]["id"];
                     let mut result = json!({"matched":true,"project":projects[0]});
-                    let mut rules = self
+                    result["rules"] = self
                         .0
                         .store
-                        .call(
-                            "list_entries",
-                            json!({"project_id":id,"kind":"rule","status":"active"}),
-                        )
+                        .call("list_active_rules", json!({"project_id": id}))
                         .await?;
-                    if let Some(items) = rules.as_array_mut() {
-                        items.retain(|row| row["metadata"]["enabled"] != false);
-                    }
-                    result["rules"] = rules;
                     result["task_prompts"] = self
                         .0
                         .store
@@ -1112,7 +1155,9 @@ impl Host {
                         }
                         _ => {
                             args["title"] = item["title"].clone();
-                            args["revision"] = item["revision"].clone();
+                            if args["revision"].is_null() {
+                                args["revision"] = item["revision"].clone();
+                            }
                             args["status"] = json!("resolved");
                             if let Some(note) = args["body"].as_str() {
                                 args["resolution_note"] = json!(note);

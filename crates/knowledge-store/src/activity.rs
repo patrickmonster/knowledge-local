@@ -58,18 +58,19 @@ pub(super) fn stats(db: &Connection, args: Value) -> Result<Value> {
     let backlog = {
         let mut statement=db.prepare("SELECT json_object('label',coalesce(json_extract(metadata,'$.priority'),'medium'),'count',count(*))
         FROM entries WHERE project_id=?1 AND kind='todo' AND status NOT IN ('completed','idea')
-        GROUP BY coalesce(json_extract(metadata,'$.priority'),'medium') ORDER BY count(*) DESC")?;
+        GROUP BY coalesce(json_extract(metadata,'$.priority'),'medium') ORDER BY count(*) DESC,coalesce(json_extract(metadata,'$.priority'),'medium')")?;
         let rows = statement.query_map([project], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str::<Value>(&r?)?))
             .collect::<Result<Vec<_>>>()?
     };
     let (total,done,average):(i64,i64,Option<f64>) = db.query_row(
         "WITH todos AS (
-            SELECT id,created_at,status, (SELECT json_extract(v.snapshot,'$.updated_at')
+            SELECT id,created_at,status, coalesce(json_extract(e.metadata,'$.completed_at'),
+              (SELECT json_extract(v.snapshot,'$.updated_at')
               FROM entry_versions v WHERE v.entry_id=e.id AND json_extract(v.snapshot,'$.status')='completed'
               AND v.revision>coalesce((SELECT max(p.revision) FROM entry_versions p
                 WHERE p.entry_id=e.id AND json_extract(p.snapshot,'$.status')<>'completed'),0)
-              ORDER BY revision LIMIT 1) AS completed_at
+              ORDER BY revision LIMIT 1)) AS completed_at
             FROM entries e WHERE project_id=?1 AND kind='todo' AND status<>'idea'
             AND coalesce(json_extract(metadata,'$.resolution'),'')<>'dropped'
          ) SELECT count(*), count(*) FILTER(WHERE status='completed'),

@@ -111,6 +111,7 @@ impl Host {
         let mut store = Store::open(&root)?;
         let mut engine = Engine::open(&root)?;
         let mut vectors = Vectors::open(&root, resources.join(RUNTIME.0))?;
+        vectors.attach_content_index(&Engine::database_path(&root))?;
         let settings = store.call("get_settings", json!({}))?;
         if vectors.invoke("configure", settings).is_err() {
             eprintln!("저장된 성능 설정이 유효하지 않아 균형 모드를 사용합니다.");
@@ -259,8 +260,8 @@ impl Host {
                 };
                 self.0.store.call("update_project", json!({"project_id":args["project_id"],"metadata":{"github_repository":repo}})).await
             }
-            "get_document" => {
-                let doc = self.0.store.call(op, args).await?;
+            "get_document" | "inspect_retrieval_document" => {
+                let doc = self.0.store.call("get_document", args).await?;
                 if doc["deleted_at"].is_null() {
                     let _=self.0.store.call("record_activity",json!({"project_id":doc["project_id"],"tool":"view","document_id":doc["id"]})).await;
                 }
@@ -380,7 +381,6 @@ impl Host {
                 }
                 Ok(result)
             }
-            "inspect_retrieval_document" => self.0.store.call("get_document", args).await,
             "rate_retrieval_result" => self.0.store.call("submit_feedback", args).await,
             "search" => self.search(args).await,
             "search_knowledge" if args["diagnostics"] != true && args["graph"] != true => {
@@ -467,6 +467,7 @@ impl Host {
                             | "save_todo"
                             | "move_todo"
                             | "answer_issue"
+                            | "edit_issue_message"
                             | "publish_issue_answer"
                             | "record_pr_status"
                             | "finish_task"

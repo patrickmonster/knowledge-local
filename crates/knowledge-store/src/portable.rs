@@ -207,6 +207,7 @@ impl PortableText {
             "area_id",
             "assignee_label",
             "knowledge_document_id",
+            "issue_id",
             "source_url",
             "area",
             "assignee",
@@ -217,6 +218,7 @@ impl PortableText {
             "category",
             "start_date",
             "due_date",
+            "completed_at",
             "resolution",
             "resolution_note",
             "priority",
@@ -259,13 +261,33 @@ impl PortableText {
                     let fields: &[&str] = if key == "arguments" {
                         &["name", "description"]
                     } else {
-                        &["id", "kind", "author_label", "body", "created_at"]
+                        &[
+                            "id",
+                            "kind",
+                            "author_label",
+                            "body",
+                            "created_at",
+                            "edited_at",
+                        ]
                     };
                     let mut item = Map::new();
                     for field in fields {
                         if let Some(s) = obj[*field].as_str() {
                             item.insert((*field).to_string(), json!(self.clean(s)));
                         }
+                    }
+                    if key != "arguments"
+                        && let Some(history) = obj["history"].as_array()
+                    {
+                        let edits = history
+                            .iter()
+                            .filter_map(|edit| {
+                                let body = self.clean(edit["body"].as_str()?);
+                                let replaced_at = self.clean(edit["replaced_at"].as_str()?);
+                                Some(json!({"body":body, "replaced_at":replaced_at}))
+                            })
+                            .collect::<Vec<_>>();
+                        item.insert("history".into(), Value::Array(edits));
                     }
                     if key == "arguments"
                         && let Some(required) = obj["required"].as_bool()
@@ -467,6 +489,7 @@ fn remap_metadata(
     for (field, ids) in [
         ("history_document_id", documents),
         ("knowledge_document_id", documents),
+        ("issue_id", entries),
         ("area_id", areas),
         ("document_id", documents),
         ("parent_id", entries),
@@ -502,11 +525,11 @@ fn map_existing(
     let existing = db
         .query_row(
             &format!(
-                "SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND id IN
+                "SELECT id FROM {table} WHERE project_id=?1 AND (?2 IS NULL OR kind=?2) AND id IN
             (?3, (SELECT local_id FROM imported_records WHERE project_id=?1 AND original_id=?3))
             ORDER BY id=?3 DESC LIMIT 1"
             ),
-            params![project, kind, old],
+            params![project, (table != "documents").then_some(kind), old],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
@@ -700,6 +723,10 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
         let target = document_ids
             .get(&link.target_id)
             .context("연결할 대상 문서가 없습니다")?;
+        if source == target && link.source_id != link.target_id && input.merge {
+            // Distinct source records can resolve to the same pre-existing document.
+            continue;
+        }
         ensure!(source != target, "문서를 자기 자신과 연결할 수 없습니다");
         super::knowledge::validate_relation(
             &tx,

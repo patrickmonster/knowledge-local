@@ -149,7 +149,11 @@ fn task_response(
     encode(result)
 }
 
-pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Value> {
+pub(super) fn start(
+    connection: &mut Connection,
+    dir: &std::path::Path,
+    input: StartInput,
+) -> Result<Value> {
     expire(connection, &input.project_id)?;
     let fingerprint = serde_json::to_string(&input)?;
     if let Some(session) = &input.session_id {
@@ -223,6 +227,21 @@ pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Va
     let context = build_context(&tx, &entry, &info, mode, budget)?;
     set_run_status(&tx, &entry, &info, &context)?;
     append_event(&tx, &entry.id, "start", &context)?;
+    if context.context["sources"]
+        .as_array()
+        .is_some_and(|sources| sources.iter().any(|source| source["kind"] == "document"))
+        && let Some(query) = super::quality::consented_query(
+            &tx,
+            dir,
+            &entry.project_id,
+            &document_context_query(&entry),
+        )?
+    {
+        tx.execute(
+            "INSERT INTO retrieval_task_queries VALUES (?1,?2)",
+            params![entry.id, query],
+        )?;
+    }
     let result = task_response(&tx, &entry.id, &entry.project_id, false)?;
     tx.commit()?;
     Ok(result)
@@ -394,7 +413,7 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         "Save at most 10 structured documents"
     );
     let mut document_ids = Vec::new();
-    let candidates = decision_candidates(&input.decisions, &input.documents);
+    let candidates = decision_candidates(&input.decisions, &input.body, &input.documents);
     for mut document in input.documents {
         ensure!(document.is_object(), "Structured documents must be objects");
         ensure!(
@@ -639,6 +658,11 @@ fn blockers(connection: &Connection, project_id: &str, todo: Option<&str>) -> Re
     Ok(blockers)
 }
 
+fn document_context_query(task: &Entry) -> String {
+    let objective = task.metadata["objective"].as_str().unwrap_or(&task.body);
+    format!("{} {}", task.title, objective)
+}
+
 fn build_context(
     connection: &Connection,
     task: &Entry,
@@ -734,7 +758,7 @@ fn build_context(
         )?;
     }
     if mode != "minimal" && remaining > 160 {
-        let query = format!("{} {}", task.title, task_objective);
+        let query = document_context_query(task);
         let document_limit = if mode == "deep" { 12 } else { 6 };
         for doc in
             documents::related_for_task(connection, &task.project_id, &query, document_limit)?
@@ -1098,6 +1122,7 @@ pub(super) struct TaskList {
     #[serde(default)]
     apply: bool,
     reason: Option<String>,
+    expected_task_ids: Option<Vec<String>>,
 }
 
 fn list_ids(db: &Connection, input: &TaskList) -> Result<Vec<(String, i64)>> {
@@ -1145,6 +1170,14 @@ pub(super) fn cleanup(db: &mut Connection, mut input: TaskList) -> Result<Value>
     input.older_than_days = Some(input.older_than_days.unwrap_or(7).clamp(1, 365));
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let candidates = list_ids(&tx, &input)?;
+    if input.apply
+        && let Some(expected) = &input.expected_task_ids
+    {
+        ensure!(
+            candidates.iter().map(|(id, _)| id).eq(expected.iter()),
+            "The cleanup preview has changed. Preview the current runs again."
+        );
+    }
     let mut result = Vec::new();
     let reason = if input.apply {
         Some(nonempty(
@@ -1243,25 +1276,33 @@ pub(super) fn feedback(db: &mut Connection, input: FeedbackInput) -> Result<Valu
     Ok(result)
 }
 
-fn decision_candidates(decisions: &str, documents: &[Value]) -> Value {
+fn decision_candidates(decisions: &str, body: &str, documents: &[Value]) -> Value {
     let mut candidates = Vec::new();
-    for line in decisions.lines().flat_map(|line| line.split(". ")) {
+    let mut seen = std::collections::HashSet::new();
+    for line in decisions
+        .lines()
+        .chain(body.lines())
+        .flat_map(|line| line.split(". "))
+    {
         let line = line.trim().trim_start_matches(['-', '*', ' ']);
         let lower = line.to_lowercase();
-        if ![
-            "결정",
-            "하기로",
-            "채택",
-            "도입",
-            "유지",
-            "대신",
-            "decide",
-            "adopt",
-            "choose",
-            "agreed",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
+        if line.starts_with(['#', '`'])
+            || ![
+                "결정",
+                "하기로",
+                "채택",
+                "도입",
+                "유지",
+                "대신",
+                "decide",
+                "adopt",
+                "choose",
+                "chose",
+                "selected",
+                "agreed",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker))
         {
             continue;
         }
@@ -1270,15 +1311,22 @@ fn decision_candidates(decisions: &str, documents: &[Value]) -> Value {
             .find_map(|separator| line.split_once(separator))
             .unwrap_or((line, "Unconfirmed / 미확인"));
         let title: String = choice.chars().take(120).collect();
-        if documents.iter().any(|doc| {
-            doc["kind"] == "decision"
-                && (doc["title"]
-                    .as_str()
-                    .is_some_and(|existing| existing.eq_ignore_ascii_case(&title))
-                    || doc["body"]
+        if !seen.insert(choice.trim_end_matches('.').to_lowercase())
+            || documents.iter().any(|doc| {
+                doc["kind"] == "decision"
+                    && (doc["title"]
                         .as_str()
-                        .is_some_and(|body| body.contains(choice)))
-        }) {
+                        .is_some_and(|existing| existing.eq_ignore_ascii_case(&title))
+                        || doc["body"]
+                            .as_str()
+                            .is_some_and(|body| body.contains(choice))
+                        || doc["sections"].as_object().is_some_and(|sections| {
+                            sections.values().any(|value| {
+                                value.as_str().is_some_and(|body| body.contains(choice))
+                            })
+                        }))
+            })
+        {
             continue;
         }
         candidates.push(

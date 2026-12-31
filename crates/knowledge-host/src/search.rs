@@ -198,6 +198,21 @@ impl Host {
         );
         let project = &args["project_id"];
         let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+        let thresholds = self
+            .0
+            .store
+            .call("get_search_thresholds", json!({"project_id":project}))
+            .await?;
+        let requested_floor = args
+            .get("min_score")
+            .map(|value| {
+                let floor = value.as_f64().context("검색 점수 하한은 숫자여야 합니다")?;
+                ensure!((0.0..=2.0).contains(&floor), "검색 점수 하한 범위 오류");
+                Ok::<_, anyhow::Error>(floor)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let min_score = requested_floor.max(thresholds["min_score"].as_f64().unwrap_or_default());
         let expanded = if args["no_synonyms"] == true {
             Vec::new()
         } else {
@@ -231,6 +246,16 @@ impl Host {
                 Err(_) => fallback = Some("embedding_failed"),
             }
         }
+        let scanned = vector["scanned_chunks"].as_u64();
+        let coverage = if mode != "keyword" && vector["coverage"].is_null() {
+            self.0
+                .vectors
+                .call("query_coverage", input.clone())
+                .await
+                .unwrap_or(Value::Null)
+        } else {
+            vector["coverage"].clone()
+        };
         let mut actual = match (mode, fallback) {
             ("keyword", _) => "keyword",
             (_, Some(_)) => "keyword_fallback",
@@ -278,6 +303,7 @@ impl Host {
         let mut ranked = fuse(&lists);
         if mode == "graph" {
             let mut graph_input = args.clone();
+            graph_input["limit"] = input["limit"].clone();
             graph_input["seeds"] = json!(&ranked[..ranked.len().min(20)]);
             match self.0.engine.call("graph_search", graph_input).await {
                 Ok(items) if items.as_array().is_some_and(|items| !items.is_empty()) => {
@@ -351,6 +377,13 @@ impl Host {
                     .is_some_and(|id| replaced.contains(id))
             );
         }
+        let before_floor = current.len();
+        current.retain(|item| {
+            item["score"]
+                .as_f64()
+                .is_some_and(|score| score >= min_score)
+        });
+        let score_excluded = before_floor - current.len();
         current.sort_by_key(|item| item["superseded"] == true);
         current.truncate(limit);
         let related = if args["graph"] == true || mode == "graph" {
@@ -366,16 +399,14 @@ impl Host {
             search_id = saved["id"].clone();
             for item in &mut current { item["search_id"] = search_id.clone(); }
         }
-        let thresholds = self
-            .0
-            .store
-            .call("get_search_thresholds", json!({"project_id":project}))
-            .await?;
         Ok(
             json!({"hits":current,"search_id":search_id,"requested_mode":mode,"actual_mode":actual,
             "expanded_terms":expanded,"graph":related,"diagnostics":{"fallback":fallback,
             "code_index_error":code_error,"elapsed_ms":elapsed_ms,"lexical_ms":lexical_ms,
-            "embed_ms":vector["embed_ms"],"vector_ms":vector["vector_ms"],"scanned_chunks":vector["scanned_chunks"],
+            "embed_ms":vector["embed_ms"],"vector_ms":vector["vector_ms"],"scanned_chunks":scanned,
+            "total_chunks":coverage["total_chunks"],"unindexed_chunks":coverage["unindexed_chunks"],
+            "indexed_chunks":coverage["indexed_chunks"],
+            "min_score":min_score,"score_excluded":score_excluded,
             "vector_review":vector["vector_ms"].as_f64().zip(thresholds["vector_p95_ms"].as_f64()).is_some_and(|(n,t)| n>=t)
                 || vector["scanned_chunks"].as_u64().zip(thresholds["scanned_chunks"].as_u64()).is_some_and(|(n,t)| n>=t)}}),
         )
@@ -407,18 +438,15 @@ impl Host {
         {
             let mut input = args.clone();
             input["project_id"] = project["id"].clone();
-            input["graph"] = json!(false);
-            if input["mode"] == "graph" {
-                input["mode"] = json!("hybrid");
-            }
-            let report = self.search_report(input, false).await?;
+            let report = self.search_report(input, true).await?;
             for mut hit in serde_json::from_value::<Vec<Value>>(report["hits"].clone())? {
                 hit["project_name"] = project["name"].clone();
                 hits.push(hit);
             }
             projects.push(
                 json!({"project_id":project["id"],"actual_mode":report["actual_mode"],
-                "expanded_terms":report["expanded_terms"],"diagnostics":report["diagnostics"]}),
+                "project_name":project["name"],"expanded_terms":report["expanded_terms"],
+                "diagnostics":report["diagnostics"],"graph":report["graph"]}),
             );
         }
         hits.sort_by(|a, b| {

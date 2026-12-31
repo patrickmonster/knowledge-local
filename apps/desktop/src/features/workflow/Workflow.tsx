@@ -8,20 +8,23 @@ import './workflow.css';
 export const todoStatuses = ['not_started', 'in_progress', 'in_review', 'checklist', 'pending_release', 'idea', 'completed'];
 type RecordArg = { project_id: string; id: string; revision?: number };
 type WorkArea = { id: string; name: string; description: string; assignee_label: string };
+export type TodoView = 'list' | 'board' | 'timeline' | 'completed';
 type WorkflowEntry = Entry & {
   session_id?: string | null; stale?: boolean; idle_days?: number; issue_count?: number; blocking_issues?: number;
   parent_title?: string; subtask_count?: number; subtasks_completed?: number; open_blocker_count?: number;
 };
-type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment'; author_label?: string; created_at: string };
+type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment' | 'follow_up'; author_label?: string; created_at: string; edited_at?: string; history?: { body: string; replaced_at: string }[] };
 declare module '../../api' {
   interface Operations {
-    list_todos: [{ project_id: string }, WorkflowEntry[]];
+    list_todos: [{ project_id: string; status?: string; resolution?: string }, WorkflowEntry[]];
     list_issues: [{ project_id: string; status?: string }, Entry[]];
     list_task_runs: [{ project_id: string; status?: string }, TaskEntry[]];
-    move_todo: [RecordArg & { status: string; priority?: string; before_id?: string }, WorkflowEntry];
+    move_todo: [RecordArg & { status?: string; priority?: string; before_id?: string }, WorkflowEntry];
     get_issue: [RecordArg, WorkflowEntry];
     answer_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
     comment_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
+    follow_up_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
+    edit_issue_message: [RecordArg & { message_id: string; body: string }, Entry];
     publish_issue_answer: [RecordArg, Entry];
     list_work_areas: [{ project_id: string }, WorkArea[]];
     set_work_area: [{ project_id: string; id?: string; name: string; description?: string; assignee_label?: string }, WorkArea];
@@ -30,7 +33,7 @@ declare module '../../api' {
     heartbeat_task: [RecordArg & { session_id?: string }, TaskEntry];
     refresh_task_context: [RecordArg & { session_id?: string }, TaskEntry];
     close_task_run: [RecordArg & { reason: string; session_id?: string }, TaskEntry];
-    cleanup_stale_task_runs: [{ project_id: string; older_than_days?: number; apply?: boolean; reason?: string }, { applied: boolean; tasks: TaskEntry[] }];
+    cleanup_stale_task_runs: [{ project_id: string; older_than_days?: number; apply?: boolean; reason?: string; expected_task_ids?: string[] }, { applied: boolean; tasks: TaskEntry[] }];
     record_context_feedback: [RecordArg & { session_id?: string; used_sources: string[]; misleading_sources: string[]; missing_knowledge: string[] }, unknown];
   }
 }
@@ -47,6 +50,9 @@ const labels = {
   list: ['목록', 'List'],
   board: ['보드', 'Board'],
   timeline: ['타임라인', 'Timeline'],
+  allResolutions: ['모든 종료 유형', 'All resolutions'],
+  noCompleted: ['표시할 완료 항목이 없습니다', 'No completed to-dos to show'],
+  relatedTodos: ['관련 할 일 추천', 'Suggested to-dos'],
   priority: ['우선순위', 'Priority'],
   high: ['높음', 'High'],
   medium: ['보통', 'Medium'],
@@ -69,6 +75,7 @@ const labels = {
   question: ['질의', 'Question'],
   blocking: ['작업 보류', 'Blocking'],
   subtask: ['하위', 'Subtasks'],
+  allIssueKinds: ['모든 유형', 'All types'],
   issue_kind: ['유형', 'Type'],
   area_id: ['작업 영역', 'Work area'],
   manageAreas: ['작업 영역 관리', 'Manage work areas'],
@@ -82,6 +89,9 @@ const labels = {
   document_id: ['관련 문서', 'Related document'],
   answer: ['답변', 'Answer'],
   comment: ['댓글', 'Comment'],
+  followUp: ['후속 질문', 'Follow-up question'],
+  editMessage: ['메시지 수정', 'Edit message'],
+  messageHistory: ['수정 이력', 'Edit history'],
   answerHistory: ['이전 답변', 'Previous answer'],
   publish: ['질의응답 문서로 저장', 'Publish Q&A as a document'],
   published: ['연결된 지식 문서', 'Published document'],
@@ -112,19 +122,22 @@ export function useWorkflowLanguage() {
   return (key: string) => Object.hasOwn(labels, key) ? labels[key as Label][language === 'ko' ? 0 : 1] : known(key);
 }
 
-export function TodoBoard({ projectId, items, selected, choose, refresh, filter, setFilter, create }: {
+export function TodoBoard({ projectId, items, selected, choose, refresh, filter, setFilter, create, view, setView, resolution, setResolution }: {
   projectId: string; items: WorkflowEntry[]; selected?: string; choose: (id: string) => Promise<void>;
   refresh: () => void; filter: string; setFilter: (s: string) => void; create: () => void;
+  view: TodoView; setView: (view: TodoView) => void; resolution: string; setResolution: (resolution: string) => void;
 }) {
   const w = useWorkflowLanguage();
   const { t, date } = useLanguage();
-  const [view, setView] = useState<'list' | 'board' | 'timeline'>('list');
   const [dragging, setDragging] = useState<string>();
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
-  const [filterText, setFilterText] = useState(filter);
-  const lanes = view === 'board' ? todoStatuses : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea', 'completed'];
-  const displayed = stale ? items.filter((item) => item.stale) : items;
+  const completed = view === 'completed';
+  const lanes = completed ? ['completed']
+    : view === 'board' ? todoStatuses
+    : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea'];
+  const displayed = completed ? items.filter((item) => !resolution || (item.metadata?.resolution ?? 'done') === resolution)
+    : stale ? items.filter((item) => item.stale) : items;
   const today = new Date().toISOString().slice(0, 10);
   const day = 86400000;
   const dateNumber = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -140,7 +153,7 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
     if (!item || item.id === before?.id) return;
     setError('');
     try {
-      await dispatch('move_todo', { project_id: projectId, id: item.id, revision: item.revision, status,
+      await dispatch('move_todo', { project_id: projectId, id: item.id, revision: item.revision, status: item.status === status ? undefined : status,
         before_id: before?.id, priority: typeof before?.metadata?.priority === 'string' ? before.metadata.priority : before ? 'medium' : undefined });
       refresh();
     } catch (reason) { setError(errorMessage(reason)); }
@@ -149,9 +162,13 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
   return <div className={`workflow-todos workflow-${view}`}>
     <div className="workflow-board-controls">
       <div className="list-heading"><h1>{t('todo')}</h1><button className="button primary compact" onClick={create}>{t('newEntry')}</button></div>
-      <div className="segmented">{(['list', 'board', 'timeline'] as const).map((mode) => <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>{w(mode)}</button>)}</div>
-      <input aria-label={t('filterEntries')} placeholder={t('filterEntries')} value={filterText} onChange={(event) => { setFilterText(event.target.value); setFilter(event.target.value); }} />
-      <label><input type="checkbox" checked={stale} onChange={(event) => setStale(event.target.checked)} /> {w('staleOnly')}</label>
+      <div className="segmented">{(['list', 'board', 'timeline', 'completed'] as const).map((mode) => <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>{w(mode)}</button>)}</div>
+      <input aria-label={t('filterEntries')} placeholder={t('filterEntries')} value={filter} onChange={(event) => setFilter(event.target.value)} />
+      {completed ? <select aria-label={w('resolution')} value={resolution} onChange={(event) => setResolution(event.target.value)}>
+        <option value="">{w('allResolutions')}</option>
+        <option value="done">{w('done')}</option>
+        <option value="dropped">{w('dropped')}</option>
+      </select> : <label><input type="checkbox" checked={stale} onChange={(event) => setStale(event.target.checked)} /> {w('staleOnly')}</label>}
       {view === 'timeline' && <div className="workflow-timeline-controls">
         <button className="text-button" aria-label="− 4 weeks" onClick={() => setWeekOffset(weekOffset - 4)}>‹</button>
         <button className="text-button" onClick={() => setWeekOffset(0)}>{date(new Date(timelineStart).toISOString().slice(0, 10))}</button>
@@ -162,8 +179,9 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
     <div className="workflow-lanes">
       {lanes.map((status) => {
         const lane = displayed.filter((item) => item.status === status);
-        return <section className="workflow-lane" key={status} onDragOver={stop} onDrop={(event) => void drop(event, status)}>
+        return <section className="workflow-lane" key={status} onDragOver={completed ? undefined : stop} onDrop={completed ? undefined : (event) => void drop(event, status)}>
           <h2>{w(status)} <small>{lane.length}</small></h2>
+          {completed && !lane.length && <p className="list-empty">{w('noCompleted')}</p>}
           {lane.map((item) => {
             const metadata = item.metadata ?? {};
             const start = dateNumber(metadata.start_date);
@@ -172,7 +190,7 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
             const to = Number.isFinite(end) ? end : start;
             const left = Math.max(0, (from - timelineStart) / day);
             const right = Math.min(days, (to - timelineStart) / day + 1);
-            return <button type="button" className="workflow-card" key={item.id} aria-current={item.id === selected} draggable
+            return <button type="button" className="workflow-card" key={item.id} aria-current={item.id === selected} draggable={!completed}
               onDragStart={(event) => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; setDragging(item.id); }}
               onDragEnd={() => setDragging(undefined)} onDragOver={stop} onDrop={(event) => void drop(event, status, item)} onClick={() => void choose(item.id)}>
               {item.parent_title && <small>↳ {item.parent_title}</small>}
@@ -183,7 +201,9 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
                 item.blocking_issues ? `${w('blocking')} ${item.blocking_issues}` : '',
                 item.subtask_count ? `${w('subtask')} ${item.subtasks_completed}/${item.subtask_count}` : '',
                 item.open_blocker_count ? `${w('blocked_by')} ${item.open_blocker_count}` : '',
-                metadata.resolution === 'dropped' ? `${w('dropped')} · ${metadata.resolution_note ?? ''}` : ''].filter(Boolean).join(' · ')}</small>
+                item.status === 'completed' ? w(String(metadata.resolution ?? 'done')) : '',
+                item.status === 'completed' ? metadata.resolution_note : '',
+                completed && typeof metadata.completed_at === 'string' ? date(metadata.completed_at) : ''].filter(Boolean).join(' · ')}</small>
               {typeof metadata.progress === 'number' && <progress max={100} value={metadata.progress} aria-label={w('progress')} />}
               {view === 'timeline' && <div className="workflow-timeline-track">
                 {right > left ? <span className="workflow-timeline-bar" style={{ left: `${left / days * 100}%`, width: `${(right - left) / days * 100}%` }} />
@@ -218,7 +238,13 @@ export function WorkflowFields({ projectId, entry, kind, values, status, setValu
   const tasks = useResource(readTasks, !todo);
   const docs = useResource(readDocs, !todo);
   const [manage, setManage] = useState(false);
-  const change = (key: string, value: unknown) => setValues({ ...values, [key]: value });
+  const change = (key: string, value: unknown) => {
+    const next = { ...values, [key]: value };
+    if (key === 'area_id' && !text(values.assignee_label).trim()) {
+      next.assignee_label = areas.value?.find(({ id }) => id === value)?.assignee_label ?? '';
+    }
+    setValues(next);
+  };
   const input = (key: string, type = 'text') => <label className="field"><span>{w(key)}</span><input type={type} min={type === 'number' ? 0 : undefined} max={type === 'number' ? 100 : undefined}
     value={text(values[key])} onChange={(event) => change(key, type === 'number' ? event.target.value === '' ? null : Number(event.target.value) : event.target.value)} /></label>;
   const select = (key: string, list: { id: string; name: string }[], blank = true, fallback = '') => {
@@ -299,40 +325,70 @@ function AreaManager({ projectId, areas, refresh }: { projectId: string; areas: 
   </div>;
 }
 
-export function IssueConversation({ entry, disabled, update }: { entry: Entry; disabled: boolean; update: (entry: Entry) => void }) {
+export function IssueConversation({ entry, disabled, update, openRelated }: {
+  entry: Entry; disabled: boolean; update: (entry: Entry) => void;
+  openRelated?: (target: 'documents' | 'task' | 'todo', id: string) => void;
+}) {
   const w = useWorkflowLanguage();
-  const { date } = useLanguage();
+  const { date, t } = useLanguage();
   const [body, setBody] = useState('');
   const [author, setAuthor] = useState('');
+  const [editing, setEditing] = useState<{ id: string; body: string; revision?: number }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const record = { project_id: entry.project_id, id: entry.id, revision: entry.revision };
   const metadata = entry.metadata ?? {};
+  const question = metadata.issue_kind === 'question';
   const answer = metadata.answer as IssueMessage | undefined;
   const comments = Array.isArray(metadata.comments) ? metadata.comments as IssueMessage[] : [];
-  const send = async (op: 'answer_issue' | 'comment_issue' | 'publish_issue_answer') => {
+  const run = async (operation: () => Promise<Entry>, after?: () => void) => {
     setPending(true);
     setError('');
-    try {
-      update(op === 'publish_issue_answer' ? await dispatch(op, record) : await dispatch(op, { ...record, body, assignee_label: author || undefined }));
-      if (op !== 'publish_issue_answer') setBody('');
-    } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
+    try { update(await operation()); after?.(); }
+    catch (reason) { setError(errorMessage(reason)); }
+    finally { setPending(false); }
   };
+  const send = (op: 'answer_issue' | 'comment_issue' | 'follow_up_issue') =>
+    run(() => dispatch(op, { ...record, body, assignee_label: author || undefined }), () => setBody(''));
   const message = (value: IssueMessage, label: string) => <article className="workflow-message" key={value.id}>
-    <small>{[label, value.author_label, date(value.created_at)].filter(Boolean).join(' · ')}</small><Markdown body={value.body} />
+    <small>{[label, value.author_label, date(value.created_at), value.edited_at && date(value.edited_at)].filter(Boolean).join(' · ')}</small>
+    <Markdown body={value.body} />
+    {value.history?.length ? <details><summary>{w('messageHistory')}</summary>
+      {value.history.map((version, index) => <div key={index}><small>{date(version.replaced_at)}</small><Markdown body={version.body} /></div>)}
+    </details> : null}
+    {editing?.id === value.id ? <form onSubmit={(event) => {
+      event.preventDefault();
+      void run(() => dispatch('edit_issue_message', { ...record, revision: editing.revision, message_id: editing.id, body: editing.body }), () => setEditing(undefined));
+    }}>
+      <textarea aria-label={w('editMessage')} rows={3} value={editing.body} disabled={pending}
+        onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
+      <div className="workflow-actions">
+        <button className="button secondary compact" disabled={disabled || pending || !editing.body.trim()}>{t('save')}</button>
+        <button type="button" className="text-button" disabled={pending} onClick={() => setEditing(undefined)}>{t('cancel')}</button>
+      </div>
+    </form> : value.id && <button className="text-button" disabled={disabled || pending || Boolean(editing)}
+      onClick={() => setEditing({ id: value.id, body: value.body, revision: entry.revision })}>{w('editMessage')}</button>}
   </article>;
   return <div className="workflow-panel workflow-conversation">
     <Attachments projectId={entry.project_id} ownerId={entry.id} ownerKind="issue" />
     {answer && message(answer, w('answer'))}
-    {comments.map((value) => message(value, w(value.kind === 'answer' ? 'answerHistory' : 'comment')))}
-    {metadata.knowledge_document_id ? <small>{w('published')} · {text(metadata.knowledge_document_id)}</small> : null}
+    {comments.map((value) => message(value, w(value.kind === 'answer' ? 'answerHistory' : value.kind === 'follow_up' ? 'followUp' : 'comment')))}
+    <div className="workflow-actions">
+      {([['knowledge_document_id', 'published', 'documents'], ['document_id', 'document_id', 'documents'],
+        ['task_id', 'task_id', 'task'], ['todo_id', 'todo_id', 'todo']] as const).map(([key, label, target]) => {
+        const id = text(metadata[key]);
+        return id && (openRelated ? <button type="button" className="text-button" key={key}
+          onClick={() => openRelated(target, id)}>{w(label)}</button> : <small key={key}>{w(label)} · {id}</small>);
+      })}
+    </div>
     <label className="field"><span>{w('author')}</span><input value={author} onChange={(event) => setAuthor(event.target.value)} /></label>
-    <label className="field"><span>{w('comment')} / {w('answer')}</span><textarea value={body} onChange={(event) => setBody(event.target.value)} rows={3} /></label>
+    <label className="field"><span>{w('comment')} / {w('followUp')} / {w('answer')}</span><textarea value={body} onChange={(event) => setBody(event.target.value)} rows={3} /></label>
     <ErrorText error={error} />
     <div className="workflow-actions">
-      <button className="button secondary compact" disabled={disabled || pending || !body.trim()} onClick={() => void send('comment_issue')}>{w('comment')}</button>
-      {!['closed', 'resolved'].includes(entry.status) && <button className="button secondary compact" disabled={disabled || pending || !body.trim()} onClick={() => void send('answer_issue')}>{w('answer')}</button>}
-      {entry.status === 'resolved' && answer && <button className="button secondary compact" disabled={disabled || pending} onClick={() => void send('publish_issue_answer')}>{w('publish')}</button>}
+      <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('comment_issue')}>{w('comment')}</button>
+      <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('follow_up_issue')}>{w('followUp')}</button>
+      {entry.status !== 'closed' && (entry.status !== 'resolved' || question) && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('answer_issue')}>{w('answer')}</button>}
+      {entry.status === 'resolved' && answer && !metadata.knowledge_document_id && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing)} onClick={() => void run(() => dispatch('publish_issue_answer', record))}>{w('publish')}</button>}
     </div>
   </div>;
 }
@@ -358,9 +414,10 @@ export function TaskActions({ task, opened, disabled, update }: { task: TaskEntr
   const [pending, setPending] = useState(false);
   const [reason, setReason] = useState('');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [used, setUsed] = useState('');
-  const [misleading, setMisleading] = useState('');
-  const [missing, setMissing] = useState('');
+  const [used, setUsed] = useState(() => task.context_feedback?.used_sources.join('\n') ?? '');
+  const [misleading, setMisleading] = useState(() => task.context_feedback?.misleading_sources.join('\n') ?? '');
+  const [missing, setMissing] = useState(() => task.context_feedback?.missing_knowledge.join('\n') ?? '');
+  const candidates = (task.context as { todos?: { candidates?: WorkflowEntry[] } } | undefined)?.todos?.candidates ?? [];
   const [feedbackSaved, setFeedbackSaved] = useState(false);
   const args = { project_id: task.project_id, id: task.id, revision: task.revision, session_id: task.session_id };
   const run = async (operation: () => Promise<void>) => {
@@ -372,6 +429,11 @@ export function TaskActions({ task, opened, disabled, update }: { task: TaskEntr
   return <div className="workflow-panel">
     {(opened || task.todo_id) && <TaskTodoSelect projectId={task.project_id} value={task.todo_id ?? ''} disabled={unavailable}
       setValue={(todo_id) => { if (opened || !todo_id) void run(async () => update(await dispatch('link_task_todo', { ...args, todo_id }))); }} />}
+    {opened && !task.todo_id && candidates.length > 0 && <div>
+      <small>{w('relatedTodos')}</small>
+      <div className="workflow-actions">{candidates.map(({ id, title }) => <button key={id} className="button secondary compact"
+        disabled={unavailable} onClick={() => void run(async () => update(await dispatch('link_task_todo', { ...args, todo_id: id })))}>{title}</button>)}</div>
+    </div>}
     {task.heartbeat_at && <small>{w('lastHeartbeat')} · {date(task.heartbeat_at)}</small>}
     {opened && <>
       <div className="workflow-actions">
@@ -411,10 +473,16 @@ export function TaskCleanup({ projectId, refresh }: { projectId: string; refresh
     setPending(true);
     setError('');
     try {
-      const result = await dispatch('cleanup_stale_task_runs', { project_id: projectId, apply, reason: reason || undefined });
+      const result = await dispatch('cleanup_stale_task_runs', {
+        project_id: projectId, apply, reason: reason || undefined,
+        expected_task_ids: apply ? tasks?.map(({ id }) => id) : undefined,
+      });
       setTasks(apply ? undefined : result.tasks);
       if (apply) { setReason(''); refresh(); }
-    } catch (error) { setError(errorMessage(error)); } finally { setPending(false); }
+    } catch (error) {
+      if (apply) setTasks(undefined);
+      setError(errorMessage(error));
+    } finally { setPending(false); }
   };
   return <div className="workflow-cleanup">
     <button className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{w('cleanup')}</button>

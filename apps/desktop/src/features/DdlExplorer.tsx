@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { dispatch } from '../api';
-import { ErrorText, Loading } from '../components/ui';
-import { useResource } from '../components/ui';
+import { ErrorText, Loading, useExternalChanges, usePages } from '../components/ui';
 import { exploreSchema } from './ddlModel';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 
@@ -10,8 +9,9 @@ export function DdlExplorer({ projectId, open }: { projectId: string; open: (id:
   const [status, setStatus] = useState('active');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState('');
-  const read = useCallback(() => dispatch('list_documents', { project_id: projectId, status, limit: 1000 }), [projectId, status]);
-  const docs = useResource(read);
+  const read = useCallback((offset: number, limit: number) => dispatch('list_documents', { project_id: projectId, status, offset, limit }), [projectId, status]);
+  const docs = usePages(read, 1000);
+  useExternalChanges(docs.refresh);
   const tables = useMemo(() => exploreSchema(docs.value ?? []), [docs.value]);
   const needle = query.trim().toLowerCase();
   const shown = tables.filter((table) => [table.name, table.description, ...table.columns.flatMap((column) =>
@@ -26,6 +26,7 @@ export function DdlExplorer({ projectId, open }: { projectId: string; open: (id:
     </div>
     <ErrorText error={docs.error} onRetry={docs.refresh} />
     {docs.loading && <Loading />}
+    {docs.more && <button className="text-button" disabled={docs.loading} onClick={() => void docs.loadMore()}>{text('Scan more documents', '문서 더 탐색')}</button>}
     {!docs.loading && !docs.error && !shown.length && <p>{text('No tables found', '테이블을 찾을 수 없습니다')}</p>}
     <div className="knowledge-library-grid">
       <div>{shown.map((item) => <button className="record-row" key={item.name} aria-current={item === table} onClick={() => setSelected(item.name)}>{item.name}</button>)}</div>

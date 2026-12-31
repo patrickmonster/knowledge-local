@@ -53,10 +53,12 @@ export type Entry = {
   updated_at: string;
 };
 export type TaskEntry = Entry & {
+  similar_decisions?: import('./features/knowledgeApi').DecisionSuggestion[];
   warnings?: unknown[]; blockers?: unknown[]; context?: unknown; start_snapshot?: unknown;
   todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
   pull_requests?: { task_id: string; session_id: string; url: string; state: string }[];
   decision_candidates?: unknown[];
+  context_feedback?: { used_sources: string[]; misleading_sources: string[]; missing_knowledge: string[] };
 };
 export type StructuredTaskDocument = { kind: string; title: string; body: string; status?: string };
 export type Settings = {
@@ -114,7 +116,9 @@ export type GraphEdge = { source: string; target: string; kind: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
 export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; project_id?: string | null };
-export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number };
+export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number;
+  state?: string; embedding_attempts?: number; retry_at?: number; retries_exhausted?: boolean;
+};
 
 export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
 export type Approval = { id: string; name: string; code: string; redirect_uri: string };
@@ -187,11 +191,11 @@ export interface Operations {
   get_entry: [RecordArg, Entry];
   save_entry: [SaveEntryArgs, Entry];
   delete_entry: [RecordArg, unknown];
-  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string }, TaskEntry];
+  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string; related_project_ids?: string[] }, TaskEntry];
   finish_task: [RecordArg & { body: string; status?: string; session_id?: string; documents?: StructuredTaskDocument[];
     pull_requests?: string[]; decisions?: string; used_sources?: string[]; misleading_sources?: string[]; missing_knowledge?: string[] }, TaskEntry];
   resume_task: [RecordArg & { takeover_session_id?: string }, TaskEntry];
-  get_task_run: [RecordArg, TaskEntry];
+  get_task_run: [RecordArg & { include_start_projects?: boolean }, TaskEntry];
   get_settings: [Empty, Settings];
   save_settings: [Settings, Settings];
   backup: [Empty, { path: string }];

@@ -8,6 +8,7 @@
 .workflow-lane { min-height: 46px; border: 1px solid var(--border); border-radius: 8px; }
 .workflow-lane h2 { font-size: .83rem; margin: 0; padding: 8px; }
 .workflow-card { display: grid; gap: 3px; width: 100%; padding: 10px; border: 0; border-top: 1px solid var(--border); background: transparent; color: inherit; text-align: start; cursor: grab; overflow-wrap: anywhere; }
+.workflow-completed .workflow-card { cursor: pointer; }
 .workflow-card:hover, .workflow-card[aria-current="true"] { background: var(--surface); }
 .workflow-card small { opacity: .8; }
 .workflow-card progress { width: 100%; height: 7px; }

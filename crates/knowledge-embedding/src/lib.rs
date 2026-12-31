@@ -236,7 +236,34 @@ pub struct Vectors {
     error: Option<String>,
     last_use: std::time::Instant,
 }
+// Chunk IDs encode the passage text and its position. Titles affect embeddings
+// independently, and document revisions distinguish otherwise identical snapshots.
+const CURRENT_CHUNK_JOIN: &str = "
+    FROM content_index.chunks c
+    LEFT JOIN vectors v ON v.project=c.project_id AND v.id=c.chunk_id
+        AND json_extract(v.payload,'$.title') = json_extract(c.payload,'$.title')
+        AND json_extract(v.payload,'$.revision') IS json_extract(c.payload,'$.revision')
+    WHERE c.project_id=?1 AND (NOT ?2 OR c.source_scope='document')";
+
 impl Vectors {
+    pub fn attach_content_index(&self, path: &Path) -> Result<()> {
+        self.conn.execute(
+            "ATTACH DATABASE ?1 AS content_index",
+            [path.to_str().context("색인 데이터베이스 경로 오류")?],
+        )?;
+        Ok(())
+    }
+
+    fn query_coverage(&self, args: &Value) -> Result<Value> {
+        let project = args["project_id"].as_str().context("프로젝트 누락")?;
+        let (total, indexed): (i64, i64) = self.conn.query_row(
+            &format!("SELECT count(c.chunk_id),count(v.id) {CURRENT_CHUNK_JOIN}"),
+            params![project, args["documents_only"] == true],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(json!({"total_chunks":total,"indexed_chunks":indexed,"unindexed_chunks":total-indexed}))
+    }
+
     pub fn open(root: &Path, library: PathBuf) -> Result<Self> {
         // sqlite-vec가 문서화한 정적 엔트리 포인트를 SQLite의 확장 초기화 시그니처로 연결한다.
         unsafe {
@@ -254,6 +281,7 @@ impl Vectors {
             );
         }
         let conn = Connection::open(root.join("vectors.db"))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS vectors(project TEXT NOT NULL, id TEXT NOT NULL, hash TEXT NOT NULL, payload TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY(project,id));
         CREATE TEMP TABLE live(id TEXT PRIMARY KEY);")?;
         Ok(Self {
@@ -323,6 +351,9 @@ impl Vectors {
                 [args["project_id"].as_str().context("프로젝트 누락")?],
             )?;
             return Ok(Value::Null);
+        }
+        if op == "query_coverage" {
+            return self.query_coverage(&args);
         }
         if op == "get_embedding_status" {
             let ready = self.installed() && self.error.is_none();
@@ -413,6 +444,16 @@ impl Vectors {
             }
             return Ok(json!({"changed":changed.len()}));
         }
+        let diagnostics = op == "query_diagnostics";
+        let coverage = if diagnostics {
+            let coverage = self.query_coverage(&args)?;
+            if coverage["indexed_chunks"] == 0 {
+                return Ok(json!({"hits":[],"scanned_chunks":0,"coverage":coverage}));
+            }
+            coverage
+        } else {
+            Value::Null
+        };
         let query = args["query"].as_str().context("검색어 누락")?;
         let embed_started = std::time::Instant::now();
         let key: [u8; 32] = Sha256::digest(query.as_bytes()).into();
@@ -428,26 +469,29 @@ impl Vectors {
         let vector_started = std::time::Instant::now();
         let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as i64;
         let documents_only = args["documents_only"] == true;
-        let scanned: i64 = self.conn.query_row(
-            "SELECT count(*) FROM vectors
-            WHERE project=?1 AND (NOT ?2 OR json_extract(payload,'$.document_id') IS NOT NULL)",
-            params![project, documents_only],
-            |row| row.get(0),
-        )?;
-        let mut sql = self.conn.prepare("SELECT payload,1-vec_distance_cosine(embedding,?1) AS score
-            FROM vectors WHERE project=?2 AND (NOT ?3 OR json_extract(payload,'$.document_id') IS NOT NULL)
-            ORDER BY score DESC,id LIMIT ?4")?;
-        let mut rows = sql.query(params![q, project, documents_only, limit])?;
+        let sql = if diagnostics {
+            format!(
+                "SELECT v.payload,1-vec_distance_cosine(v.embedding,?3) AS score
+                {CURRENT_CHUNK_JOIN} AND v.id IS NOT NULL ORDER BY score DESC,c.chunk_id LIMIT ?4"
+            )
+        } else {
+            "SELECT payload,1-vec_distance_cosine(embedding,?3) AS score FROM vectors
+             WHERE project=?1 AND (NOT ?2 OR json_extract(payload,'$.document_id') IS NOT NULL)
+             ORDER BY score DESC,id LIMIT ?4"
+                .into()
+        };
+        let mut sql = self.conn.prepare(&sql)?;
+        let mut rows = sql.query(params![project, documents_only, q, limit])?;
         let mut results = Vec::new();
         while let Some(row) = rows.next()? {
             let mut item: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
             item["score"] = json!(row.get::<_, f64>(1)?);
             results.push(item);
         }
-        if op == "query_diagnostics" {
+        if diagnostics {
             return Ok(
-                json!({"hits":results,"embed_ms":embed_ms,"scanned_chunks":scanned,
-                "vector_ms":vector_started.elapsed().as_secs_f64()*1000.0}),
+                json!({"hits":results,"embed_ms":embed_ms,"scanned_chunks":coverage["indexed_chunks"],
+                "coverage":coverage,"vector_ms":vector_started.elapsed().as_secs_f64()*1000.0}),
             );
         }
         Ok(Value::Array(results))
@@ -457,6 +501,65 @@ impl Vectors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coverage_excludes_missing_and_stale_vectors() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let index = root.path().join("test-index.sqlite3");
+        let db = Connection::open(&index)?;
+        db.execute_batch("CREATE TABLE chunks(project_id,chunk_id,source_scope,payload)")?;
+        let mut vectors = Vectors::open(root.path(), root.path().join("unused"))?;
+        vectors.attach_content_index(&index)?;
+        for (id, scope, revision, indexed) in [
+            ("current", "document", Some(2), Some(2)),
+            ("old-revision", "document", Some(2), Some(1)),
+            ("missing", "document", Some(1), None),
+            ("file", "file", None, None),
+        ] {
+            db.execute(
+                "INSERT INTO chunks VALUES('one',?1,?2,?3)",
+                params![
+                    id,
+                    scope,
+                    json!({"title":id,"revision":revision}).to_string()
+                ],
+            )?;
+            if let Some(revision) = indexed {
+                vectors.conn.execute(
+                    "INSERT INTO vectors VALUES('one',?1,'',?2,x'0000803F')",
+                    params![id, json!({"title":id,"revision":revision}).to_string()],
+                )?;
+            }
+        }
+        vectors.conn.execute(
+            "INSERT INTO vectors VALUES('one','deleted','', '{}',x'0000803F')",
+            [],
+        )?;
+        assert_eq!(
+            vectors.invoke("query_coverage", json!({"project_id":"one"}))?,
+            json!({"total_chunks":4,"indexed_chunks":1,"unindexed_chunks":3})
+        );
+        assert_eq!(
+            vectors.invoke(
+                "query_coverage",
+                json!({"project_id":"one","documents_only":true})
+            )?,
+            json!({"total_chunks":3,"indexed_chunks":1,"unindexed_chunks":2})
+        );
+        let key: [u8; 32] = Sha256::digest(b"sample").into();
+        vectors
+            .query_cache
+            .push_front((key, 1f32.to_le_bytes().to_vec()));
+        let report = vectors.execute(
+            "query_diagnostics",
+            json!({"project_id":"one","query":"sample"}),
+        )?;
+        assert_eq!(report["scanned_chunks"], 1);
+        let hits = report["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["title"], "current");
+        Ok(())
+    }
+
     #[test]
     fn missing_model_and_corruption() {
         let root = tempfile::tempdir().unwrap();
