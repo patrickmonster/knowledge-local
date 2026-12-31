@@ -103,6 +103,14 @@ test.beforeEach(async ({ page }) => {
             ? [{ id: 'test-model', name: 'Test Model', efforts: ['high', 'xhigh'], default_effort: 'high', is_default: true }]
             : [];
           case 'ai_attach_file': return local.nextFiles ?? (local.nextAttachment ? [local.nextAttachment] : null);
+          case 'ai_paste_file': {
+            const title = String(args.name);
+            const data = String(args.data_base64);
+            if (title === 'broken.zip') throw new Error('압축 파일 오류');
+            if (title.endsWith('.png')) return [{ title, text: '[Image]', image_base64: data }];
+            const text = new TextDecoder().decode(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
+            return [{ title, text }];
+          }
           case 'ai_cancel': {
             const call = requests.find(item => item.op === 'ai_ask' && item.args.request === args.request);
             streams.get(JSON.parse(String(call?.args.prompt)).question)?.cancel();
@@ -905,6 +913,69 @@ test('한글 조합 중에는 추천을 수락하지 않고 선택 영역과 일
   await page.getByRole('button', { name: '다음 질문 완성 (Tab)' }).click();
   await expect(ask).toHaveValue(/재현 절차/);
   await expect(ask).toBeFocused();
+});
+
+test('붙여넣기 단축키로 스크린샷은 첨부하고 일반 텍스트는 입력한다', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Clipboard permissions require Chromium');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await expect(ask).toBeVisible();
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    const png = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  });
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(ask).toBeFocused();
+  await expect(page.locator('.ai-attachments img')).toHaveJSProperty('naturalWidth', 300);
+  await expect(ask).toHaveValue('');
+  await page.evaluate(() => navigator.clipboard.writeText('확인해 줘'));
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(ask).toHaveValue('확인해 줘');
+  await expect(page.locator('.ai-attachments .chip')).toHaveCount(1);
+});
+
+test('채팅에 이미지와 여러 파일을 붙여넣고 확인한 항목만 전송한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('내용 정리');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const prevented = await ask.evaluate((input, data) => {
+    const paste = (...files: File[]) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', 'file:///private/secret');
+      files.forEach(file => clipboardData.items.add(file));
+      return !input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    };
+    return [
+      paste(),
+      paste(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], 'image.png', { type: 'image/png' })),
+      paste(new File(['오류'], 'broken.zip'), new File(['본문'], '한글 파일.txt'), new File(['삭제할 내용'], 'skip.md')),
+    ];
+  }, png);
+  expect(prevented).toEqual([false, true, true]);
+  await expect(page.getByText('broken.zip · 압축 파일 오류')).toBeVisible();
+  const image = page.getByRole('button', { name: '삭제 image.png' }).locator('img');
+  await expect(image).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.getByRole('button', { name: '삭제 한글 파일.txt' })).toBeVisible();
+  await expect(ask).toHaveValue('내용 정리');
+  const calls = () => page.evaluate(() => (window as unknown as {
+    testRequests: { op: string; args: Record<string, unknown> }[];
+  }).testRequests.filter(item => /^ai_(attach_file|paste_file|ask)$|^save_ai_turn$/.test(item.op)));
+  expect((await calls()).map(item => item.op)).toEqual(Array(4).fill('ai_paste_file'));
+  await page.getByRole('button', { name: '삭제 skip.md' }).click();
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  const requests = await calls();
+  const sent = requests.find(item => item.op === 'ai_ask')!.args;
+  expect(sent.images).toEqual([png]);
+  const excerpts = [{ title: 'image.png', text: '[Image]', file: true }, { title: '한글 파일.txt', text: '본문', file: true }];
+  expect(JSON.parse(String(sent.prompt))).toMatchObject({ question: '내용 정리', excerpts });
+  expect(requests.find(item => item.op === 'save_ai_turn')?.args.excerpts).toEqual(excerpts);
+  await expect(image).toHaveCount(0);
 });
 
 test('Enter 전송, 한글 조합, 모델과 추론 선택, 파일 첨부를 지원한다', async ({ page }) => {
