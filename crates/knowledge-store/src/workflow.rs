@@ -176,7 +176,7 @@ pub(super) fn next_position(
     priority: &str,
 ) -> Result<i64> {
     Ok(db.query_row(
-        "SELECT COALESCE(MAX(json_extract(metadata, '$.position')), 0) + 1 FROM entries
+        "SELECT CAST(COALESCE(MAX(json_extract(metadata, '$.position')), 0) AS INTEGER) + 1 FROM entries
          WHERE project_id=?1 AND kind='todo' AND status=?2 AND COALESCE(json_extract(metadata,'$.priority'),'medium')=?3",
         params![project, status, priority], |r| r.get(0),
     )?)

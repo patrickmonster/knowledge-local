@@ -681,6 +681,16 @@ pub(super) fn related_for_task(
     task: &str,
     limit: i64,
 ) -> Result<Vec<Document>> {
+    task_documents(connection, project_id, task, limit, false)
+}
+
+pub(super) fn task_documents(
+    connection: &Connection,
+    project_id: &str,
+    task: &str,
+    limit: i64,
+    upstream: bool,
+) -> Result<Vec<Document>> {
     let terms: Vec<_> = task
         .split(|character: char| !character.is_alphanumeric())
         .filter(|term| {
@@ -693,20 +703,48 @@ pub(super) fn related_for_task(
         .take(16)
         .map(|term| format!("\"{term}\"*"))
         .collect();
-    if terms.is_empty() {
-        return Ok(Vec::new());
+    // Apply the lifecycle filter before ranking so stale versions cannot crowd out active ones.
+    let current = "d.project_id = ?1 AND d.deleted_at IS NULL AND d.status = 'active'
+        AND NOT EXISTS (SELECT 1 FROM document_links l JOIN documents replacement
+            ON replacement.id=l.document_id WHERE l.target_id=d.id AND l.relation='supersedes'
+            AND replacement.project_id=d.project_id AND replacement.status='active'
+            AND replacement.deleted_at IS NULL)";
+    let mut results = Vec::new();
+    if upstream {
+        let mut standards = connection.prepare(&format!(
+            "{SELECT_DOCUMENT} WHERE {current} AND d.kind <> 'history'
+            AND (d.kind IN ('architecture','specification','policy','design')
+                 OR EXISTS (SELECT 1 FROM document_tags WHERE document_id=d.id
+                   AND tag_key IN ('공통설계','공통정책','공통 설계','공통 정책','shared-design','shared-policy')))
+            ORDER BY d.favorite DESC,d.updated_at DESC,d.id LIMIT ?2"
+        ))?;
+        results = standards
+            .query_map(params![project_id, limit], document)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
     }
-    let mut statement = connection.prepare(&format!(
-        "{SELECT_DOCUMENT} JOIN document_search s ON s.rowid = d.rowid
-         WHERE d.project_id = ?1 AND d.deleted_at IS NULL AND d.status = 'active'
-           AND document_search MATCH ?2
-         ORDER BY bm25(document_search, 5.0, 1.0, 2.0), d.updated_at DESC, d.id
-         LIMIT ?3"
-    ))?;
-    let matched = statement
-        .query_map(params![project_id, terms.join(" OR "), limit], document)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(matched)
+    if !terms.is_empty() {
+        let mut statement = connection.prepare(&format!(
+            "{SELECT_DOCUMENT} JOIN document_search s ON s.rowid = d.rowid
+             WHERE {current} AND document_search MATCH ?2 AND (NOT ?4 OR d.kind <> 'history')
+             ORDER BY bm25(document_search, 5.0, 1.0, 2.0), d.updated_at DESC, d.id
+             LIMIT ?3"
+        ))?;
+        let mut matched = statement
+            .query_map(
+                params![project_id, terms.join(" OR "), limit, upstream],
+                document,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Keep room for query-specific material among the shared standards.
+        if !results.is_empty() {
+            matched.retain(|doc| !results.iter().any(|standard| standard.id == doc.id));
+            let tail = results.split_off(results.len().min(2));
+            matched.extend(tail);
+        }
+        results.extend(matched);
+    }
+    results.truncate(limit as usize);
+    Ok(results)
 }
 
 pub(super) fn write_task_history(

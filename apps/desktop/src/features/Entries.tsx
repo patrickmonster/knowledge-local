@@ -3,10 +3,11 @@ import { Check, ListFilter, Play, Plus, Trash2 } from 'lucide-react';
 import { dispatch, errorMessage, type Entry, type EntryKind, type TaskEntry, type StructuredTaskDocument } from '../api';
 import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirty, useExternalChanges, useResource, useWorkspaceKey } from '../components/ui';
 import { useLanguage } from '../i18n';
+import { ProjectReferences, TaskProjects } from './TaskProjects';
 import { icons } from '../navigation';
 import { IssueConversation, TaskActions, TaskCleanup, TaskTodoSelect, TodoBoard, WorkflowFields, lines, todoStatuses, useWorkflowLanguage } from './workflow/Workflow';
 
-type Draft = { title: string; body: string; status: string; branch: string; paths: string; todoId: string; metadata: Record<string, unknown> };
+type Draft = { title: string; body: string; status: string; branch: string; paths: string; todoId: string; related: string[]; metadata: Record<string, unknown> };
 const defaultStatus: Record<EntryKind, string> = {
   rule: 'active', skill: 'active', memory: 'active', prompt: 'active', todo: 'not_started', issue: 'open', decision: 'draft', task: 'open',
 };
@@ -18,7 +19,7 @@ const allowedStatuses: Record<EntryKind, string[]> = {
 
 function makeDraft(kind: EntryKind, value?: Entry): Draft {
   return {
-    title: value?.title ?? '', body: value?.body ?? '', status: value?.status ?? defaultStatus[kind], branch: '', paths: '', todoId: '', metadata: value?.metadata ?? (kind === 'issue' ? { issue_kind: 'question' } : {}),
+    title: value?.title ?? '', body: value?.body ?? '', status: value?.status ?? defaultStatus[kind], branch: '', paths: '', todoId: '', related: [], metadata: value?.metadata ?? (kind === 'issue' ? { issue_kind: 'question' } : {}),
   };
 }
 
@@ -121,7 +122,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const [base, setBase] = useState(entry);
   const [session, setSession] = useState(entry?.session_id);
   const entryId = entry?.id;
-  const readRun = useCallback(() => dispatch('get_task_run', { project_id: projectId, id: entryId! }), [entryId, projectId]);
+  const readRun = useCallback(() => dispatch('get_task_run', { project_id: projectId, id: entryId!, include_start_projects: true }), [entryId, projectId]);
   const runDetails = useResource(readRun, kind === 'task' && Boolean(entry));
   useExternalChanges(() => { if (kind === 'task' && entryId) runDetails.refresh(); });
   useEffect(() => {
@@ -171,7 +172,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       if (task) requestKey.current ||= crypto.randomUUID();
       update(task && !entry ? await dispatch('start_task', {
         ...values, request_key: requestKey.current, branch: draft.branch.trim() || undefined,
-        paths: lines(draft.paths), todo_id: draft.todoId || undefined,
+        paths: lines(draft.paths), todo_id: draft.todoId || undefined, related_project_ids: draft.related,
       }) : await dispatch('save_entry', {
         ...values, id: entry?.id, revision: entry && saved?.revision, kind,
         status: task || (entry?.status === draft.status && kind === 'todo') ? undefined : draft.status,
@@ -249,6 +250,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
         status={draft.status} setValues={(metadata) => setDraft({ ...draft, metadata })} disabled={pending || preview} />}
       {kind === 'issue' && entry && <IssueConversation entry={entry} disabled={pending || dirty || sessionChanged} update={update} />}
       {task && !entry && <div className="entry-metadata">
+        <TaskProjects projectId={projectId} selected={draft.related} onChange={related => setDraft({ ...draft, related })} disabled={pending} />
         <TaskTodoSelect projectId={projectId} value={draft.todoId} setValue={(todoId) => setDraft({ ...draft, todoId })} disabled={pending} />
         <label className="field"><span>{t('branch')}</span><input value={draft.branch} disabled={pending} onChange={(event) => setDraft({ ...draft, branch: event.target.value })} /></label>
         <label className="field"><span>{t('paths')}</span><textarea value={draft.paths} disabled={pending} placeholder={t('pathsHint')} onChange={(event) => setDraft({ ...draft, paths: event.target.value })} /></label>
@@ -257,6 +259,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       <ErrorText error={runDetails.error} onRetry={runDetails.refresh} />
       {task && context && <div className="task-context">
         {context.session_id && <TaskActions task={context} opened={Boolean(taskOpen && context.status !== 'abandoned')} disabled={pending || dirty || sessionChanged} update={update} />}
+        <ProjectReferences context={context.context} />
         {context.start_snapshot != null && <ContextDetails title={w('startSnapshot')} value={context.start_snapshot} />}
         {context.decision_candidates?.length ? <ContextDetails title={w('candidate')} value={context.decision_candidates} /> : null}
         {context.blockers?.length ? <ContextDetails title={t('blockers')} value={context.blockers} /> : null}

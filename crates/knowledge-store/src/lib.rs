@@ -239,6 +239,8 @@ impl Store {
     fn task_call(&mut self, op: &str, mut args: Value) -> Result<Value> {
         let object = args.as_object_mut().context("작업 인자 누락")?;
         let scoped = object.remove("_scoped") == Some(Value::Bool(true));
+        let include_start_projects = op == "get_task_run"
+            && object.remove("include_start_projects") == Some(Value::Bool(true));
         let related = object.remove("related_project_ids").unwrap_or(json!([]));
         ensure!(
             related.as_array().is_some_and(|ids| ids.len() <= 20),
@@ -250,7 +252,7 @@ impl Store {
         if op == "start_task" {
             args["related_project_ids"] = related.clone();
         }
-        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related});
+        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related,"include_start_projects":include_start_projects});
         let mut response = match op {
             "refresh_task_context" => tasks::refresh(&mut self.connection, decode(args)?),
             "start_task" => tasks::start(&mut self.connection, decode(args)?),

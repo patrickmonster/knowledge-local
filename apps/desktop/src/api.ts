@@ -187,11 +187,11 @@ export interface Operations {
   get_entry: [RecordArg, Entry];
   save_entry: [SaveEntryArgs, Entry];
   delete_entry: [RecordArg, unknown];
-  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string }, TaskEntry];
+  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string; related_project_ids?: string[] }, TaskEntry];
   finish_task: [RecordArg & { body: string; status?: string; session_id?: string; documents?: StructuredTaskDocument[];
     pull_requests?: string[]; decisions?: string; used_sources?: string[]; misleading_sources?: string[]; missing_knowledge?: string[] }, TaskEntry];
   resume_task: [RecordArg & { takeover_session_id?: string }, TaskEntry];
-  get_task_run: [RecordArg, TaskEntry];
+  get_task_run: [RecordArg & { include_start_projects?: boolean }, TaskEntry];
   get_settings: [Empty, Settings];
   save_settings: [Settings, Settings];
   backup: [Empty, { path: string }];

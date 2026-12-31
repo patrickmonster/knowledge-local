@@ -81,6 +81,7 @@ export function ProjectTools({ project, refresh }: { project: Project; refresh: 
     </fieldset>
     <fieldset disabled={busy}>
       <legend>{ko ? '상위 프로젝트' : 'Upstream projects'}</legend>
+      <p>{ko ? '작업을 시작하면 상위 프로젝트의 활성 아키텍처·명세와 공통설계 또는 공통정책 태그가 있는 문서를 우선 참고합니다.' : 'Tasks reference active architecture and specification documents and documents tagged shared-design or shared-policy.'}</p>
       {sources.value?.map(source => <div className="setting-row" key={source.id}><strong>{source.name}</strong>
         <div className="button-row">
           <button className="text-button" onClick={() => { setTarget(source.id); setTitle(''); setBody(''); setError(''); }}>{ko ? '질의 등록' : 'Ask a question'}</button>

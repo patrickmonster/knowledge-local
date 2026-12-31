@@ -46,7 +46,7 @@ mode에는 keyword, semantic, hybrid, graph를 선택할 수 있다. graph에는
 
 - `add_project_repository`와 `remove_project_repository`의 `repository`에는 SSH 또는 HTTPS 주소를 사용한다. `resolve_project`는 등록 폴더와 추가 주소를 검사한다.
 - `request_project_upstream`과 `remove_project_upstream`에는 현재 `project_id`와 참조할 `upstream_id`를 전달한다. 단일 사용자 앱에서 요청은 즉시 적용된다. `list_project_upstreams`로 연결을 확인하고 `create_upstream_issue`에 두 ID, `title`, `body`를 보내 질의를 등록한다.
-- `start_task` 또는 `get_task_context`에 선택적으로 `related_project_ids`를 지정한다. 상위 프로젝트의 `upstream_sources`를 먼저 참고하고, 다른 프로젝트의 `related_sources`는 추가 근거로 사용한다. 프로젝트 하나만 허용한 MCP 연결에서는 해당 프로젝트만 조회할 수 있다.
+- `start_task` 또는 `get_task_context`에 선택적으로 `related_project_ids`를 지정한다. 상위 프로젝트의 `upstream_sources`에는 활성 아키텍처·명세·설계·정책 문서와 `공통설계`·`공통정책`·`shared-design`·`shared-policy` 태그가 붙은 공통 자료를 검색어에 관계없이 우선 배치한다. 대체된 문서와 이력은 제외한다. 상위 자료는 읽기 전용으로 참고하고, 다른 프로젝트의 `related_sources`는 추가 근거로 사용한다. 프로젝트 하나만 허용한 MCP 연결에서는 해당 프로젝트만 조회할 수 있다.
 - `import_project`에 `project_id`와 `path`(절대 경로)를 지정한다. 기본 대상은 빈 프로젝트다. 기존 프로젝트는 `merge: true`를 추가하고 `preview: true`로 먼저 건수를 조회한다. 같은 파일에 `preview: false`를 지정하면 실제로 저장한다. JSON과 압축을 푼 export.json 크기는 각각 128 MiB까지다.
 - 앱에서 GitHub를 연결한 뒤 `import_github_issues`로 `page`(1부터, 페이지당 100개)를 가져오고 `check_task_deployments`로 PR 상태를 갱신한다.
 - `get_usage_stats`의 `days`는 1~365일이며 기본값은 30일이다.

@@ -630,3 +630,44 @@ test('AI 연결에서 Claude 로그인을 취소하거나 완료하고 자동으
   await expect(row.getByRole('button', { name: '남은 한도 확인' })).toBeEnabled();
   await expect(signIn).toHaveCount(0);
 });
+
+test('새 작업에 관련 프로젝트를 선택하고 상위 자료와 나누어 읽는다', async ({ page }) => {
+  await page.addInitScript(() => {
+    const local = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, input: { op: string; args: Record<string, unknown> }) => Promise<unknown> } };
+    const original = local.__TAURI_INTERNALS__.invoke;
+    let saved: unknown;
+    local.__TAURI_INTERNALS__.invoke = async (command, input) => {
+      const { op, args } = input;
+      if (op === 'list_projects') {
+        const projects = await original(command, input) as unknown[];
+        return projects.length ? [...projects, { id: 'other', name: '참조 모듈' }, { id: 'parent', name: '공통' }] : [];
+      }
+      if (op === 'list_project_upstreams') return [{ id: 'parent', name: '공통' }];
+      if (op === 'list_entries') return args.kind === 'task' && saved ? [saved] : [];
+      if (op === 'start_task') {
+        if (JSON.stringify(args.related_project_ids) !== '["other"]') throw new Error('관련 프로젝트 선택을 확인하세요');
+        saved = { ...args, id: 'started', kind: 'task', status: 'in_progress', revision: 1, updated_at: new Date().toISOString(),
+          context: {
+            upstream_sources: [{ project_name: '공통', title: '승인 정책', id: 'a', revision: 1, excerpt: '담당자 확인' }],
+            related_sources: [{ project_name: '참조 모듈', title: '사례', id: 'b', revision: 2, excerpt: '결제 사례' }],
+          } };
+        return saved;
+      }
+      if (op === 'get_task_run') return saved;
+      return original(command, input);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '작업 이력', exact: true }).click();
+  await page.getByRole('button', { name: '작업 시작', exact: true }).first().click();
+  await page.getByRole('textbox', { name: '제목', exact: true }).fill('공통 자료 확인');
+  await page.getByText('함께 참고할 프로젝트', { exact: false }).click();
+  await expect(page.getByRole('checkbox', { name: '공통' })).toHaveCount(0);
+  await page.getByRole('checkbox', { name: '참조 모듈' }).check();
+  await page.locator('.entry-editor').getByRole('button', { name: '작업 시작' }).click();
+  await page.getByText('상위 프로젝트 기준 자료', { exact: false }).click();
+  await expect(page.getByText('담당자 확인', { exact: true })).toBeVisible();
+  await page.getByText('관련 프로젝트 자료', { exact: false }).click();
+  await expect(page.getByText('결제 사례', { exact: true })).toBeVisible();
+});

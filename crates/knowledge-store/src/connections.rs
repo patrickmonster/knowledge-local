@@ -133,34 +133,40 @@ pub(super) fn attach_sources(
         .get("estimated_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
-    let mut additional = extra
-        .values()
-        .map(|rows| rows.to_string().len())
-        .sum::<usize>();
-    if let Some(Value::Array(local)) = context.get_mut("sources") {
-        while used + additional > budget
-            && local
-                .last()
-                .is_some_and(|r| r["instruction"] == false && r["kind"] != "project")
+    let mut additional = extra.values().map(|v| v.to_string().len()).sum::<usize>();
+    // Remove only as many local excerpts as the final set of accepted sources requires.
+    let mut removable = Vec::new();
+    if let Some(Value::Array(local)) = context.get("sources") {
+        for row in local
+            .iter()
+            .rev()
+            .take_while(|r| r["instruction"] == false && r["kind"] != "project")
         {
-            let removed = local.pop().expect("source exists");
-            used = used.saturating_sub(removed.to_string().len() + 1);
+            removable.push(row.to_string().len() + 1);
         }
     }
+    let floor = used.saturating_sub(removable.iter().sum());
     for key in ["related_sources", "upstream_sources"] {
         if let Some(Value::Array(rows)) = extra.get_mut(key) {
-            while used + additional > budget
-                && let Some(last) = rows.pop()
-            {
-                additional = additional.saturating_sub(last.to_string().len() + 1);
+            while floor + additional > budget && !rows.is_empty() {
+                additional -= rows.pop().unwrap().to_string().len() + 1;
             }
             if rows.is_empty() {
                 extra.remove(key);
-                additional = additional.saturating_sub(1);
+                additional -= 1;
             }
         }
     }
     if !extra.is_empty() {
+        if let Some(Value::Array(local)) = context.get_mut("sources") {
+            for cost in removable {
+                if used + additional <= budget {
+                    break;
+                }
+                local.pop();
+                used = used.saturating_sub(cost);
+            }
+        }
         context.insert("estimated_tokens".into(), json!(used + additional));
         context.insert(
             "source_priority".into(),
@@ -193,29 +199,60 @@ fn task_sources(db: &Connection, args: Value, budget: usize) -> Result<Map<Strin
         .as_array()
         .cloned()
         .unwrap_or_default();
-    related.retain(|id| id != project && !upstreams.iter().any(|p| id == p));
+    if args["include_start_projects"] == true {
+        // The desktop opts back into the original selection. Do not retain foreign excerpts
+        // in task events, and ignore projects removed since the task was opened.
+        related = db.prepare(
+            "SELECT DISTINCT p.id FROM task_runs r, json_each(r.start_input,'$.related_project_ids') j
+             JOIN projects p ON p.id=j.value WHERE r.id=?1 AND r.project_id=?2 ORDER BY p.id"
+        )?.query_map(params![task, project],|r|r.get::<_,String>(0).map(Value::String))?
+          .collect::<rusqlite::Result<_>>()?;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    related.retain(|id| {
+        id != project
+            && !upstreams.iter().any(|p| id == p)
+            && seen.insert(id.as_str().unwrap_or_default().to_owned())
+    });
     let mut result = Map::new();
     for (field, ids) in [
         ("upstream_sources", json!(upstreams)),
         ("related_sources", Value::Array(related)),
     ] {
         let mut rows = vec![];
-        let mut remaining = budget / 4;
+        let mut remaining = (budget / 4).saturating_sub(1);
+        let mut groups = Vec::new();
         for source in ids.as_array().into_iter().flatten().take(20) {
             let id = source.as_str().context("프로젝트 ID 오류")?;
             let name: String =
                 db.query_row("SELECT name FROM projects WHERE id=?1", [id], |r| r.get(0))?;
-            let mut docs = documents::related_for_task(db, id, &query, 8)?;
-            if field == "upstream_sources" {
-                docs.retain(|doc| doc.kind != "history");
+            let docs = documents::task_documents(db, id, &query, 4, field == "upstream_sources")?;
+            if !docs.is_empty() {
+                groups.push((id, name, docs.into_iter()));
             }
-            for doc in docs {
+        }
+        // Round-robin across projects so the first long policy doesn't consume the full budget.
+        for _ in 0..4 {
+            let mut count = groups
+                .iter()
+                .filter(|g| g.2.len() > 0)
+                .count()
+                .min(4 - rows.len());
+            for (id, name, docs) in &mut groups {
                 if rows.len() >= 4 || remaining < 100 {
                     break;
                 }
-                let mut row = json!({"project_id":id,"project_name":name,"id":doc.id,"revision":doc.revision,"title":doc.title,"instruction":false,"excerpt":""});
-                let mut size = row.to_string().len();
-                if size >= remaining {
+                let Some(doc) = docs.next() else {
+                    continue;
+                };
+                let allowance = remaining / count.max(1);
+                count = count.saturating_sub(1);
+                let mut row = json!({"project_id":id,"project_name":name,"id":doc.id,"kind":doc.kind,
+                    "revision":doc.revision,"title":doc.title.chars().take(150).collect::<String>(),
+                    "instruction":false,"excerpt":"","truncated":false});
+                let mut size = row.to_string().len() + 1;
+                let cap = allowance.max(size + 64).min(remaining);
+                if size >= cap {
                     continue;
                 }
                 let text: String = doc
@@ -228,15 +265,13 @@ fn task_sources(db: &Connection, args: Value, budget: usize) -> Result<Map<Strin
                             c if c.is_control() => 6,
                             _ => c.len_utf8(),
                         };
-                        if size + len > remaining {
-                            return false;
-                        }
                         size += len;
-                        true
+                        size <= cap
                     })
                     .collect();
+                row["truncated"] = json!(text.len() < doc.body.len());
                 row["excerpt"] = json!(text);
-                remaining -= size;
+                remaining -= row.to_string().len() + 1;
                 rows.push(row);
             }
         }

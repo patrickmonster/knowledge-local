@@ -217,6 +217,7 @@ impl PortableText {
             "category",
             "start_date",
             "due_date",
+            "completed_at",
             "resolution",
             "resolution_note",
             "priority",
@@ -502,11 +503,11 @@ fn map_existing(
     let existing = db
         .query_row(
             &format!(
-                "SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND id IN
+                "SELECT id FROM {table} WHERE project_id=?1 AND (?2 IS NULL OR kind=?2) AND id IN
             (?3, (SELECT local_id FROM imported_records WHERE project_id=?1 AND original_id=?3))
             ORDER BY id=?3 DESC LIMIT 1"
             ),
-            params![project, kind, old],
+            params![project, (table != "documents").then_some(kind), old],
             |r| r.get::<_, String>(0),
         )
         .optional()?;
@@ -700,6 +701,10 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
         let target = document_ids
             .get(&link.target_id)
             .context("연결할 대상 문서가 없습니다")?;
+        if source == target && link.source_id != link.target_id && input.merge {
+            // Distinct source records can resolve to the same pre-existing document.
+            continue;
+        }
         ensure!(source != target, "문서를 자기 자신과 연결할 수 없습니다");
         super::knowledge::validate_relation(
             &tx,
