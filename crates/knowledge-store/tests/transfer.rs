@@ -204,3 +204,36 @@ fn server_graph_survives_local_edits_and_fractional_ordering() -> Result<()> {
     assert_eq!(documents[0]["body"], "local edit");
     Ok(())
 }
+
+#[test]
+fn answer_edits_survive_transfer_without_forking_the_published_guide() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let a = db.call("register_project", json!({"name":"A","path":"/source-qa"}))?["id"].clone();
+    let b = db.call("register_project", json!({"name":"B","path":"/target-qa"}))?["id"].clone();
+    let question=db.call("save_entry",json!({"project_id":a,"kind":"issue","title":"Question","body":"What?","status":"resolved","metadata":{"issue_kind":"question"}}))?;
+    let response = db.call(
+        "answer_issue",
+        json!({"project_id":a,"id":question["id"],"body":"First"}),
+    )?;
+    let message = &response["metadata"]["answer"]["id"];
+    db.call(
+        "edit_issue_message",
+        json!({"project_id":a,"id":question["id"],"message_id":message,"body":"Second"}),
+    )?;
+    let bundle = db.call("export_project", json!({"project_id":a}))?;
+    let input = json!({"project_id":b,"merge":true,"data":bundle});
+    db.call("import_project", input.clone())?;
+    let issue = db.call("list_entries", json!({"project_id":b,"kind":"issue"}))?[0].clone();
+    assert_eq!(issue["metadata"]["answer"]["history"][0]["body"], "First");
+    db.call(
+        "edit_issue_message",
+        json!({"project_id":b,"id":issue["id"],"message_id":message,"body":"Third"}),
+    )?;
+    assert_eq!(db.call("import_project", input)?["skipped"], 2);
+    let docs = db.call("list_documents", json!({"project_id":b}))?;
+    assert_eq!(docs.as_array().unwrap().len(), 1);
+    assert_eq!(docs[0]["id"], issue["metadata"]["knowledge_document_id"]);
+    assert!(docs[0]["body"].as_str().unwrap().contains("Third"));
+    Ok(())
+}

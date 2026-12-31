@@ -207,6 +207,7 @@ impl PortableText {
             "area_id",
             "assignee_label",
             "knowledge_document_id",
+            "issue_id",
             "source_url",
             "area",
             "assignee",
@@ -260,13 +261,33 @@ impl PortableText {
                     let fields: &[&str] = if key == "arguments" {
                         &["name", "description"]
                     } else {
-                        &["id", "kind", "author_label", "body", "created_at"]
+                        &[
+                            "id",
+                            "kind",
+                            "author_label",
+                            "body",
+                            "created_at",
+                            "edited_at",
+                        ]
                     };
                     let mut item = Map::new();
                     for field in fields {
                         if let Some(s) = obj[*field].as_str() {
                             item.insert((*field).to_string(), json!(self.clean(s)));
                         }
+                    }
+                    if key != "arguments"
+                        && let Some(history) = obj["history"].as_array()
+                    {
+                        let edits = history
+                            .iter()
+                            .filter_map(|edit| {
+                                let body = self.clean(edit["body"].as_str()?);
+                                let replaced_at = self.clean(edit["replaced_at"].as_str()?);
+                                Some(json!({"body":body, "replaced_at":replaced_at}))
+                            })
+                            .collect::<Vec<_>>();
+                        item.insert("history".into(), Value::Array(edits));
                     }
                     if key == "arguments"
                         && let Some(required) = obj["required"].as_bool()
@@ -468,6 +489,7 @@ fn remap_metadata(
     for (field, ids) in [
         ("history_document_id", documents),
         ("knowledge_document_id", documents),
+        ("issue_id", entries),
         ("area_id", areas),
         ("document_id", documents),
         ("parent_id", entries),

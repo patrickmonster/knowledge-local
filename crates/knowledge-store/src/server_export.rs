@@ -143,7 +143,7 @@ pub(super) fn convert(data: Value) -> Result<Value> {
         data["version"] == 1 && data["documents"].is_array(),
         "지원하지 않는 서버 내보내기 형식입니다"
     );
-    let documents = data["documents"]
+    let mut documents = data["documents"]
         .as_array()
         .context("문서 목록 누락")?
         .iter()
@@ -156,6 +156,13 @@ pub(super) fn convert(data: Value) -> Result<Value> {
             "내보낸 항목 목록을 확인하세요"
         );
         for row in data[key].as_array().into_iter().flatten() {
+            if kind == "issue"
+                && let Some(id) = row["knowledge_document_id"].as_str()
+                && let Some(doc) = documents.iter_mut().find(|d| d["source_id"] == id)
+                && let Some(version) = doc["versions"].as_array_mut().and_then(|v| v.last_mut())
+            {
+                version["metadata"]["issue_id"] = row["id"].clone();
+            }
             entries.push(entry(row, kind)?);
         }
     }

@@ -42,10 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_knowledge.sql"),
     include_str!("../migrations/008_retrieval.sql"),
     include_str!("../migrations/009_integrations.sql"),
-    "", // 010–012 are supplied by the other audit branches during integration.
-    "",
-    "",
-    include_str!("../migrations/013_task_retrieval_feedback.sql"),
+    include_str!("../migrations/010_task_retrieval_feedback.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -491,7 +488,7 @@ fn validate_schema(
         .chain(
             ["retrieval_task_queries"]
                 .into_iter()
-                .filter(|_| version >= 13),
+                .filter(|_| version >= 10),
         )
     {
         let exists: bool = connection.query_row(
@@ -553,6 +550,57 @@ fn migrate(connection: &mut Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v9_upgrade_honors_query_consent_and_preserves_anonymous_counts() -> Result<()> {
+        for enabled in [false, true] {
+            let root = tempfile::tempdir()?;
+            let old = Connection::open(root.path().join(DATABASE_NAME))?;
+            configure(&old)?;
+            old.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);")?;
+            for (i, sql) in MIGRATIONS[..9].iter().enumerate() {
+                old.execute_batch(sql)?;
+                old.execute(
+                    "INSERT INTO schema_migrations VALUES(?1,datetime('now'))",
+                    [i as i64 + 1],
+                )?;
+            }
+            old.pragma_update(None, "application_id", APPLICATION_ID)?;
+            old.pragma_update(None, "user_version", 9)?;
+            old.execute_batch(
+                "INSERT INTO projects(id,name,path) VALUES('p','Project','/project');
+                INSERT INTO project_paths(project_id,path) VALUES('p','/project');
+                INSERT INTO search_events(id,project_id,mode,query,result_count,elapsed_ms)
+                    VALUES('s','p','keyword','old query',0,1.0);
+                INSERT INTO retrieval_runs(id,project_id,result) VALUES('r','p','{}');
+                INSERT INTO retrieval_settings VALUES('p','monitor','{}');",
+            )?;
+            old.execute(
+                "INSERT INTO settings VALUES ('global',?1)",
+                [json!({"search_log_queries":enabled}).to_string()],
+            )?;
+            drop(old);
+            let store = Store::open(root.path())?;
+            let counts = store.connection.query_row(
+                "SELECT count(*),count(query),(SELECT count(*) FROM retrieval_runs),
+                 (SELECT count(*) FROM retrieval_settings WHERE kind='monitor'),
+                 (SELECT count(*) FROM retrieval_task_queries) FROM search_events",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )?;
+            let kept = i64::from(enabled);
+            assert_eq!(counts, (1, kept, kept, kept, 0));
+        }
+        Ok(())
+    }
 
     #[test]
     fn migration_and_restore_preserve_existing_document_data() -> Result<()> {
