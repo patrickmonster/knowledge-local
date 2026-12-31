@@ -196,7 +196,19 @@ pub fn attachments(path: &Path) -> Result<Vec<Value>> {
         .file_name()
         .and_then(|s| s.to_str())
         .context("파일 이름을 읽을 수 없습니다.")?;
-    let bytes = fs::read(path)?;
+    attachment_bytes(name, fs::read(path)?)
+}
+
+// The webview supplies the clipboard bytes, never a path to open.
+pub fn pasted_attachments(name: &str, data_base64: &str) -> Result<Vec<Value>> {
+    ensure!(
+        !name.trim().is_empty() && !name.contains(['/', '\\', '\0']) && !matches!(name, "." | ".."),
+        "파일 이름을 확인하세요."
+    );
+    attachment_bytes(name, STANDARD.decode(data_base64)?)
+}
+
+fn attachment_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<Value>> {
     if is_bundle(name, &bytes) {
         return bundle_files(name, bytes)
             .with_context(|| format!("{name} 압축 파일을 읽을 수 없습니다."));
@@ -207,6 +219,28 @@ pub fn attachments(path: &Path) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paste_uses_the_supplied_bytes_and_rejects_paths() -> Result<()> {
+        let png = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+        assert_eq!(
+            pasted_attachments("image.png", &png)?[0]["image_base64"],
+            png
+        );
+        assert_eq!(
+            pasted_attachments("한글 파일.txt", &STANDARD.encode("내용"))?[0]["text"],
+            "내용"
+        );
+        assert_eq!(
+            pasted_attachments("sample.bin", "AP8=")?[0]["binary_base64"],
+            "AP8="
+        );
+        for name in ["", "../private", r"C:\private.txt", "/tmp/file"] {
+            assert!(pasted_attachments(name, &png).is_err());
+        }
+        assert!(pasted_attachments("file.txt", "invalid!").is_err());
+        Ok(())
+    }
 
     #[test]
     fn files_keep_all_text_and_never_include_parent_paths() -> Result<()> {

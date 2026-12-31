@@ -183,6 +183,7 @@ export interface Operations {
   ai_limits: [{ provider: AiId }, AiLimits];
   ai_models: [{ provider: AiId }, AiModel[]];
   ai_attach_file: [Empty, PickedFile[] | null];
+  ai_paste_file: [{ name: string; data_base64: string }, PickedFile[]];
   ai_cancel: [{ request: string }, null];
   ai_confirm: [{ request: string; index: number; approve: boolean; allow_chat?: boolean }, boolean];
   ai_terminal_access: [{ project_id: string; chat_id: string; revoke?: boolean }, boolean];

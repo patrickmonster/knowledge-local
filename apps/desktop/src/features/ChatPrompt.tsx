@@ -3,10 +3,12 @@ import type { AiTurn } from '../api';
 import { useActions } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { nextPrompt } from './chatFollowUp';
+import { clipboardFiles } from './chatFiles';
 
 type Props = {
   value: string;
   onChange: (text: string) => void;
+  onFiles: (files: File[]) => void;
   submit: () => void;
   disabled: boolean;
   hasFiles: boolean;
@@ -17,7 +19,7 @@ type Props = {
 const overlay = 'dialog[open], .chat-usage-button[aria-expanded="true"], .project-popover, .sidebar-open';
 const editable = 'input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="menu"], [role="listbox"]';
 
-export function ChatPrompt({ value, onChange, submit, disabled, hasFiles, composing, lastTurn }: Props) {
+export function ChatPrompt({ value, onChange, onFiles, submit, disabled, hasFiles, composing, lastTurn }: Props) {
   const { active = true } = useActions();
   const { t, language } = useLanguage();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -39,10 +41,14 @@ export function ChatPrompt({ value, onChange, submit, disabled, hasFiles, compos
     if (!active || disabled) return;
     const focusForTyping = (event: KeyboardEvent) => {
       const input = field.current;
-      if (!input || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (!input || event.defaultPrevented || event.altKey) return;
       const target = event.target;
       if (!(target instanceof HTMLElement) || target.closest(editable) || document.querySelector(overlay)) return;
       if (input.closest('.ai-page')?.querySelector('.ai-model-popup')) return;
+      if (event.ctrlKey || event.metaKey) {
+        if (event.key.toLowerCase() === 'v' || event.code === 'KeyV') input.focus();
+        return;
+      }
       if (event.key === 'Tab' && !event.shiftKey && visible && !event.isComposing && !composing.current
         && (target === document.body || target.matches('.ai-log'))) {
         event.preventDefault();
@@ -62,6 +68,13 @@ export function ChatPrompt({ value, onChange, submit, disabled, hasFiles, compos
     <textarea ref={field} aria-label={t('aiPrompt')} aria-describedby={visible ? id + ' ai-privacy' : 'ai-privacy'}
       placeholder={visible ? '' : t(hasFiles ? 'aiFileRequest' : 'aiPrompt')}
       rows={2} readOnly={disabled} maxLength={10000} value={value}
+      onPaste={event => {
+        if (!active || disabled || event.defaultPrevented) return;
+        const files = clipboardFiles(event.clipboardData);
+        if (!files.length) return;
+        event.preventDefault();
+        onFiles(files);
+      }}
       onChange={event => {
         setAtEnd(event.currentTarget.selectionStart === event.currentTarget.value.length);
         onChange(event.currentTarget.value);
