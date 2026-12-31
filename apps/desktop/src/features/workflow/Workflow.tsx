@@ -8,6 +8,7 @@ import './workflow.css';
 export const todoStatuses = ['not_started', 'in_progress', 'in_review', 'checklist', 'pending_release', 'idea', 'completed'];
 type RecordArg = { project_id: string; id: string; revision?: number };
 type WorkArea = { id: string; name: string; description: string; assignee_label: string };
+export type TodoView = 'list' | 'board' | 'timeline' | 'completed';
 type WorkflowEntry = Entry & {
   session_id?: string | null; stale?: boolean; idle_days?: number; issue_count?: number; blocking_issues?: number;
   parent_title?: string; subtask_count?: number; subtasks_completed?: number; open_blocker_count?: number;
@@ -15,10 +16,10 @@ type WorkflowEntry = Entry & {
 type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment'; author_label?: string; created_at: string };
 declare module '../../api' {
   interface Operations {
-    list_todos: [{ project_id: string }, WorkflowEntry[]];
+    list_todos: [{ project_id: string; status?: string; resolution?: string }, WorkflowEntry[]];
     list_issues: [{ project_id: string; status?: string }, Entry[]];
     list_task_runs: [{ project_id: string; status?: string }, TaskEntry[]];
-    move_todo: [RecordArg & { status: string; priority?: string; before_id?: string }, WorkflowEntry];
+    move_todo: [RecordArg & { status?: string; priority?: string; before_id?: string }, WorkflowEntry];
     get_issue: [RecordArg, WorkflowEntry];
     answer_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
     comment_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
@@ -30,7 +31,7 @@ declare module '../../api' {
     heartbeat_task: [RecordArg & { session_id?: string }, TaskEntry];
     refresh_task_context: [RecordArg & { session_id?: string }, TaskEntry];
     close_task_run: [RecordArg & { reason: string; session_id?: string }, TaskEntry];
-    cleanup_stale_task_runs: [{ project_id: string; older_than_days?: number; apply?: boolean; reason?: string }, { applied: boolean; tasks: TaskEntry[] }];
+    cleanup_stale_task_runs: [{ project_id: string; older_than_days?: number; apply?: boolean; reason?: string; expected_task_ids?: string[] }, { applied: boolean; tasks: TaskEntry[] }];
     record_context_feedback: [RecordArg & { session_id?: string; used_sources: string[]; misleading_sources: string[]; missing_knowledge: string[] }, unknown];
   }
 }
@@ -47,6 +48,9 @@ const labels = {
   list: ['목록', 'List'],
   board: ['보드', 'Board'],
   timeline: ['타임라인', 'Timeline'],
+  allResolutions: ['모든 종료 유형', 'All resolutions'],
+  noCompleted: ['표시할 완료 항목이 없습니다', 'No completed to-dos to show'],
+  relatedTodos: ['관련 할 일 추천', 'Suggested to-dos'],
   priority: ['우선순위', 'Priority'],
   high: ['높음', 'High'],
   medium: ['보통', 'Medium'],
@@ -112,19 +116,22 @@ export function useWorkflowLanguage() {
   return (key: string) => Object.hasOwn(labels, key) ? labels[key as Label][language === 'ko' ? 0 : 1] : known(key);
 }
 
-export function TodoBoard({ projectId, items, selected, choose, refresh, filter, setFilter, create }: {
+export function TodoBoard({ projectId, items, selected, choose, refresh, filter, setFilter, create, view, setView, resolution, setResolution }: {
   projectId: string; items: WorkflowEntry[]; selected?: string; choose: (id: string) => Promise<void>;
   refresh: () => void; filter: string; setFilter: (s: string) => void; create: () => void;
+  view: TodoView; setView: (view: TodoView) => void; resolution: string; setResolution: (resolution: string) => void;
 }) {
   const w = useWorkflowLanguage();
   const { t, date } = useLanguage();
-  const [view, setView] = useState<'list' | 'board' | 'timeline'>('list');
   const [dragging, setDragging] = useState<string>();
   const [error, setError] = useState('');
   const [stale, setStale] = useState(false);
-  const [filterText, setFilterText] = useState(filter);
-  const lanes = view === 'board' ? todoStatuses : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea', 'completed'];
-  const displayed = stale ? items.filter((item) => item.stale) : items;
+  const completed = view === 'completed';
+  const lanes = completed ? ['completed']
+    : view === 'board' ? todoStatuses
+    : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea'];
+  const displayed = completed ? items.filter((item) => !resolution || (item.metadata?.resolution ?? 'done') === resolution)
+    : stale ? items.filter((item) => item.stale) : items;
   const today = new Date().toISOString().slice(0, 10);
   const day = 86400000;
   const dateNumber = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
@@ -140,7 +147,7 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
     if (!item || item.id === before?.id) return;
     setError('');
     try {
-      await dispatch('move_todo', { project_id: projectId, id: item.id, revision: item.revision, status,
+      await dispatch('move_todo', { project_id: projectId, id: item.id, revision: item.revision, status: item.status === status ? undefined : status,
         before_id: before?.id, priority: typeof before?.metadata?.priority === 'string' ? before.metadata.priority : before ? 'medium' : undefined });
       refresh();
     } catch (reason) { setError(errorMessage(reason)); }
@@ -149,9 +156,13 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
   return <div className={`workflow-todos workflow-${view}`}>
     <div className="workflow-board-controls">
       <div className="list-heading"><h1>{t('todo')}</h1><button className="button primary compact" onClick={create}>{t('newEntry')}</button></div>
-      <div className="segmented">{(['list', 'board', 'timeline'] as const).map((mode) => <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>{w(mode)}</button>)}</div>
-      <input aria-label={t('filterEntries')} placeholder={t('filterEntries')} value={filterText} onChange={(event) => { setFilterText(event.target.value); setFilter(event.target.value); }} />
-      <label><input type="checkbox" checked={stale} onChange={(event) => setStale(event.target.checked)} /> {w('staleOnly')}</label>
+      <div className="segmented">{(['list', 'board', 'timeline', 'completed'] as const).map((mode) => <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>{w(mode)}</button>)}</div>
+      <input aria-label={t('filterEntries')} placeholder={t('filterEntries')} value={filter} onChange={(event) => setFilter(event.target.value)} />
+      {completed ? <select aria-label={w('resolution')} value={resolution} onChange={(event) => setResolution(event.target.value)}>
+        <option value="">{w('allResolutions')}</option>
+        <option value="done">{w('done')}</option>
+        <option value="dropped">{w('dropped')}</option>
+      </select> : <label><input type="checkbox" checked={stale} onChange={(event) => setStale(event.target.checked)} /> {w('staleOnly')}</label>}
       {view === 'timeline' && <div className="workflow-timeline-controls">
         <button className="text-button" aria-label="− 4 weeks" onClick={() => setWeekOffset(weekOffset - 4)}>‹</button>
         <button className="text-button" onClick={() => setWeekOffset(0)}>{date(new Date(timelineStart).toISOString().slice(0, 10))}</button>
@@ -162,8 +173,9 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
     <div className="workflow-lanes">
       {lanes.map((status) => {
         const lane = displayed.filter((item) => item.status === status);
-        return <section className="workflow-lane" key={status} onDragOver={stop} onDrop={(event) => void drop(event, status)}>
+        return <section className="workflow-lane" key={status} onDragOver={completed ? undefined : stop} onDrop={completed ? undefined : (event) => void drop(event, status)}>
           <h2>{w(status)} <small>{lane.length}</small></h2>
+          {completed && !lane.length && <p className="list-empty">{w('noCompleted')}</p>}
           {lane.map((item) => {
             const metadata = item.metadata ?? {};
             const start = dateNumber(metadata.start_date);
@@ -172,7 +184,7 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
             const to = Number.isFinite(end) ? end : start;
             const left = Math.max(0, (from - timelineStart) / day);
             const right = Math.min(days, (to - timelineStart) / day + 1);
-            return <button type="button" className="workflow-card" key={item.id} aria-current={item.id === selected} draggable
+            return <button type="button" className="workflow-card" key={item.id} aria-current={item.id === selected} draggable={!completed}
               onDragStart={(event) => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; setDragging(item.id); }}
               onDragEnd={() => setDragging(undefined)} onDragOver={stop} onDrop={(event) => void drop(event, status, item)} onClick={() => void choose(item.id)}>
               {item.parent_title && <small>↳ {item.parent_title}</small>}
@@ -183,7 +195,9 @@ export function TodoBoard({ projectId, items, selected, choose, refresh, filter,
                 item.blocking_issues ? `${w('blocking')} ${item.blocking_issues}` : '',
                 item.subtask_count ? `${w('subtask')} ${item.subtasks_completed}/${item.subtask_count}` : '',
                 item.open_blocker_count ? `${w('blocked_by')} ${item.open_blocker_count}` : '',
-                metadata.resolution === 'dropped' ? `${w('dropped')} · ${metadata.resolution_note ?? ''}` : ''].filter(Boolean).join(' · ')}</small>
+                item.status === 'completed' ? w(String(metadata.resolution ?? 'done')) : '',
+                item.status === 'completed' ? metadata.resolution_note : '',
+                completed && typeof metadata.completed_at === 'string' ? date(metadata.completed_at) : ''].filter(Boolean).join(' · ')}</small>
               {typeof metadata.progress === 'number' && <progress max={100} value={metadata.progress} aria-label={w('progress')} />}
               {view === 'timeline' && <div className="workflow-timeline-track">
                 {right > left ? <span className="workflow-timeline-bar" style={{ left: `${left / days * 100}%`, width: `${(right - left) / days * 100}%` }} />
@@ -358,9 +372,10 @@ export function TaskActions({ task, opened, disabled, update }: { task: TaskEntr
   const [pending, setPending] = useState(false);
   const [reason, setReason] = useState('');
   const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [used, setUsed] = useState('');
-  const [misleading, setMisleading] = useState('');
-  const [missing, setMissing] = useState('');
+  const [used, setUsed] = useState(() => task.context_feedback?.used_sources.join('\n') ?? '');
+  const [misleading, setMisleading] = useState(() => task.context_feedback?.misleading_sources.join('\n') ?? '');
+  const [missing, setMissing] = useState(() => task.context_feedback?.missing_knowledge.join('\n') ?? '');
+  const candidates = (task.context as { todos?: { candidates?: WorkflowEntry[] } } | undefined)?.todos?.candidates ?? [];
   const [feedbackSaved, setFeedbackSaved] = useState(false);
   const args = { project_id: task.project_id, id: task.id, revision: task.revision, session_id: task.session_id };
   const run = async (operation: () => Promise<void>) => {
@@ -372,6 +387,11 @@ export function TaskActions({ task, opened, disabled, update }: { task: TaskEntr
   return <div className="workflow-panel">
     {(opened || task.todo_id) && <TaskTodoSelect projectId={task.project_id} value={task.todo_id ?? ''} disabled={unavailable}
       setValue={(todo_id) => { if (opened || !todo_id) void run(async () => update(await dispatch('link_task_todo', { ...args, todo_id }))); }} />}
+    {opened && !task.todo_id && candidates.length > 0 && <div>
+      <small>{w('relatedTodos')}</small>
+      <div className="workflow-actions">{candidates.map(({ id, title }) => <button key={id} className="button secondary compact"
+        disabled={unavailable} onClick={() => void run(async () => update(await dispatch('link_task_todo', { ...args, todo_id: id })))}>{title}</button>)}</div>
+    </div>}
     {task.heartbeat_at && <small>{w('lastHeartbeat')} · {date(task.heartbeat_at)}</small>}
     {opened && <>
       <div className="workflow-actions">
@@ -411,10 +431,16 @@ export function TaskCleanup({ projectId, refresh }: { projectId: string; refresh
     setPending(true);
     setError('');
     try {
-      const result = await dispatch('cleanup_stale_task_runs', { project_id: projectId, apply, reason: reason || undefined });
+      const result = await dispatch('cleanup_stale_task_runs', {
+        project_id: projectId, apply, reason: reason || undefined,
+        expected_task_ids: apply ? tasks?.map(({ id }) => id) : undefined,
+      });
       setTasks(apply ? undefined : result.tasks);
       if (apply) { setReason(''); refresh(); }
-    } catch (error) { setError(errorMessage(error)); } finally { setPending(false); }
+    } catch (error) {
+      if (apply) setTasks(undefined);
+      setError(errorMessage(error));
+    } finally { setPending(false); }
   };
   return <div className="workflow-cleanup">
     <button className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{w('cleanup')}</button>

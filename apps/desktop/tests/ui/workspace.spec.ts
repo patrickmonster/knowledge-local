@@ -14,6 +14,11 @@ test.beforeEach(async ({ page }) => {
     const graphFile = { id: 'file-main', kind: 'file', label: 'main.rs', path: 'src/main.rs' };
     const updated = '2026-01-01T00:00:00Z';
     const decision: Entry = { id: 'decision', project_id: project.id, kind: 'decision', title: 'SQLite 적용', body: 'SQLite로 저장합니다.', status: 'active', updated_at: updated };
+    const todos: Entry[] = [
+      { id: 'active-todo', project_id: project.id, kind: 'todo', title: '진행 항목', body: '', status: 'in_progress', updated_at: updated },
+      { id: 'done-todo', project_id: project.id, kind: 'todo', title: '완료 항목', body: '', status: 'completed', metadata: { resolution: 'done', completed_at: updated }, updated_at: updated },
+      { id: 'dropped-todo', project_id: project.id, kind: 'todo', title: '폐기 항목', body: '', status: 'completed', metadata: { resolution: 'dropped', resolution_note: '범위 제외', completed_at: updated }, updated_at: updated },
+    ];
     const first = { id: 'original', title: '데이터 저장 규격', revision: 3 };
     const second = { id: 'copy', title: '저장 규격 사본', revision: 1 };
     const similar = { id: 'similar', title: '데이터 저장 규격 개정안', revision: 2 };
@@ -115,7 +120,10 @@ test.beforeEach(async ({ page }) => {
             return quality;
           }
           case 'list_entries': return [];
-          case 'get_entry': if (args.id === decision.id && args.project_id === project.id) return decision; break;
+          case 'list_todos': return todos.filter(({ status, metadata }) =>
+            (args.status === 'active' ? status !== 'completed' : args.status === 'completed' ? status === 'completed' : true) &&
+            (!args.resolution || metadata?.resolution === args.resolution));
+          case 'get_entry': if (args.project_id === project.id) return [decision, ...todos].find(({ id }) => id === args.id); break;
           case 'list_backups': return [];
           case 'list_documents': return documents.filter((doc) => Boolean(doc.deleted) === Boolean(args.trash));
           case 'list_tags': return [];
@@ -629,4 +637,19 @@ test('AI 연결에서 Claude 로그인을 취소하거나 완료하고 자동으
   await expect(row.getByText('로그인됨')).toBeVisible();
   await expect(row.getByRole('button', { name: '남은 한도 확인' })).toBeEnabled();
   await expect(signIn).toHaveCount(0);
+});
+
+test('완료 보기에서 폐기 유형과 사유로 항목을 찾는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '할 일', exact: true }).first().click();
+  await expect(page.getByRole('button', { name: /진행 항목/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /폐기 항목/ })).toHaveCount(0);
+  await page.getByRole('button', { name: '완료', exact: true }).click();
+  await expect(page.getByRole('button', { name: /완료 항목/ })).toBeVisible();
+  await page.locator('.workflow-board-controls').getByLabel('종료 유형').selectOption('dropped');
+  await expect(page.getByRole('button', { name: /완료 항목/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /폐기 항목.*범위 제외/ })).toBeVisible();
+  await page.getByRole('button', { name: /폐기 항목.*범위 제외/ }).click();
+  await expect(page.getByRole('heading', { name: '폐기 항목', exact: true })).toBeVisible();
 });
