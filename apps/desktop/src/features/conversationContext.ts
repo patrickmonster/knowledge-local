@@ -26,10 +26,24 @@ export function conversationContext(turns: AiTurn[]): { history: AiTurn[]; summa
   let remaining = recentBudget;
   for (let index = turns.length - 1; index >= 0; index--) {
     // Activity details belong to the local UI, never replay them as chat instructions.
-    const { question, excerpts, answer } = turns[index];
-    const turn = { question, excerpts, answer };
+    const { question, excerpts, answer, interruption } = turns[index];
+    const turn = { question, excerpts, answer, ...(interruption && { interruption }) };
     const size = JSON.stringify(turn).length + 1;
-    if (size > remaining) break;
+    if (size > remaining) {
+      // Keep the actual stopping point even if a large answer or attachment exceeds the budget.
+      if (interruption && !history.length) {
+        // Quotes, newlines and control characters can expand during JSON encoding.
+        for (const limit of [8000, 4000, 2000]) {
+          const tail = answer.slice(-limit).replace(/^[\uDC00-\uDFFF]/u, '');
+          const shortened = { question: clip(question, limit / 4), excerpts: [], answer: (tail === answer ? '' : '…') + tail, interruption };
+          if (JSON.stringify([shortened]).length <= remaining) {
+            history.push(shortened);
+            break;
+          }
+        }
+      }
+      break;
+    }
     history.unshift(turn);
     remaining -= size;
   }

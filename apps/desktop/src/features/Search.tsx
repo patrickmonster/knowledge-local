@@ -270,6 +270,7 @@ function ChatResultDetail({ hit, query, openChat, back }: {
       <div className="ai-question"><p><Highlight value={turn.question} query={query} /></p></div>
       <strong className="ai-byline">{providers[provider]}</strong>
       <Markdown body={turn.answer} />
+      {turn.interruption && <p className="config-hint">{t(turn.interruption === 'timeout' ? 'aiPartialTimeout' : 'aiPartialError')}</p>}
     </>}
   </article>;
 }

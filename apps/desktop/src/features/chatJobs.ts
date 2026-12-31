@@ -13,14 +13,15 @@ type Job = {
   message: Message;
   request: string;
   answer: string;
+  interruption?: AiTurn['interruption'];
   follow_up?: string;
   activities: AiActivity[];
-  state: 'asking' | 'saving' | 'unsaved' | 'failed' | 'done';
+  state: 'asking' | 'saving' | 'unsaved' | 'failed' | 'paused' | 'done';
   error?: string;
   queue: Message[];
 };
 
-// Requests and saves outlive a route change. Only completed turns go to SQLite.
+// Requests and saves outlive a route change. Keep interrupted text with its own status.
 let jobs: Job[] = [];
 // A token should only re-render the live reply, not the sidebar or past turns.
 const streams = new Map<string, string>();
@@ -61,17 +62,19 @@ function update(request: string, patch: Partial<Job>) {
 
 export function removeQueued(request: string, index: number) {
   const job = jobs.find(item => item.request === request);
-  if (job) update(request, { queue: job.queue.filter((_, i) => i !== index) });
+  if (!job) return;
+  const queue = job.queue.filter((_, i) => i !== index);
+  update(request, { queue, state: job.state === 'paused' && !queue.length ? 'done' : job.state });
 }
 
 export function sendMessage(chat: ChatSummary, turns: AiTurn[], message: Message) {
   const job = jobs.find(item => item.chat.id === chat.id);
-  if (job && job.state !== 'done' && job.state !== 'failed') {
+  if (job && job.state !== 'done' && job.state !== 'failed' && job.state !== 'paused') {
     update(job.request, { queue: [...job.queue, message] });
     return;
   }
   if (job?.state === 'failed' && !job.turns.length) chat = { ...chat, title: message.question.slice(0, 80) };
-  start(chat, job?.turns ?? turns, message, []);
+  start(chat, job?.turns ?? turns, message, job?.queue ?? []);
 }
 
 function start(chat: ChatSummary, turns: AiTurn[], message: Message, queue: Message[]) {
@@ -112,28 +115,39 @@ async function ask({ request, message, chat, turns }: Job) {
       args: { provider: chat.provider, request, prompt, suggest_follow_up: true, ...options }, onDelta,
     });
     const { answer, follow_up } = splitReply(raw);
-    const completed = update(request, { state: 'saving', answer, follow_up, activities, message: { question, excerpts, project_id: options.project_id } });
-    if (completed) void save(completed);
+    persist({ answer, follow_up, activities });
   } catch (reason) {
     const activities = jobs.find(item => item.request === request)?.activities.map(item =>
-      item.status === 'running' ? { ...item, status: 'stopped' as const } : item);
-    update(request, { state: 'failed', answer: splitReply(partial, true).answer, activities: activities ?? [], error: errorMessage(reason) });
+      item.status === 'running' ? { ...item, status: 'stopped' as const } : item) ?? [];
+    const error = errorMessage(reason);
+    const { answer } = splitReply(partial, true);
+    if (answer.trim() && error !== 'aiCancelled') {
+      persist({ answer, activities, interruption: error === 'aiTimeout' ? 'timeout' : 'error' });
+    } else {
+      update(request, { state: 'failed', answer, activities, error });
+    }
   } finally {
     finished = true;
     streams.delete(request);
     cancelAnimationFrame(frame);
   }
+
+  function persist(reply: Pick<Job, 'answer' | 'activities' | 'follow_up' | 'interruption'>) {
+    const pending = update(request, { ...reply, state: 'saving', message: { question, excerpts, project_id: options.project_id } });
+    if (pending) void save(pending);
+  }
 }
 
-async function save({ request, chat, turns, message, answer, follow_up, activities }: Job) {
-  const turn = { question: message.question, excerpts: message.excerpts, answer, follow_up, activities };
+async function save({ request, chat, turns, message, answer, follow_up, activities, interruption }: Job) {
+  const turn = { question: message.question, excerpts: message.excerpts, answer, follow_up, activities, interruption };
   try {
     const { id, provider, project_id } = chat;
     const saved = await dispatch('save_ai_turn', { id, provider, project_id, ...turn, request });
     const job = jobs.find(item => item.request === request);
     if (!job) return;
     const history = [...turns, turn];
-    if (job.queue.length) start(saved, history, job.queue[0], job.queue.slice(1));
+    if (job.queue.length && interruption) update(request, { state: 'paused', chat: saved, turns: history });
+    else if (job.queue.length) start(saved, history, job.queue[0], job.queue.slice(1));
     else update(request, { state: 'done', chat: saved, turns: history });
   } catch {
     update(request, { state: 'unsaved' });
@@ -145,7 +159,7 @@ export function retry(job: Job) {
   if (job.state === 'unsaved' && update(job.request, { state: 'saving' })) void save(job);
 }
 
-export function skipFailed(job: Job) {
+export function advanceQueue(job: Job) {
   if (job.queue.length) start(job.chat, job.turns, job.queue[0], job.queue.slice(1));
   else if (job.turns.length) update(job.request, { state: 'done' });
   else forgetChat(job.request);

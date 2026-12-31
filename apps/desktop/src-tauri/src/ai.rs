@@ -14,7 +14,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::oneshot,
-    time::timeout,
+    time::{Instant, sleep_until, timeout},
 };
 
 type Response = Result<Value, &'static str>;
@@ -565,6 +565,31 @@ fn register(request: &str) -> Result<(Request<'_>, oneshot::Receiver<()>), &'sta
     Ok((Request(request), rx))
 }
 
+// Check the latest activity at the deadline instead of scheduling a timer per token.
+struct IdleTimer(Mutex<Instant>);
+
+impl IdleTimer {
+    fn new() -> Self {
+        Self(Mutex::new(Instant::now()))
+    }
+
+    fn observe(&self, event: &Value) {
+        if event.is_object() || event.as_str().is_some_and(|text| !text.is_empty()) {
+            *self.0.lock().unwrap() = Instant::now();
+        }
+    }
+
+    async fn expired(&self) {
+        loop {
+            let deadline = *self.0.lock().unwrap() + Duration::from_secs(180);
+            if Instant::now() >= deadline {
+                return;
+            }
+            sleep_until(deadline).await;
+        }
+    }
+}
+
 pub async fn ask(
     args: &Value,
     host: Option<&knowledge_host::Host>,
@@ -580,17 +605,22 @@ pub async fn ask(
         .filter(|s| !s.is_empty() && s.len() <= 64)
         .ok_or("aiInvalid")?;
     let (_request, rx) = register(request)?;
+    let idle = IdleTimer::new();
     let session = Session {
         host,
         project: args["project_id"].as_str(),
-        send,
+        send: &|event| {
+            idle.observe(&event);
+            send(event);
+        },
         activities: Mutex::new(Vec::new()),
     };
     let query = query(id, &path, prompt, args, &session);
     let answer = tokio::select! {
         biased;
         _ = rx => Err("aiCancelled"),
-        result = timeout(Duration::from_secs(180), query) => result.map_err(|_| "aiTimeout")?,
+        result = query => result,
+        _ = idle.expired() => Err("aiTimeout"),
     }?;
     Ok(json!({"answer":answer, "activities":session.activities.into_inner().unwrap()}))
 }
@@ -610,6 +640,38 @@ pub fn cancel(args: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn timeout_measures_silence_after_tool_progress_and_answer_deltas() {
+        let idle = IdleTimer::new();
+        let expired = idle.expired();
+        tokio::pin!(expired);
+        for event in [
+            json!({"status":"running"}),
+            json!({"status":"done"}),
+            json!("첫"),
+            json!(" 답"),
+        ] {
+            assert!(
+                timeout(Duration::from_secs(150), &mut expired)
+                    .await
+                    .is_err()
+            );
+            idle.observe(&event);
+        }
+        assert!(
+            timeout(Duration::from_secs(179), &mut expired)
+                .await
+                .is_err()
+        );
+        idle.observe(&json!(""));
+        assert!(timeout(Duration::from_secs(2), &mut expired).await.is_ok());
+        assert!(
+            timeout(Duration::from_secs(181), IdleTimer::new().expired())
+                .await
+                .is_ok()
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]

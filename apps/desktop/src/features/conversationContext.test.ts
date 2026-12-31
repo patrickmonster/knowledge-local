@@ -20,3 +20,16 @@ test('a single large turn cannot erase the whole conversation', () => {
   expect(context.summary).toContain('기준 유지');
   expect(context.summary).toContain('다음 단계는 배포');
 });
+
+test('continuing an interrupted document preserves its final lines without replaying tool data', () => {
+  const turn = {
+    question: '문서 작성', answer: '본문'.repeat(15000) + '\n## 9. 운영 점검 항목\n1. 기존 회원 승인 조건',
+    excerpts: [{ title: '자료', text: '긴 첨부'.repeat(8000) }], interruption: 'timeout' as const,
+    activities: [{ index: 0, tool: 'search_knowledge' as const, reason: 'model' as const, status: 'stopped' as const }],
+  };
+  const { history } = conversationContext([turn]);
+  expect(history[0].answer.endsWith('1. 기존 회원 승인 조건')).toBe(true);
+  expect(history[0].interruption).toBe('timeout');
+  expect(history[0].activities).toBeUndefined();
+  expect(JSON.stringify(history).length).toBeLessThanOrEqual(16000);
+});

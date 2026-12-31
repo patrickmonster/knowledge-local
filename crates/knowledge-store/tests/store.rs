@@ -1097,7 +1097,13 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     turn["question"] = json!("두 번째");
     assert!(store.call("save_ai_turn", turn.clone()).is_err());
     turn["request"] = json!(uuid::Uuid::new_v4().to_string());
+    turn["interruption"] = json!("timeout");
+    turn["follow_up"] = Value::Null;
     call(&mut store, "save_ai_turn", turn.clone());
+    call(&mut store, "save_ai_turn", turn.clone());
+    let mut conflict = turn.clone();
+    conflict["interruption"] = Value::Null;
+    assert!(store.call("save_ai_turn", conflict).is_err());
     for (key, value) in [("project_id", json!(second)), ("provider", json!("codex"))] {
         let mut invalid = turn.clone();
         invalid[key] = value;
@@ -1160,6 +1166,8 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     let turns = call(&mut store, "get_ai_chat", turn.clone());
     assert_eq!(turns[0]["activities"], turn["activities"]);
     assert_eq!(turns[0]["follow_up"], "private-follow-up");
+    assert!(turns[0]["interruption"].is_null());
+    assert_eq!(turns[1]["interruption"], "timeout");
     assert_eq!(
         call(
             &mut store,

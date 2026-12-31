@@ -33,8 +33,9 @@ test.beforeEach(async ({ page }) => {
     const requests: { op: string; args: Record<string, unknown> }[] = [];
     const local = window as unknown as Record<string, unknown>;
     local.testRequests = requests;
-    const streams = new Map<string, { finish: () => void; cancel: () => void }>();
+    const streams = new Map<string, { finish: () => void; cancel: () => void; timeout: () => void }>();
     local.finishStream = (question: string) => streams.get(question)?.finish();
+    local.timeoutStream = (question: string) => streams.get(question)?.timeout();
     local.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       unregisterCallback: () => {},
@@ -59,11 +60,11 @@ test.beforeEach(async ({ page }) => {
           case 'get_ai_chat': return chats.find((chat) => chat.id === args.id)?.turns;
           case 'save_ai_turn': {
             if (local.failSave) { local.failSave = false; throw new Error('save failed'); }
-            const { id, project_id, provider, question, excerpts, answer, follow_up, activities } = args as SaveTurn;
+            const { id, project_id, provider, question, excerpts, answer, follow_up, activities, interruption } = args as SaveTurn;
             const index = chats.findIndex((chat) => chat.id === id);
             const previous = index >= 0 ? chats.splice(index, 1)[0] : undefined;
             const summary = { id, project_id, provider, title: previous?.title ?? question, updated_at: new Date().toISOString() };
-            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer, follow_up, activities }] });
+            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer, follow_up, activities, interruption }] });
             sessionStorage.setItem('testChats', JSON.stringify(chats));
             return summary;
           }
@@ -115,6 +116,10 @@ test.beforeEach(async ({ page }) => {
                     resolve({ answer: question + ' 최종 답변', activities });
                   },
                   cancel: () => reject('aiCancelled'),
+                  timeout: () => {
+                    input.onDelta!.onmessage(' 마지막 줄\n<kl-ne');
+                    reject('aiTimeout');
+                  },
                 });
                 input.onDelta!.onmessage(question);
                 input.onDelta!.onmessage(' 출력 중');
@@ -1097,6 +1102,52 @@ test('이슈 유형을 바꾸면 선택도 바뀌고 발행한 질의의 답변 
   await expect(page.getByRole('button', { name: '질의응답 문서로 저장' })).toHaveCount(0);
   await page.getByText('수정 이력', { exact: true }).click();
   await expect(page.getByText('처음 답변', { exact: true })).toBeVisible();
+});
+
+test('시간 초과 시 마지막 조각까지 저장하고 다시 열어 이어 쓴다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => { Object.assign(window, { streamAi: true, failSave: true }); });
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('긴 답변');
+  await ask.press('Enter');
+  await expect(page.locator('.ai-stream')).toHaveText('긴 답변 출력 중');
+  await page.evaluate(() => (window as unknown as { timeoutStream: (q: string) => void }).timeoutStream('긴 답변'));
+  await expect(page.getByRole('alert')).toContainText('저장하지 못했습니다');
+  await page.getByRole('alert').getByRole('button').click();
+  await expect(page.getByText(/여기까지 저장했습니다/)).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { testRequests: { op: string }[] }).testRequests
+    .filter(item => item.op === 'ai_ask').length)).toBe(1);
+  await page.reload();
+  await expect(page.getByText('긴 답변 출력 중 마지막 줄', { exact: true })).toHaveCount(1);
+  await expect(page.getByText(/여기까지 저장했습니다/)).toBeVisible();
+  await ask.press('Tab');
+  await expect(ask).toHaveValue(/이어서 작성/);
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  const last = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] })
+    .testRequests.find(item => item.op === 'ai_ask')!.args.prompt);
+  expect(JSON.parse(last).history).toEqual([{ question: '긴 답변', excerpts: [], answer: '긴 답변 출력 중 마지막 줄', interruption: 'timeout' }]);
+});
+
+test('응답 중단 시 대기 질문은 직접 재개할 때까지 남겨 둔다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => { Object.assign(window, { streamAi: true }); });
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  for (const question of ['문서 작성', '검토']) {
+    await ask.fill(question);
+    await ask.press('Enter');
+  }
+  await page.evaluate(() => (window as unknown as { timeoutStream: (q: string) => void }).timeoutStream('문서 작성'));
+  await expect(page.locator('.ai-queue')).toContainText('검토');
+  await expect(page.locator('.ai-stream')).toHaveCount(0);
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('testChats')!));
+  expect(saved[0].turns[0].activities.at(-1).status).toBe('stopped');
+  await page.getByRole('button', { name: '대기 질문 계속 전송' }).click();
+  await expect(page.locator('.ai-stream')).toHaveText('검토 출력 중');
+  await expect(page.getByText('문서 작성 출력 중 마지막 줄', { exact: true })).toHaveCount(1);
 });
 
 test('스트리밍 중 다른 대화와 설정으로 이동하고 취소는 현재 대화에만 적용한다', async ({ page }) => {

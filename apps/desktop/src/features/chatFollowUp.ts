@@ -22,6 +22,9 @@ export function splitReply(text: string, streaming = false): { answer: string; f
 // Old turns and providers that omitted the optional line need no extra AI request.
 export function nextPrompt(turn: AiTurn | undefined, language: string): string {
   if (!turn) return '';
+  if (turn.interruption) return language === 'ko'
+    ? '이전 답변이 끊긴 부분부터 중복 없이 이어서 작성해 줘'
+    : 'Continue where the previous reply stopped without repeating it.';
   if (turn.follow_up && turn.follow_up !== turn.question) return turn.follow_up;
   const context = turn.question + '\n' + turn.answer;
   const ko = language === 'ko';
