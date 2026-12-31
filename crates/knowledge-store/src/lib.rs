@@ -14,6 +14,7 @@ mod server_export;
 mod similarity;
 mod tasks;
 mod wiki;
+mod workflow;
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
@@ -33,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/003_search_quality.sql"),
     include_str!("../migrations/004_wiki_mentions.sql"),
     include_str!("../migrations/005_ai_chats.sql"),
+    include_str!("../migrations/006_workflow.sql"),
     include_str!("../migrations/009_integrations.sql"),
 ];
 
@@ -62,6 +64,7 @@ impl Store {
             backup::create_backup(&connection, &dir.join("backups"), "migration")?;
         }
         migrate(&mut connection)?;
+        tasks::expire_all(&mut connection)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { connection, dir })
     }
@@ -70,7 +73,12 @@ impl Store {
         ensure!(args.is_object(), "연산 인자는 JSON 객체여야 합니다");
         if matches!(
             op,
-            "start_task" | "get_task_run" | "get_task_context" | "resume_task" | "finish_task"
+            "refresh_task_context"
+                | "start_task"
+                | "get_task_run"
+                | "get_task_context"
+                | "resume_task"
+                | "finish_task"
         ) {
             return self.task_call(op, args);
         }
@@ -134,6 +142,32 @@ impl Store {
             "get_entry" => entries::get(&self.connection, decode(args)?),
             "delete_entry" => entries::delete(&mut self.connection, decode(args)?),
             "entry_history" => entries::history(&self.connection, decode(args)?),
+            "get_todo" => workflow::get_todo(&self.connection, decode(args)?),
+            "list_todos" => workflow::list_todos(&self.connection, decode(args)?, false),
+            "list_stale_todos" => workflow::list_todos(&self.connection, decode(args)?, true),
+            "save_todo" => workflow::save_todo(&mut self.connection, args),
+            "move_todo" => workflow::move_todo(&mut self.connection, decode(args)?),
+            "list_work_areas" => workflow::list_areas(&self.connection, decode(args)?),
+            "set_work_area" => workflow::set_area(&self.connection, decode(args)?),
+            "delete_work_area" => workflow::delete_area(&mut self.connection, decode(args)?),
+            "list_issues" => workflow::list_issues(&self.connection, decode(args)?),
+            "get_issue" => workflow::get_issue(&self.connection, decode(args)?),
+            "comment_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "comment")
+            }
+            "answer_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "answer")
+            }
+            "publish_issue_answer" => workflow::publish_issue(&mut self.connection, decode(args)?),
+            "link_issue_todo" => workflow::link_issue(&mut self.connection, decode(args)?),
+            "heartbeat_task" => tasks::heartbeat(&mut self.connection, decode(args)?),
+            "link_task_todo" => tasks::link_todo(&mut self.connection, decode(args)?),
+            "close_task_run" => tasks::close(&mut self.connection, decode(args)?),
+            "list_task_runs" => tasks::list_runs(&mut self.connection, decode(args)?),
+            "cleanup_stale_task_runs" => tasks::cleanup(&mut self.connection, decode(args)?),
+            "record_context_feedback" => tasks::feedback(&mut self.connection, decode(args)?),
+            "list_tracked_prs" => tasks::list_prs(&self.connection, decode(args)?),
+            "record_pr_status" => tasks::record_pr(&mut self.connection, decode(args)?),
             "record_search" => quality::record(&self.connection, &self.dir, decode(args)?),
             "submit_feedback" => quality::feedback(&self.connection, &self.dir, decode(args)?),
             "get_search_stats" => quality::stats(&self.connection, decode(args)?),
@@ -157,6 +191,7 @@ impl Store {
             "export_project" => portable::export(&mut self.connection, &self.dir, decode(args)?),
             "import_project" => portable::import(&mut self.connection, &self.dir, decode(args)?),
             "list_backups" => backup::list(&self.connection, &self.dir),
+            "expire_todo_leases" => tasks::expire_all(&mut self.connection),
             "backup_if_due" => backup::automatic(&self.connection, &self.dir),
             "restore_backup" => backup::restore(&mut self.connection, &self.dir, decode(args)?),
             _ => bail!("지원하지 않는 저장소 연산입니다: {op}"),
@@ -173,9 +208,12 @@ impl Store {
         for id in related.as_array().into_iter().flatten() {
             require_project(&self.connection, id.as_str().context("프로젝트 ID 누락")?)?;
         }
-        let mut source_args =
-            json!({"project_id":args["project_id"],"id":args["id"],"related_project_ids":related});
+        if op == "start_task" {
+            args["related_project_ids"] = related.clone();
+        }
+        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related});
         let mut response = match op {
+            "refresh_task_context" => tasks::refresh(&mut self.connection, decode(args)?),
             "start_task" => tasks::start(&mut self.connection, decode(args)?),
             "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
             "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
@@ -203,7 +241,12 @@ struct ProjectId {
 #[derive(serde::Deserialize)]
 struct ResourceId {
     project_id: String,
-    #[serde(alias = "document_id", alias = "task_id", alias = "entry_id")]
+    #[serde(
+        alias = "document_id",
+        alias = "task_id",
+        alias = "entry_id",
+        alias = "issue_id"
+    )]
     id: String,
     #[serde(default, alias = "expected_revision")]
     revision: Option<i64>,
@@ -353,6 +396,11 @@ fn validate_schema(
                 .filter(|_| version >= 5),
         )
         .chain(
+            ["todo_leases", "task_pull_requests", "work_areas"]
+                .into_iter()
+                .filter(|_| version >= 6),
+        )
+        .chain(
             [
                 "project_repositories",
                 "upstreams",
@@ -361,7 +409,7 @@ fn validate_schema(
                 "github_issues",
             ]
             .into_iter()
-            .filter(|_| version >= 6),
+            .filter(|_| version >= 7),
         )
     {
         let exists: bool = connection.query_row(

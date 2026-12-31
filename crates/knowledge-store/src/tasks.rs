@@ -1,7 +1,7 @@
 use super::{
     ResourceId, check_revision, decode, documents, encode,
     entries::{self, Entry, SaveInput},
-    nonempty, projects, read_json, require_project,
+    nonempty, projects, read_json, require_project, workflow,
 };
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub(super) struct StartInput {
     project_id: String,
     title: String,
@@ -28,6 +28,8 @@ pub(super) struct StartInput {
     todo_id: Option<String>,
     context_mode: Option<String>,
     token_budget: Option<usize>,
+    #[serde(default)]
+    related_project_ids: std::collections::BTreeSet<String>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +43,7 @@ struct Run {
     todo_id: Option<String>,
     started_at: String,
     finished_at: Option<String>,
+    heartbeat_at: Option<String>,
 }
 
 fn run(row: &Row<'_>) -> rusqlite::Result<Run> {
@@ -54,12 +57,13 @@ fn run(row: &Row<'_>) -> rusqlite::Result<Run> {
         todo_id: row.get(6)?,
         started_at: row.get(7)?,
         finished_at: row.get(8)?,
+        heartbeat_at: row.get(9)?,
     })
 }
 
 fn read_run(connection: &Connection, project_id: &str, id: &str) -> Result<Run> {
     connection.query_row(
-        "SELECT request_key, branch, worktree, session_id, paths, graph_nodes, todo_id, started_at, finished_at
+        "SELECT request_key, branch, worktree, session_id, paths, graph_nodes, todo_id, started_at, finished_at, heartbeat_at
          FROM task_runs WHERE project_id = ?1 AND id = ?2",
         params![project_id, id], run,
     ).optional()?.context("실행한 작업을 찾을 수 없습니다")
@@ -85,12 +89,13 @@ fn append_event(
     Ok(())
 }
 
-fn snapshot(connection: &Connection, id: &str) -> Result<TaskContext> {
+fn snapshot(connection: &Connection, id: &str, latest: bool) -> Result<TaskContext> {
     connection
         .query_row(
-            "SELECT detail FROM task_events WHERE task_id = ?1 AND action IN ('start', 'resume')
+            "SELECT detail FROM task_events WHERE task_id = ?1 AND action IN ('start', 'resume', 'refresh_context', 'link_todo')
+         AND (?2 OR action = 'start')
          ORDER BY sequence DESC LIMIT 1",
-            [id],
+            params![id, latest],
             |row| read_json(row, 0),
         )
         .optional()?
@@ -105,11 +110,25 @@ fn task_response(
 ) -> Result<Value> {
     let entry = entries::read(connection, project_id, id)?;
     let run = read_run(connection, project_id, id)?;
-    let context = snapshot(connection, id)?;
+    let context = snapshot(connection, id, true)?;
     let mut result: Map<String, Value> = decode(encode(entry)?)?;
     result.extend(decode::<Map<String, Value>>(encode(run)?)?);
     result.extend(decode::<Map<String, Value>>(encode(context)?)?);
+    result.insert(
+        "pull_requests".into(),
+        json!(read_prs(connection, project_id, Some(id))?),
+    );
+    if let Some(feedback) = latest_feedback(connection, id)? {
+        result.insert("context_feedback".into(), feedback);
+    }
+    if let Some(candidates) = result["metadata"].get("decision_candidates").cloned() {
+        result.insert("decision_candidates".into(), candidates);
+    }
     if include_events {
+        result.insert(
+            "start_snapshot".into(),
+            encode(snapshot(connection, id, false)?)?,
+        );
         let mut statement = connection.prepare(
             "SELECT action, detail, created_at FROM task_events WHERE task_id = ?1 ORDER BY sequence",
         )?;
@@ -123,19 +142,35 @@ fn task_response(
 }
 
 pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Value> {
+    expire(connection, &input.project_id)?;
+    let fingerprint = serde_json::to_string(&input)?;
+    if let Some(session) = &input.session_id {
+        nonempty(session, "Session ID")?;
+    }
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     require_project(&tx, &input.project_id)?;
     if let Some(ref key) = input.request_key {
         nonempty(key, "요청 키")?;
-        if let Some(id) = tx
+        if let Some((id, previous)) = tx
             .query_row(
-                "SELECT id FROM task_runs WHERE project_id = ?1 AND request_key = ?2",
+                "SELECT id, start_input FROM task_runs WHERE project_id = ?1 AND request_key = ?2",
                 params![input.project_id, key],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?
         {
-            return task_response(&tx, &id, &input.project_id, false);
+            ensure!(
+                previous.as_ref().is_none_or(|value| value == &fingerprint),
+                "request_key already used with different input"
+            );
+            let mut result = task_response(&tx, &id, &input.project_id, false)?;
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(decode::<Map<String, Value>>(encode(snapshot(
+                    &tx, &id, false,
+                )?)?)?);
+            return Ok(result);
         }
     }
     if let Some(ref todo_id) = input.todo_id {
@@ -166,13 +201,14 @@ pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Va
         },
     )?;
     tx.execute(
-        "INSERT INTO task_runs (id, project_id, request_key, branch, worktree, session_id, paths, graph_nodes, todo_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO task_runs (id, project_id, request_key, branch, worktree, session_id, paths, graph_nodes, todo_id, start_input)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![entry.id, entry.project_id, input.request_key, input.branch, input.worktree,
                 input.session_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
-                serde_json::to_string(&input.paths)?, serde_json::to_string(&input.graph_nodes)?, input.todo_id],
+                serde_json::to_string(&input.paths)?, serde_json::to_string(&input.graph_nodes)?, input.todo_id, fingerprint],
     )?;
     let info = read_run(&tx, &entry.project_id, &entry.id)?;
+    acquire(&tx, &entry, &info)?;
     let context = build_context(&tx, &entry, &info, mode, budget)?;
     set_run_status(&tx, &entry, &info, &context)?;
     append_event(&tx, &entry.id, "start", &context)?;
@@ -207,21 +243,31 @@ fn set_run_status(
     if context.blockers.is_empty()
         && let Some(ref todo) = info.todo_id
     {
-        entries::set_status(connection, &task.project_id, todo, "in_progress")?;
+        let todo = entries::read(connection, &task.project_id, todo)?;
+        if matches!(todo.status.as_str(), "not_started" | "idea") {
+            workflow::patch(connection, todo, Some("in_progress".into()), Map::new())?;
+        }
     }
     Ok(())
 }
 
 pub(super) fn resume(connection: &mut Connection, input: ResourceId) -> Result<Value> {
+    expire(connection, &input.project_id)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let entry = entries::read(&tx, &input.project_id, &input.id)?;
     check_revision(input.revision, entry.revision)?;
     let mut info = read_run(&tx, &input.project_id, &input.id)?;
+    ensure!(
+        entry.status != "abandoned",
+        "Start a new run after abandonment"
+    );
+    tx.execute("DELETE FROM todo_leases WHERE task_id=?1", [&entry.id])?;
     info.session_id = Uuid::new_v4().to_string();
     tx.execute(
         "UPDATE task_runs SET session_id = ?2, finished_at = NULL WHERE id = ?1",
         params![input.id, info.session_id],
     )?;
+    acquire(&tx, &entry, &info)?;
     let mode = entry
         .metadata
         .get("context_mode")
@@ -246,16 +292,37 @@ pub(super) struct FinishInput {
     resource: ResourceId,
     #[serde(alias = "summary", alias = "result")]
     body: String,
+    #[serde(alias = "outcome")]
     status: Option<String>,
     #[serde(default)]
     metadata: Map<String, Value>,
+    session_id: Option<String>,
+    #[serde(default)]
+    documents: Vec<Value>,
+    #[serde(default)]
+    pull_requests: Vec<String>,
+    #[serde(default)]
+    decisions: String,
+    #[serde(flatten)]
+    feedback: Feedback,
 }
 
 pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Result<Value> {
+    expire(connection, &input.resource.project_id)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let entry = entries::read(&tx, &input.resource.project_id, &input.resource.id)?;
     let info = read_run(&tx, &entry.project_id, &entry.id)?;
-    let status = input.status.unwrap_or_else(|| "completed".into());
+    let status = input.status.take().unwrap_or_else(|| "completed".into());
+    let prs = normalize_prs(&input.pull_requests)?;
+    let fingerprint = serde_json::to_string(&json!({
+        "body":input.body,"status":status,"metadata":input.metadata,"documents":input.documents,
+        "pull_requests":prs,"decisions":input.decisions,"feedback":input.feedback
+    }))?;
+    ensure!(
+        entry.status != "abandoned",
+        "Abandoned tasks cannot be finished"
+    );
+    verify_session(&info, input.session_id.as_deref())?;
     ensure!(
         matches!(
             status.as_str(),
@@ -264,6 +331,15 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         "작업 완료 상태가 올바르지 않습니다"
     );
     if info.finished_at.is_some() {
+        let previous: Option<String> = tx.query_row(
+            "SELECT finish_input FROM task_runs WHERE id=?1",
+            [&entry.id],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            previous.as_ref().is_none_or(|value| value == &fingerprint),
+            "Finish request differs from the saved result"
+        );
         ensure!(
             entry.body == input.body
                 && entry.status == status
@@ -282,6 +358,58 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
             "차단 이슈를 해결한 뒤 작업을 완료하세요"
         );
     }
+    ensure!(
+        input.documents.len() <= 10,
+        "Save at most 10 structured documents"
+    );
+    let mut document_ids = Vec::new();
+    let candidates = decision_candidates(&input.decisions, &input.documents);
+    for mut document in input.documents {
+        ensure!(document.is_object(), "Structured documents must be objects");
+        ensure!(
+            document["id"].is_null()
+                && document["project_id"]
+                    .as_str()
+                    .is_none_or(|p| p == entry.project_id),
+            "Finish documents must be new documents in this project"
+        );
+        if document["body"].is_null() {
+            let sections = document["sections"]
+                .as_object()
+                .context("Provide document body or sections")?;
+            ensure!(
+                !sections.is_empty(),
+                "Provide at least one document section"
+            );
+            let mut body = String::new();
+            for (heading, text) in sections {
+                let text = text.as_str().context("Document sections must be strings")?;
+                body.push_str(&format!(
+                    "## {}\n\n{}\n\n",
+                    nonempty(heading, "Section title")?,
+                    nonempty(text, "Section body")?
+                ));
+            }
+            document["body"] = json!(body.trim_end());
+        }
+        if document["status"].is_null() {
+            document["status"] = json!("draft");
+        }
+        document["project_id"] = json!(entry.project_id);
+        document_ids.push(documents::write(&tx, decode(document)?)?.id);
+    }
+    for url in &prs {
+        tx.execute(
+            "INSERT INTO task_pull_requests(task_id,url) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+            params![entry.id, url],
+        )?;
+    }
+    input
+        .metadata
+        .insert("document_ids".into(), json!(document_ids));
+    input
+        .metadata
+        .insert("decision_candidates".into(), candidates);
     let previous_history_id = entry
         .metadata
         .get("history_document_id")
@@ -291,8 +419,8 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         &entry.project_id,
         &entry.id,
         &entry.title,
-        &input.body,
-        previous_history_id,
+        &history_body(&tx, &entry.project_id, &entry.id, &input.body)?,
+        reusable_history(&tx, &entry.project_id, previous_history_id).as_deref(),
     )?;
     input
         .metadata
@@ -312,25 +440,42 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         },
     )?;
     tx.execute(
-        "UPDATE task_runs SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
-        [&entry.id],
+        "UPDATE task_runs SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), finish_input=?2 WHERE id = ?1",
+        params![entry.id, fingerprint],
     )?;
-    if let Some(ref todo) = info.todo_id {
-        if status == "completed" {
-            entries::set_status(&tx, &entry.project_id, todo, "completed")?;
-        } else {
-            let has_active_run: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM task_runs WHERE project_id = ?1 AND todo_id = ?2
-                                AND finished_at IS NULL)",
-                params![entry.project_id, todo],
-                |row| row.get(0),
-            )?;
-            if !has_active_run
-                && entries::read(&tx, &entry.project_id, todo)?.status == "in_progress"
-            {
-                entries::set_status(&tx, &entry.project_id, todo, "not_started")?;
+    if let Some(todo) = &info.todo_id {
+        let owns = owns_todo(&tx, &info, &entry.id)?;
+        if owns && (status == "completed" || (status == "partial" && !prs.is_empty())) {
+            let todo = entries::read(&tx, &entry.project_id, todo)?;
+            if !matches!(
+                todo.status.as_str(),
+                "checklist" | "completed" | "pending_release"
+            ) {
+                let next = if prs.is_empty() {
+                    "completed"
+                } else {
+                    "pending_release"
+                };
+                let mut changes = Map::new();
+                if !prs.is_empty() {
+                    changes.insert("release_task_id".into(), json!(entry.id));
+                    changes.insert("release_auto".into(), json!(true));
+                    if todo
+                        .metadata
+                        .get("branch")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                    {
+                        changes.insert("branch".into(), json!(info.branch));
+                    }
+                }
+                workflow::patch(&tx, todo, Some(next.into()), changes)?;
             }
         }
+    }
+    tx.execute("DELETE FROM todo_leases WHERE task_id=?1", [&entry.id])?;
+    if input.feedback.provided() {
+        save_feedback(&tx, &entry.id, input.feedback)?;
     }
     append_event(
         &tx,
@@ -349,7 +494,7 @@ pub(super) fn get(connection: &Connection, input: ResourceId) -> Result<Value> {
 
 pub(super) fn get_context(connection: &Connection, input: ResourceId) -> Result<Value> {
     read_run(connection, &input.project_id, &input.id)?;
-    encode(snapshot(connection, &input.id)?)
+    encode(snapshot(connection, &input.id, true)?)
 }
 
 fn normalized_path(path: &str) -> String {
@@ -397,6 +542,7 @@ fn warnings(connection: &Connection, task: &Entry, active: &Run) -> Result<Vec<V
         "SELECT e.id, e.title, r.branch, r.worktree, r.paths, r.graph_nodes
          FROM task_runs r JOIN entries e ON e.id = r.id
          WHERE r.project_id = ?1 AND r.id <> ?2 AND r.finished_at IS NULL AND e.status = 'in_progress'
+         AND NOT EXISTS (SELECT 1 FROM todo_leases l WHERE l.task_id=r.id AND l.expires_at<=unixepoch())
          ORDER BY r.started_at DESC, r.id",
     )?;
     let mut rows = statement.query(params![task.project_id, task.id])?;
@@ -562,7 +708,8 @@ fn build_context(
     }
     Ok(TaskContext {
         context: json!({"mode": mode, "token_budget": budget, "estimated_tokens": budget - remaining,
-                        "estimation": "utf8_bytes", "sources": sources, "session_id": run.session_id}),
+                        "estimation": "utf8_bytes", "sources": sources, "session_id": run.session_id,
+                        "todos": workflow::suggest(connection, task, run.todo_id.as_deref())?}),
         warnings,
         blockers,
     })
@@ -680,4 +827,588 @@ mod tests {
             r"\\srv\share\src-old\file.rs"
         ));
     }
+}
+
+fn verify_session(run: &Run, session: Option<&str>) -> Result<()> {
+    ensure!(
+        session.is_none_or(|id| id == run.session_id),
+        "Task session has changed"
+    );
+    Ok(())
+}
+
+fn owns_todo(db: &Connection, run: &Run, task: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM todo_leases WHERE task_id=?1 AND session_id=?2 AND expires_at>unixepoch())",
+        params![task,run.session_id], |r| r.get(0),
+    )?)
+}
+
+fn acquire(db: &Connection, task: &Entry, run: &Run) -> Result<()> {
+    let Some(id) = &run.todo_id else {
+        return Ok(());
+    };
+    let todo = entries::read(db, &task.project_id, id)?;
+    ensure!(todo.kind == "todo", "Expected a todo");
+    let changed = db.execute(
+        "INSERT INTO todo_leases(todo_id,task_id,session_id,expires_at)
+         VALUES (?1,?2,?3,unixepoch()+3600) ON CONFLICT(todo_id) DO NOTHING",
+        params![id, task.id, run.session_id],
+    )?;
+    ensure!(
+        changed == 1,
+        "Todo is already leased by another task session"
+    );
+    db.execute(
+        "UPDATE task_runs SET heartbeat_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        [&task.id],
+    )?;
+    workflow::clear_release_owner(db, todo, None)
+}
+
+fn abandon(db: &Connection, project: &str, task: &str, reason: &str) -> Result<()> {
+    db.execute("DELETE FROM todo_leases WHERE task_id=?1", [task])?;
+    db.execute(
+        "UPDATE task_runs SET finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        [task],
+    )?;
+    let entry = entries::read(db, project, task)?;
+    workflow::patch(
+        db,
+        entry,
+        Some("abandoned".into()),
+        Map::from_iter([("close_reason".into(), json!(reason))]),
+    )?;
+    append_event(db, task, "abandon", &json!({"reason":reason}))
+}
+
+fn expire_leases(db: &mut Connection, project: Option<&str>) -> Result<usize> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let expired = {
+        let mut stmt = tx.prepare(
+            "SELECT r.project_id,r.id FROM todo_leases l JOIN task_runs r ON r.id=l.task_id
+            WHERE (?1 IS NULL OR r.project_id=?1) AND l.expires_at<=unixepoch()",
+        )?;
+        stmt.query_map([project], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (project, id) in &expired {
+        abandon(&tx, project, id, "lease_expired")?;
+    }
+    tx.commit()?;
+    Ok(expired.len())
+}
+
+pub(super) fn expire(db: &mut Connection, project: &str) -> Result<()> {
+    expire_leases(db, Some(project)).map(|_| ())
+}
+
+pub(super) fn expire_all(db: &mut Connection) -> Result<Value> {
+    encode(expire_leases(db, None)?)
+}
+
+#[derive(Deserialize)]
+pub(super) struct SessionInput {
+    #[serde(flatten)]
+    resource: ResourceId,
+    session_id: Option<String>,
+}
+
+pub(super) fn heartbeat(db: &mut Connection, input: SessionInput) -> Result<Value> {
+    let project = &input.resource.project_id;
+    let id = &input.resource.id;
+    expire(db, project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let run = read_run(&tx, project, id)?;
+    verify_session(&run, input.session_id.as_deref())?;
+    ensure!(run.finished_at.is_none(), "Task is closed");
+    if run.todo_id.is_some() {
+        ensure!(owns_todo(&tx, &run, id)?, "Task no longer owns the todo");
+        tx.execute(
+            "UPDATE todo_leases SET expires_at=unixepoch()+3600 WHERE task_id=?1",
+            [id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE task_runs SET heartbeat_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        [id],
+    )?;
+    let result = task_response(&tx, id, project, false)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub(super) struct LinkInput {
+    #[serde(flatten)]
+    task: SessionInput,
+    todo_id: Option<String>,
+}
+
+fn rebuild(db: &Connection, task: &Entry, run: &Run) -> Result<TaskContext> {
+    let mode = task
+        .metadata
+        .get("context_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("standard");
+    let budget = task
+        .metadata
+        .get("token_budget")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize);
+    build_context(db, task, run, mode, context_budget(mode, budget)?)
+}
+
+pub(super) fn link_todo(db: &mut Connection, input: LinkInput) -> Result<Value> {
+    let project = &input.task.resource.project_id;
+    let id = &input.task.resource.id;
+    expire(db, project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut info = read_run(&tx, project, id)?;
+    verify_session(&info, input.task.session_id.as_deref())?;
+    let task = entries::read(&tx, project, id)?;
+    check_revision(input.task.resource.revision, task.revision)?;
+    let todo = input.todo_id.filter(|id| !id.is_empty());
+    if info.todo_id != todo {
+        ensure!(
+            todo.is_none() || info.finished_at.is_none(),
+            "Closed tasks cannot attach a todo"
+        );
+        if let Some(previous) = &info.todo_id {
+            workflow::clear_release_owner(&tx, entries::read(&tx, project, previous)?, Some(id))?;
+        }
+        tx.execute("DELETE FROM todo_leases WHERE task_id=?1", [id])?;
+        tx.execute(
+            "UPDATE task_runs SET todo_id=?2 WHERE id=?1",
+            params![id, todo],
+        )?;
+        info.todo_id = todo;
+        acquire(&tx, &task, &info)?;
+        let context = rebuild(&tx, &task, &info)?;
+        if info.finished_at.is_none() {
+            set_run_status(&tx, &task, &info, &context)?;
+        }
+        append_event(&tx, id, "link_todo", &context)?;
+    }
+    let result = task_response(&tx, id, project, false)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(super) fn refresh(db: &mut Connection, input: SessionInput) -> Result<Value> {
+    let project = &input.resource.project_id;
+    let id = &input.resource.id;
+    expire(db, project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let info = read_run(&tx, project, id)?;
+    verify_session(&info, input.session_id.as_deref())?;
+    ensure!(info.finished_at.is_none(), "Task is closed");
+    let task = entries::read(&tx, project, id)?;
+    check_revision(input.resource.revision, task.revision)?;
+    let context = rebuild(&tx, &task, &info)?;
+    set_run_status(&tx, &task, &info, &context)?;
+    append_event(&tx, id, "refresh_context", &context)?;
+    let result = task_response(&tx, id, project, false)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub(super) struct CloseInput {
+    #[serde(flatten)]
+    task: SessionInput,
+    reason: String,
+}
+
+pub(super) fn close(db: &mut Connection, input: CloseInput) -> Result<Value> {
+    let project = &input.task.resource.project_id;
+    let id = &input.task.resource.id;
+    expire(db, project)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let info = read_run(&tx, project, id)?;
+    verify_session(&info, input.task.session_id.as_deref())?;
+    ensure!(info.finished_at.is_none(), "Task is closed");
+    check_revision(
+        input.task.resource.revision,
+        entries::read(&tx, project, id)?.revision,
+    )?;
+    abandon(&tx, project, id, nonempty(&input.reason, "Close reason")?)?;
+    let result = task_response(&tx, id, project, false)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+pub(super) struct TaskList {
+    project_id: String,
+    status: Option<String>,
+    todo_id: Option<String>,
+    query: Option<String>,
+    limit: Option<i64>,
+    older_than_days: Option<i64>,
+    #[serde(default)]
+    apply: bool,
+    reason: Option<String>,
+}
+
+fn list_ids(db: &Connection, input: &TaskList) -> Result<Vec<(String, i64)>> {
+    require_project(db, &input.project_id)?;
+    let mut stmt = db.prepare(
+        "SELECT r.id, CAST(julianday('now')-julianday(r.started_at) AS INTEGER)
+        FROM task_runs r JOIN entries e ON e.id=r.id WHERE r.project_id=?1
+          AND (?2 IS NULL OR ?2='all' OR (?2='open' AND r.finished_at IS NULL) OR e.status=?2)
+          AND (?3 IS NULL OR r.todo_id=?3)
+          AND (?4 IS NULL OR instr(lower(e.title || ' ' || e.body),lower(?4))>0)
+          AND (?5 IS NULL OR julianday('now')-julianday(r.started_at)>=?5)
+        ORDER BY r.started_at DESC,r.rowid DESC LIMIT ?6",
+    )?;
+    Ok(stmt
+        .query_map(
+            params![
+                input.project_id,
+                input.status,
+                input.todo_id,
+                input.query,
+                input.older_than_days,
+                input.limit.unwrap_or(200).clamp(1, 200)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn list_runs(db: &mut Connection, input: TaskList) -> Result<Value> {
+    expire(db, &input.project_id)?;
+    let result = list_ids(db, &input)?
+        .into_iter()
+        .map(|(id, age)| {
+            let mut task = task_response(db, &id, &input.project_id, false)?;
+            task["age_days"] = json!(age);
+            Ok(task)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    encode(result)
+}
+
+pub(super) fn cleanup(db: &mut Connection, mut input: TaskList) -> Result<Value> {
+    expire(db, &input.project_id)?;
+    input.status = Some("open".into());
+    input.older_than_days = Some(input.older_than_days.unwrap_or(7).clamp(1, 365));
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let candidates = list_ids(&tx, &input)?;
+    let mut result = Vec::new();
+    let reason = if input.apply {
+        Some(nonempty(
+            input.reason.as_deref().unwrap_or_default(),
+            "Close reason",
+        )?)
+    } else {
+        None
+    };
+    for (id, age) in candidates {
+        if let Some(reason) = reason {
+            abandon(&tx, &input.project_id, &id, reason)?;
+        }
+        let mut task = task_response(&tx, &id, &input.project_id, false)?;
+        task["age_days"] = json!(age);
+        result.push(task);
+    }
+    tx.commit()?;
+    Ok(json!({"applied":input.apply,"tasks":result}))
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Feedback {
+    used_sources: Option<Vec<String>>,
+    misleading_sources: Option<Vec<String>>,
+    missing_knowledge: Option<Vec<String>>,
+}
+
+impl Feedback {
+    fn provided(&self) -> bool {
+        self.used_sources.is_some()
+            || self.misleading_sources.is_some()
+            || self.missing_knowledge.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct FeedbackInput {
+    #[serde(flatten)]
+    task: SessionInput,
+    #[serde(flatten)]
+    feedback: Feedback,
+}
+
+fn latest_feedback(db: &Connection, id: &str) -> Result<Option<Value>> {
+    Ok(db.query_row(
+        "SELECT detail FROM task_events WHERE task_id=?1 AND action='context_feedback' ORDER BY sequence DESC LIMIT 1",
+        [id], |row| read_json(row,0),
+    ).optional()?)
+}
+
+fn save_feedback(db: &Connection, id: &str, feedback: Feedback) -> Result<Value> {
+    let used = feedback.used_sources.unwrap_or_default();
+    let misleading = feedback.misleading_sources.unwrap_or_default();
+    let missing = feedback.missing_knowledge.unwrap_or_default();
+    ensure!(
+        [used.len(), misleading.len(), missing.len()]
+            .into_iter()
+            .all(|n| n <= 50),
+        "Use at most 50 items per feedback field"
+    );
+    let mut statement = db.prepare(
+        "SELECT detail FROM task_events WHERE task_id=?1
+        AND action IN ('start','resume','refresh_context','link_todo') ORDER BY sequence",
+    )?;
+    let mut offered = Vec::new();
+    for context in statement.query_map([id], |row| read_json::<TaskContext>(row, 0))? {
+        let context = context?;
+        for source in context.context["sources"].as_array().into_iter().flatten() {
+            if let Some(id) = source["id"].as_str()
+                && !offered.iter().any(|value| value == id)
+            {
+                offered.push(id.to_owned());
+            }
+        }
+    }
+    let unused = offered
+        .iter()
+        .filter(|id| !used.contains(id) && !misleading.contains(id))
+        .collect::<Vec<_>>();
+    let result = json!({"used_sources":used,"misleading_sources":misleading,"missing_knowledge":missing,
+        "offered_sources":offered,"unused_sources":unused});
+    if latest_feedback(db, id)?.as_ref() != Some(&result) {
+        append_event(db, id, "context_feedback", &result)?;
+    }
+    Ok(result)
+}
+
+pub(super) fn feedback(db: &mut Connection, input: FeedbackInput) -> Result<Value> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = &input.task.resource.id;
+    let info = read_run(&tx, &input.task.resource.project_id, id)?;
+    verify_session(&info, input.task.session_id.as_deref())?;
+    let result = save_feedback(&tx, id, input.feedback)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+fn decision_candidates(decisions: &str, documents: &[Value]) -> Value {
+    let mut candidates = Vec::new();
+    for line in decisions.lines().flat_map(|line| line.split(". ")) {
+        let line = line.trim().trim_start_matches(['-', '*', ' ']);
+        let lower = line.to_lowercase();
+        if ![
+            "결정",
+            "하기로",
+            "채택",
+            "도입",
+            "유지",
+            "대신",
+            "decide",
+            "adopt",
+            "choose",
+            "agreed",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        {
+            continue;
+        }
+        let (choice, reason) = [" because ", " 이유:", " — "]
+            .into_iter()
+            .find_map(|separator| line.split_once(separator))
+            .unwrap_or((line, "Unconfirmed / 미확인"));
+        let title: String = choice.chars().take(120).collect();
+        if documents.iter().any(|doc| {
+            doc["kind"] == "decision"
+                && (doc["title"]
+                    .as_str()
+                    .is_some_and(|existing| existing.eq_ignore_ascii_case(&title))
+                    || doc["body"]
+                        .as_str()
+                        .is_some_and(|body| body.contains(choice)))
+        }) {
+            continue;
+        }
+        candidates.push(
+            json!({"text":line,"draft":{"kind":"decision","status":"draft","title":title,
+            "body":format!("## Decision / 결정\n\n{choice}\n\n## Rationale / 이유\n\n{reason}")}}),
+        );
+        if candidates.len() == 5 {
+            break;
+        }
+    }
+    json!(candidates)
+}
+
+fn normalize_prs(values: &[String]) -> Result<Vec<String>> {
+    ensure!(values.len() <= 10, "Track at most 10 pull requests");
+    let mut urls = Vec::new();
+    for value in values {
+        let value = value.trim().trim_end_matches('/');
+        let url = if let Some((repo, number)) = value.split_once('#') {
+            format!("https://github.com/{repo}/pull/{number}")
+        } else {
+            value.to_owned()
+        };
+        let parts: Vec<_> = url
+            .strip_prefix("https://github.com/")
+            .unwrap_or_default()
+            .split('/')
+            .collect();
+        ensure!(
+            parts.len() == 4
+                && parts[2] == "pull"
+                && parts[3].parse::<u64>().is_ok_and(|n| n > 0)
+                && parts[..2].iter().all(|part| !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))),
+            "Invalid GitHub pull request"
+        );
+        let normalized = format!(
+            "https://github.com/{}/{}/pull/{}",
+            parts[0].to_ascii_lowercase(),
+            parts[1].to_ascii_lowercase(),
+            parts[3].parse::<u64>()?
+        );
+        if !urls.contains(&normalized) {
+            urls.push(normalized);
+        }
+    }
+    urls.sort_unstable();
+    Ok(urls)
+}
+
+fn read_prs(db: &Connection, project: &str, task: Option<&str>) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare("SELECT p.task_id,p.url,p.state FROM task_pull_requests p
+        JOIN task_runs r ON r.id=p.task_id WHERE r.project_id=?1 AND (?2 IS NULL OR r.id=?2) ORDER BY p.task_id,p.url")?;
+    Ok(stmt
+        .query_map(params![project, task], |r| {
+            Ok(json!({"task_id":r.get::<_,String>(0)?,
+        "url":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?}))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn list_prs(db: &Connection, input: workflow::ProjectInput) -> Result<Value> {
+    require_project(db, &input.project_id)?;
+    encode(read_prs(db, &input.project_id, None)?)
+}
+
+fn history_body(db: &Connection, project: &str, id: &str, summary: &str) -> Result<String> {
+    let prs = read_prs(db, project, Some(id))?;
+    if prs.is_empty() {
+        return Ok(summary.to_owned());
+    }
+    let mut body = format!("{summary}\n\n## Pull requests\n");
+    for pr in prs {
+        let url = pr["url"].as_str().context("PR URL missing")?;
+        let state = pr["state"].as_str().context("PR state missing")?;
+        body.push_str(&format!("\n- [{url}]({url}) · {state}"));
+    }
+    Ok(body)
+}
+
+fn reusable_history(db: &Connection, project: &str, id: Option<&str>) -> Option<String> {
+    id.filter(|id| documents::read(db, project, id).is_ok_and(|doc| doc.deleted_at.is_none()))
+        .map(str::to_owned)
+}
+
+#[derive(Deserialize)]
+pub(super) struct PrInput {
+    project_id: String,
+    task_id: String,
+    url: String,
+    state: String,
+}
+
+pub(super) fn record_pr(db: &mut Connection, input: PrInput) -> Result<Value> {
+    ensure!(
+        matches!(
+            input.state.as_str(),
+            "open" | "merged" | "closed" | "deployed"
+        ),
+        "Invalid PR state"
+    );
+    let url = normalize_prs(&[input.url])?.remove(0);
+    expire(db, &input.project_id)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let task = entries::read(&tx, &input.project_id, &input.task_id)?;
+    let run = read_run(&tx, &input.project_id, &input.task_id)?;
+    let previous: String = tx
+        .query_row(
+            "SELECT state FROM task_pull_requests WHERE task_id=?1 AND url=?2",
+            params![task.id, url],
+            |r| r.get(0),
+        )
+        .optional()?
+        .context("Pull request is not tracked by this task")?;
+    let state = match (previous.as_str(), input.state.as_str()) {
+        ("deployed", _) | ("merged", "open" | "closed") => previous.as_str(),
+        (_, state) => state,
+    };
+    if state != previous {
+        tx.execute(
+            "UPDATE task_pull_requests SET state=?3 WHERE task_id=?1 AND url=?2",
+            params![task.id, url, state],
+        )?;
+        append_event(
+            &tx,
+            &task.id,
+            "pr_status",
+            &json!({"url":url,"state":state}),
+        )?;
+        let previous_history = task
+            .metadata
+            .get("history_document_id")
+            .and_then(Value::as_str);
+        if run.finished_at.is_some()
+            && let Some(history) = reusable_history(&tx, &task.project_id, previous_history)
+        {
+            let document = documents::read(&tx, &task.project_id, &history)?;
+            let finish: Option<String> = tx.query_row(
+                "SELECT finish_input FROM task_runs WHERE id=?1",
+                [&task.id],
+                |r| r.get(0),
+            )?;
+            let finish = finish
+                .as_deref()
+                .map(serde_json::from_str::<Value>)
+                .transpose()?
+                .unwrap_or_default();
+            let summary = finish["body"].as_str().unwrap_or(&task.body);
+            documents::write_task_history(
+                &tx,
+                &task.project_id,
+                &task.id,
+                &document.title,
+                &history_body(&tx, &task.project_id, &task.id, summary)?,
+                Some(&history),
+            )?;
+        }
+    }
+    if let Some(todo) = run.todo_id.as_ref() {
+        let todo = entries::read(&tx, &task.project_id, todo)?;
+        let prs = read_prs(&tx, &task.project_id, Some(&task.id))?;
+        if todo.status == "pending_release"
+            && todo.metadata.get("release_auto") == Some(&Value::Bool(true))
+            && todo.metadata.get("release_task_id").and_then(Value::as_str)
+                == Some(task.id.as_str())
+            && prs.iter().all(|pr| pr["state"] != "open")
+            && prs
+                .iter()
+                .any(|pr| pr["state"] == "merged" || pr["state"] == "deployed")
+            && blockers(&tx, &task.project_id, Some(&todo.id))?.is_empty()
+        {
+            workflow::patch(&tx, todo, Some("completed".into()), Map::new())?;
+        }
+    }
+    let result = task_response(&tx, &task.id, &task.project_id, false)?;
+    tx.commit()?;
+    Ok(result)
 }

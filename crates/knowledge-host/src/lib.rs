@@ -403,6 +403,11 @@ impl Host {
                             | "unlink_documents"
                             | "import_project"
                             | "save_entry"
+                            | "save_todo"
+                            | "move_todo"
+                            | "answer_issue"
+                            | "publish_issue_answer"
+                            | "record_pr_status"
                             | "finish_task"
                             | "delete_entry"
                     )

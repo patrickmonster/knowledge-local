@@ -32,7 +32,7 @@ pub(super) struct Document {
     pub(super) revision: i64,
     created_at: String,
     updated_at: String,
-    deleted_at: Option<String>,
+    pub(super) deleted_at: Option<String>,
     tags: Vec<String>,
     #[serde(default)]
     document_links: Vec<String>,
@@ -57,7 +57,7 @@ fn document(row: &Row<'_>) -> rusqlite::Result<Document> {
     })
 }
 
-fn read(connection: &Connection, project_id: &str, id: &str) -> Result<Document> {
+pub(super) fn read(connection: &Connection, project_id: &str, id: &str) -> Result<Document> {
     connection
         .query_row(
             &format!("{SELECT_DOCUMENT} WHERE d.project_id = ?1 AND d.id = ?2"),
@@ -206,7 +206,7 @@ pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Valu
     encode(document)
 }
 
-fn write(connection: &Connection, input: SaveInput) -> Result<Document> {
+pub(super) fn write(connection: &Connection, input: SaveInput) -> Result<Document> {
     require_project(connection, &input.project_id)?;
     let title = nonempty(&input.title, "문서 제목")?;
     let existing = input
