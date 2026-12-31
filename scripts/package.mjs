@@ -37,21 +37,35 @@ const bundle = {
   resources:{['binaries/'+lib]:lib,'licenses/':'licenses/'},
   targets:win?['nsis']:['app']
 }
-if (win && process.env.KL_OFFLINE==='1') bundle.windows={webviewInstallMode:{type:'offlineInstaller'}}
 const config=join(cache,'bundle-'+target+'.json')
-writeFileSync(config,JSON.stringify({bundle,version}))
 const cli=process.env.TAURI_CLI || join(root,'node_modules','@tauri-apps','cli','tauri.js')
-run(process.execPath,[cli,'build','--ci','--config',config,...targetArgs],desktop)
+function packageApp(command, settings) {
+    writeFileSync(config, JSON.stringify({bundle:settings,version}))
+    run(process.execPath,[cli,command,'--ci','--config',config,...targetArgs],desktop)
+}
 const destination = join(root,'target','distribution')
 const offline = join(destination,'Offline')
 mkdirSync(offline,{recursive:true})
 if (win) {
-    const archiveDir=join(dir,'bundle','nsis')
-    const setup=readdirSync(archiveDir).find(name=>name.endsWith('_x64-setup.exe') && name.includes('_'+version+'_'))
-    if (!setup) throw Error('Windows 설치판을 찾을 수 없습니다.')
-    const output=process.env.KL_OFFLINE==='1'?join(offline,'Knowledge-Setup-Offline-x64.exe'):join(destination,'Knowledge-Setup-x64.exe')
-    copyFileSync(join(archiveDir,setup),output)
+    const mode = process.env.KL_OFFLINE
+    const offlineBundle = {...bundle, windows:{webviewInstallMode:{type:'offlineInstaller'}}}
+    function saveInstaller(output) {
+        const archiveDir=join(dir,'bundle','nsis')
+        const setup=readdirSync(archiveDir).find(name=>name.endsWith('_x64-setup.exe') && name.includes('_'+version+'_'))
+        if (!setup) throw Error('Windows 설치판을 찾을 수 없습니다.')
+        copyFileSync(join(archiveDir,setup),output)
+    }
+    // 두 설치판의 NSIS 출력 경로가 같으므로 일반판을 먼저 보관한다.
+    if (mode !== '1') {
+        packageApp('build', bundle)
+        saveInstaller(join(destination,'Knowledge-Setup-x64.exe'))
+    }
+    if (mode === '1' || mode === 'both') {
+        packageApp(mode === 'both' ? 'bundle' : 'build', offlineBundle)
+        saveInstaller(join(offline,'Knowledge-Setup-Offline-x64.exe'))
+    }
 } else {
+    packageApp('build', bundle)
     const app = join(dir,'bundle/app/Knowledge Local.app')
     const actual = existsSync(app)?app:join(dir,'bundle/macos/Knowledge Local.app')
     if (!process.env.APPLE_SIGNING_IDENTITY) run('codesign',['--force','--deep','--sign','-',actual])

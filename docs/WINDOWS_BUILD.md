@@ -17,9 +17,10 @@ export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
 export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 cargo test --workspace --locked --target x86_64-pc-windows-gnu --no-run
-npm run package -- x86_64-pc-windows-gnu
-KL_OFFLINE=1 npm run package -- x86_64-pc-windows-gnu
+KL_OFFLINE=both npm run package -- x86_64-pc-windows-gnu
 ```
+
+Windows 일반판과 오프라인판이 모두 필요하면 `KL_OFFLINE=both`를 지정한다. PowerShell에서는 `$env:KL_OFFLINE='both'`로 설정한 뒤 `npm run package`를 실행한다. CI도 이 방식으로 일반판을 저장한 뒤 같은 앱 바이너리에 WebView2 설치 프로그램을 추가해 오프라인판을 만든다. 변수를 생략하면 일반판만, `1`로 설정하면 오프라인판만 빌드한다.
 
 ## 두 플랫폼 공용 오프라인 ZIP
 
