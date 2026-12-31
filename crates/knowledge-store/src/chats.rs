@@ -29,6 +29,8 @@ pub(super) struct Turn {
     question: String,
     excerpts: Vec<Excerpt>,
     answer: String,
+    #[serde(default)]
+    activities: Vec<Value>,
 }
 
 pub(super) fn list(db: &Connection, scope: Scope) -> Result<Value> {
@@ -46,15 +48,73 @@ pub(super) fn list(db: &Connection, scope: Scope) -> Result<Value> {
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
+// Keep private messages out of project indexes, embeddings and MCP search.
+pub(super) fn search(db: &Connection, args: &Value) -> Result<Value> {
+    let matcher = retrieval::search_pattern(args)?;
+    let projects = args["project_ids"]
+        .as_array()
+        .context("프로젝트 범위 누락")?;
+    ensure!(projects.iter().all(Value::is_string), "잘못된 검색 범위");
+    let mut stmt = db.prepare(
+        "SELECT c.id, c.project_id, c.provider, c.title, c.updated_at, t.seq, t.question, t.answer
+         FROM ai_turns t JOIN ai_chats c ON c.id=t.chat_id
+         WHERE (c.project_id IS NULL AND ?1) OR c.project_id IN (SELECT value FROM json_each(?2))
+         ORDER BY t.seq DESC",
+    )?;
+    let mut rows = stmt.query(params![
+        args["include_general"] == true,
+        args["project_ids"].to_string()
+    ])?;
+    let mut position = db.prepare("SELECT count(*) FROM ai_turns WHERE chat_id=?1 AND seq<?2")?;
+    let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 100) as usize;
+    let mut skip = args["offset"].as_u64().unwrap_or(0);
+    let mut hits = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let seq: i64 = row.get(5)?;
+        for (column, field) in [(6, "question"), (7, "answer"), (3, "title")] {
+            let text = row.get_ref(column)?.as_str()?;
+            let Some(found) = matcher.find(text) else {
+                continue;
+            };
+            let index: i64 = position.query_row(params![id, seq], |row| row.get(0))?;
+            // A title is derived from the first question, so return it only once.
+            if field == "title" && index != 0 {
+                break;
+            }
+            if skip > 0 {
+                skip -= 1;
+                break;
+            }
+            let start = text[..found.start()]
+                .char_indices()
+                .rev()
+                .nth(31)
+                .map_or(0, |(i, _)| i);
+            let snippet: String = text[start..].chars().take(180).collect();
+            hits.push(json!({
+                "id":id, "project_id":row.get::<_,Option<String>>(1)?,
+                "provider":row.get::<_,String>(2)?, "title":row.get::<_,String>(3)?,
+                "updated_at":row.get::<_,String>(4)?, "turn":index, "field":field, "snippet":snippet
+            }));
+            break;
+        }
+        if hits.len() == limit {
+            break;
+        }
+    }
+    Ok(Value::Array(hits))
+}
+
 pub(super) fn get(db: &Connection, chat: Chat) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT question, excerpts, answer FROM ai_turns JOIN ai_chats ON id = chat_id
+        "SELECT question, excerpts, answer, activities FROM ai_turns JOIN ai_chats ON id = chat_id
          WHERE id = ?1 AND project_id IS ?2 AND provider = ?3 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![chat.id, chat.project_id, chat.provider], |row| {
         Ok(json!({
             "question":row.get::<_, String>(0)?, "excerpts":read_json::<Vec<Excerpt>>(row, 1)?,
-            "answer":row.get::<_, String>(2)?
+            "answer":row.get::<_, String>(2)?, "activities":read_json::<Vec<Value>>(row, 3)?
         }))
     })?;
     let turns = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -74,6 +134,8 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
             && uuid::Uuid::parse_str(&turn.request).is_ok()
             && question.len() <= 40_000
             && turn.answer.len() <= 2 * 1024 * 1024
+            && turn.activities.len() <= 32
+            && turn.activities.iter().all(|item| item.is_object() && item.to_string().len() <= 4096)
             && turn.excerpts.len() <= 4
             && (chat.project_id.is_some() || turn.excerpts.iter().all(|e|e.file))
             && turn
@@ -110,12 +172,12 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
     // IPC 응답이 유실되어 같은 저장 요청을 다시 보내도 한 번만 기록한다.
     let excerpts = serde_json::to_string(&turn.excerpts)?;
     let changed = tx.execute(
-        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(request) DO UPDATE SET request = excluded.request
          WHERE chat_id = excluded.chat_id AND question = excluded.question
-           AND excerpts = excluded.excerpts AND answer = excluded.answer",
-        params![chat.id, turn.request, question, excerpts, turn.answer],
+           AND excerpts = excluded.excerpts AND answer = excluded.answer AND activities = excluded.activities",
+        params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?],
     )?;
     ensure!(changed == 1, "이미 사용한 요청입니다");
     tx.commit()?;
@@ -187,4 +249,70 @@ pub(super) fn context(db: &Connection, dir: &Path, args: Value) -> Result<Value>
         "description":clip(project["description"].as_str().unwrap_or_default(),700),
         "document_count":project["document_count"],"documents":documents,"indexed_files":files,"snippets":snippets}),
     )
+}
+
+// Use the same redaction as the project snapshot before any text reaches a provider.
+pub(super) fn tool_output(db: &Connection, dir: &Path, args: Value) -> Result<Value> {
+    let project = args["project_id"].as_str().context("프로젝트 누락")?;
+    let clean = portable::PortableText::new(db, dir, project)?;
+    let clip = |s: &Value, max| {
+        clean
+            .clean(s.as_str().unwrap_or_default())
+            .chars()
+            .take(max)
+            .collect::<String>()
+    };
+    let tool = args["tool"].as_str().context("도구 누락")?;
+    let mut output = Vec::new();
+    let mut budget = 48_000usize;
+    for entry in args["items"].as_array().context("도구 응답 오류")? {
+        let title = clip(&entry["title"], 100);
+        let row = match tool {
+            "search_knowledge" => {
+                json!({"title":title, "path":clip(&entry["path"],180), "body":clip(&entry["body"],1000)})
+            }
+            "list_rules" | "list_skills" | "get_skill" => {
+                // Chat has a project scope, but no verified branch or working paths.
+                if entry["project_id"] != project
+                    || entry["status"] != "active"
+                    || entry["metadata"]["enabled"] == false
+                    || entry["metadata"]["enabled"] == 0
+                    || entry["metadata"]["scope"]["branch"].is_string()
+                    || entry["metadata"]["scope"]["paths"].is_array()
+                {
+                    continue;
+                }
+                let max = match tool {
+                    "list_skills" => 160,
+                    "list_rules" => 48_000,
+                    _ => 12_000,
+                };
+                let mut item = json!({"title":title,"body":clip(&entry["body"],max)});
+                if tool != "list_skills"
+                    && entry["body"]
+                        .as_str()
+                        .is_some_and(|s| s.chars().count() > max)
+                {
+                    item["truncated"] = json!(true);
+                }
+                if tool == "list_skills" {
+                    item["id"] = entry["id"].clone();
+                    item["trigger"] = json!(clip(&entry["metadata"]["trigger"], 100));
+                }
+                item
+            }
+            _ => bail!("허용되지 않은 도구"),
+        };
+        let bytes = row.to_string().len();
+        if bytes > budget {
+            ensure!(
+                tool != "list_rules",
+                "규칙의 전체 길이가 제한을 초과했습니다"
+            );
+            break;
+        }
+        budget -= bytes;
+        output.push(row);
+    }
+    Ok(json!(output))
 }

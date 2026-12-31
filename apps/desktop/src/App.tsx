@@ -1,6 +1,7 @@
+import { clearChatJobs } from './features/chatJobs';
 import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
+import { dispatch, errorMessage, type ChatHit, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
 import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
 import { UpdateProgress, useUpdates } from './features/Updates';
 import { Dashboard } from './features/Dashboard';
@@ -72,6 +73,7 @@ function Workspace({ dark, settings, setSettings }: {
   const [projectId, setProjectId] = useState(() => storageGet('project'));
   const [route, setRoute] = useState<Route>(initialRoute);
   const [recordId, setRecordId] = useState<string>();
+  const [chatTarget, setChatTarget] = useState<ChatHit>();
   const [nodeId, setNodeId] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -158,15 +160,23 @@ function Workspace({ dark, settings, setSettings }: {
       return;
     }
     if (!await guard()) return;
+    setChatTarget(undefined);
     setRoute(view);
     setRecordId(view === 'documents' || isMenuRoute(view) || isEntryRoute(view) ? destination : undefined);
     setNodeId(view === 'graph' ? destination : undefined);
     setNavigation(false);
   };
 
+  const openChat = (hit: ChatHit) => {
+    if (hit.project_id) setProjectId(hit.project_id);
+    setChatTarget(hit);
+    setRoute('aiChat');
+    setNavigation(false);
+  };
   useWorkspaceKey('k', () => void navigate('search'));
   const activate = async (id: string) => {
     if (id === projectId || !await guard()) return;
+    setChatTarget(undefined);
     setProjectId(id);
     setRecordId(undefined);
     setNodeId(undefined);
@@ -279,6 +289,7 @@ function Workspace({ dark, settings, setSettings }: {
   const removeProject = async () => {
     if (!project || !await confirm({ title: t('projectRemoveConfirm'), description: `${project.name} · ${t('projectRemoveHint')}`, action: t('delete'), danger: true })) return;
     try {
+      clearChatJobs(project.id);
       await dispatch('delete_project', { project_id: project.id });
       dirty.current = false;
       setRecordId(undefined);
@@ -337,7 +348,8 @@ function Workspace({ dark, settings, setSettings }: {
         </header>
         <div className="view-root">
           {route === 'settings' ? <Settings updates={updates} settings={settings} onSettings={setSettings} onRestore={restoreApp} />
-            : route === 'aiChat' ? <AiChat key={project?.id} project={project} settings={() => void navigate('settings')} />
+            : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project?.id ?? ''} openChat={openChat} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
+            : route === 'aiChat' ? <AiChat key={project?.id} target={chatTarget} project={project} settings={() => void navigate('settings')} />
             : route === 'mcp' ? <Mcp projects={projects} />
               : !project ? <div className="no-project-view">
                 {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={(id) => void activate(id)} />}
@@ -346,7 +358,6 @@ function Workspace({ dark, settings, setSettings }: {
                 : route === 'dashboard' ? <Dashboard key={liveKey} project={project} index={currentIndex} indexing={isIndexing} indexError={activeIndexError} onImport={() => { setDataVersion((value) => value + 1); void trackIndex(project.id); }}
                   runIndex={() => void indexProject()} controlIndex={controlIndex} openDocument={(id) => void navigate('documents', id)} openDecision={(id) => void navigate('decision', id)} openGraph={() => void navigate('graph')} openDocuments={() => void navigate('documents')} />
                   : route === 'documents' || route === 'wiki' || isMenuRoute(route) ? <Documents key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} wiki={route === 'wiki'} menu={activeMenu} openId={recordId} />
-                    : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project.id} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
                       : route === 'graph' ? <Suspense fallback={<Loading />}><GraphView key={`${liveKey}:${nodeId ?? ''}`} projectId={project.id} startNode={nodeId} indexProject={() => void indexProject()} isIndexing={isIndexing} dark={dark} indexRevision={currentIndex?.updated_at ?? currentIndex?.indexed_at} openDocument={(id) => void navigate('documents', id)} onImport={() => void trackIndex(project.id)} /></Suspense>
                         : (route === 'rule' || route === 'prompt') ? <LibraryEntries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />
                         : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} openRelated={(target, id) => void navigate(target, id)} />}

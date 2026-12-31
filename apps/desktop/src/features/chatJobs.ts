@@ -1,0 +1,147 @@
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { useSyncExternalStore } from 'react';
+import { dispatch, errorMessage, type AiTurn, type ChatSummary, type AiRequest, type AiActivity } from '../api';
+import { conversationContext } from './conversationContext';
+
+type Message = Pick<AiTurn, 'question' | 'excerpts'> &
+  Pick<AiRequest, 'model' | 'effort' | 'images' | 'project_id'>;
+
+type Job = {
+  chat: ChatSummary;
+  turns: AiTurn[];
+  message: Message;
+  request: string;
+  answer: string;
+  activities: AiActivity[];
+  state: 'asking' | 'saving' | 'unsaved' | 'failed' | 'done';
+  error?: string;
+  queue: Message[];
+};
+
+// Requests and saves outlive a route change. Only completed turns go to SQLite.
+let jobs: Job[] = [];
+// A token should only re-render the live reply, not the sidebar or past turns.
+const streams = new Map<string, string>();
+const subscribers = new Set<() => void>();
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+export const currentJobs = () => jobs;
+export const useStream = (request: string) => useSyncExternalStore(subscribe, () => streams.get(request) ?? '');
+export const useChatJobs = () => useSyncExternalStore(subscribe, currentJobs);
+
+function publish(next: Job[]) {
+  jobs = next;
+  subscribers.forEach(listener => listener());
+}
+
+export function forgetChat(request: string) {
+  streams.delete(request);
+  publish(jobs.filter(job => job.request !== request));
+}
+
+export function clearChatJobs(projectId?: string) {
+  for (const job of jobs) {
+    if (projectId && job.chat.project_id !== projectId) continue;
+    forgetChat(job.request);
+    if (job.state === 'asking') void dispatch('ai_cancel', { request: job.request }).catch(() => undefined);
+  }
+}
+
+function update(request: string, patch: Partial<Job>) {
+  const current = jobs.find(job => job.request === request);
+  if (!current) return;
+  const next = { ...current, ...patch };
+  publish(jobs.map(job => job === current ? next : job));
+  return next;
+}
+
+export function removeQueued(request: string, index: number) {
+  const job = jobs.find(item => item.request === request);
+  if (job) update(request, { queue: job.queue.filter((_, i) => i !== index) });
+}
+
+export function sendMessage(chat: ChatSummary, turns: AiTurn[], message: Message) {
+  const job = jobs.find(item => item.chat.id === chat.id);
+  if (job && job.state !== 'done' && job.state !== 'failed') {
+    update(job.request, { queue: [...job.queue, message] });
+    return;
+  }
+  if (job?.state === 'failed' && !job.turns.length) chat = { ...chat, title: message.question.slice(0, 80) };
+  start(chat, job?.turns ?? turns, message, []);
+}
+
+function start(chat: ChatSummary, turns: AiTurn[], message: Message, queue: Message[]) {
+  const job: Job = { chat, turns, message, request: crypto.randomUUID(), answer: '', activities: [], state: 'asking', queue };
+  publish([job, ...jobs.filter(item => item.chat.id !== chat.id)]);
+  void ask(job);
+}
+
+async function ask({ request, message, chat, turns }: Job) {
+  const { question, excerpts, ...options } = message;
+  const prompt = JSON.stringify({ ...conversationContext(turns), excerpts, question });
+  let partial = '';
+  let frame = 0;
+  let finished = false;
+  try {
+    const onDelta = new Channel<string | AiActivity>(delta => {
+      if (finished) return;
+      if (typeof delta !== 'string') {
+        const job = jobs.find(item => item.request === request);
+        if (job) {
+          const activities = [...job.activities];
+          activities[delta.index] = delta;
+          update(request, { activities });
+        }
+        return;
+      }
+      partial += delta;
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!jobs.some(job => job.request === request)) return;
+        streams.set(request, partial);
+        subscribers.forEach(listener => listener());
+      });
+    });
+    const { answer, activities } = await invoke<{ answer: string; activities: AiActivity[] }>('ai_ask', {
+      args: { provider: chat.provider, request, prompt, ...options }, onDelta,
+    });
+    const completed = update(request, { state: 'saving', answer, activities, message: { question, excerpts, project_id: options.project_id } });
+    if (completed) void save(completed);
+  } catch (reason) {
+    const activities = jobs.find(item => item.request === request)?.activities.map(item =>
+      item.status === 'running' ? { ...item, status: 'stopped' as const } : item);
+    update(request, { state: 'failed', answer: partial, activities: activities ?? [], error: errorMessage(reason) });
+  } finally {
+    finished = true;
+    streams.delete(request);
+    cancelAnimationFrame(frame);
+  }
+}
+
+async function save({ request, chat, turns, message, answer, activities }: Job) {
+  const turn = { question: message.question, excerpts: message.excerpts, answer, activities };
+  try {
+    const { id, provider, project_id } = chat;
+    const saved = await dispatch('save_ai_turn', { id, provider, project_id, ...turn, request });
+    const job = jobs.find(item => item.request === request);
+    if (!job) return;
+    const history = [...turns, turn];
+    if (job.queue.length) start(saved, history, job.queue[0], job.queue.slice(1));
+    else update(request, { state: 'done', chat: saved, turns: history });
+  } catch {
+    update(request, { state: 'unsaved' });
+  }
+}
+
+export function retry(job: Job) {
+  if (job.state === 'failed') start(job.chat, job.turns, job.message, job.queue);
+  if (job.state === 'unsaved' && update(job.request, { state: 'saving' })) void save(job);
+}
+
+export function skipFailed(job: Job) {
+  if (job.queue.length) start(job.chat, job.turns, job.queue[0], job.queue.slice(1));
+  else if (job.turns.length) update(job.request, { state: 'done' });
+  else forgetChat(job.request);
+}

@@ -1088,7 +1088,8 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     let mut turn = json!({
         "id":uuid::Uuid::new_v4().to_string(),"project_id":first,"provider":"claude",
         "request":uuid::Uuid::new_v4().to_string(), "question":"처음\n질문",
-        "excerpts":[{"title":"코드","text":"private-code"}],"answer":"private-answer"
+        "excerpts":[{"title":"코드","text":"private-code"}],"answer":"private-answer",
+        "activities":[{"index":0,"tool":"list_rules","reason":"context","status":"done","count":1}]
     });
     let summary = call(&mut store, "save_ai_turn", turn.clone());
     assert_eq!(summary["title"], "처음 질문");
@@ -1111,9 +1112,53 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     general["project_id"] = Value::Null;
     general["excerpts"] = json!([]);
     call(&mut store, "save_ai_turn", general.clone());
+    let mut scope = json!({"query":"PRIVATE-ANSWER","project_ids":[second]});
+    assert_eq!(
+        call(&mut store, "search_ai_chats", scope.clone()),
+        json!([])
+    );
+    scope["project_ids"] = json!([first, second]);
+    let hits = call(&mut store, "search_ai_chats", scope.clone());
+    assert_eq!(hits.as_array().unwrap().len(), 2);
+    assert_eq!(hits[0]["turn"], 1);
+    assert_eq!(hits[0]["field"], "answer");
+    assert_eq!(hits[1]["turn"], 0);
+    let mut page = scope.clone();
+    page["limit"] = json!(1);
+    assert_eq!(
+        call(&mut store, "search_ai_chats", page.clone()),
+        json!([hits[0]])
+    );
+    page["offset"] = json!(1);
+    assert_eq!(call(&mut store, "search_ai_chats", page), json!([hits[1]]));
+    assert!(!hits.to_string().contains("private-code"));
+    scope["query"] = json!("private-code");
+    assert_eq!(
+        call(&mut store, "search_ai_chats", scope.clone()),
+        json!([])
+    );
+    scope["query"] = json!("처음 질문");
+    assert_eq!(
+        call(&mut store, "search_ai_chats", scope.clone())[0]["field"],
+        "title"
+    );
+    scope["include_general"] = json!(true);
+    scope["query"] = json!("두 번");
+    assert_eq!(
+        call(&mut store, "search_ai_chats", scope.clone())
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    scope["project_ids"] = json!([]);
+    let general_hits = call(&mut store, "search_ai_chats", scope.clone());
+    assert_eq!(general_hits[0]["id"], general["id"]);
+    assert_eq!(general_hits[0]["field"], "question");
     drop(store);
     let mut store = Store::open(root.path()).unwrap();
     let turns = call(&mut store, "get_ai_chat", turn.clone());
+    assert_eq!(turns[0]["activities"], turn["activities"]);
     assert_eq!(turns.as_array().unwrap().len(), 2);
     assert_eq!(turns[0]["excerpts"], turn["excerpts"]);
     assert_eq!(turns[1]["question"], "두 번째");
@@ -1132,6 +1177,7 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     call(&mut store, "delete_project", json!({"project_id":first}));
     assert!(store.call("get_ai_chat", turn.clone()).is_err());
     call(&mut store, "delete_ai_chat", general.clone());
+    assert_eq!(call(&mut store, "search_ai_chats", scope), json!([]));
     assert!(store.call("get_ai_chat", general).is_err());
     assert_eq!(call(&mut store, "list_ai_chats", json!({})), json!([]));
     call(

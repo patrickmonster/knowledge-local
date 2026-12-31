@@ -1,3 +1,4 @@
+import { clearChatJobs } from './chatJobs';
 import { useCallback, useEffect, useState } from 'react';
 import { ArchiveRestore, Copy, DatabaseBackup, Download, Gauge, HardDrive, Keyboard, Monitor, Plug, RefreshCw, Settings2 } from 'lucide-react';
 import { dispatch, errorMessage, performanceModes, type Language, type PerformanceMode, type Project, type Settings as UserSettings, type Theme } from '../api';
@@ -87,6 +88,7 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
   const restore = async (name: string) => {
     if (!await confirm({ title: t('backupConfirm'), description: name, action: t('restore'), danger: true })) return;
     void run('restore', async () => {
+      clearChatJobs();
       await dispatch('restore_backup', { name });
       await onRestore();
       backups.refresh();

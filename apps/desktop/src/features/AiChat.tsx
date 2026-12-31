@@ -1,11 +1,30 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type SaveTurn } from '../api';
+import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit } from '../api';
 import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
+import { ChatActivity } from './ChatActivity';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
+import { currentJobs, forgetChat, removeQueued, retry, sendMessage, skipFailed, useChatJobs, useStream } from './chatJobs';
+
+const Answer = memo(Markdown);
+
+function StreamingAnswer({ request, provider, follow }: {
+  request: string; provider: AiId; follow: React.RefObject<boolean>;
+}) {
+  const { t } = useLanguage();
+  const text = useStream(request);
+  const node = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (text && follow.current) node.current?.scrollIntoView({ block: 'end' });
+  }, [text, follow]);
+  return <>
+    <div className="ai-byline" role="status"><Bot size={16} />{text ? providers[provider] : t('aiThinking')}</div>
+    <div ref={node} className="ai-stream" aria-live="off">{text}</div>
+  </>;
+}
 
 function Attach({ project, add, close }: { project: Project; add: (excerpt: Excerpt) => void; close: () => void }) {
   const { t } = useLanguage();
@@ -30,7 +49,7 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
   </Modal>;
 }
 
-type HistoryData = { chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
+type HistoryData = { target?: ChatHit; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
 type Attachment = { excerpt: Excerpt; image?: string; truncated?: boolean };
 const attachmentLimit = 4;
 const effortLabels: Record<string, [string, string]> = {
@@ -125,9 +144,16 @@ function Conversation({ initial, project, available, settings }: {
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
   const [showHistory, setShowHistory] = useState(false);
-  const [pending, setPending] = useState<SaveTurn>();
-  const [sending, setSending] = useState<Pick<Turn, 'question' | 'excerpts'>>();
-  const [turns, setTurns] = useState(initial.turns);
+  const [savedTurns, setTurns] = useState(initial.turns);
+  const jobs = useChatJobs();
+  const visible = jobs.filter(job => !job.chat.project_id || job.chat.project_id === project?.id);
+  const job = visible.find(item => item.chat.id === active?.id);
+  const turns = job?.turns ?? savedTurns;
+  const sending = job && job.state !== 'done' ? job : undefined;
+  const waiting = sending?.state === 'asking' || sending?.state === 'saving';
+  const failed = sending?.state === 'failed' || sending?.state === 'unsaved';
+  const byId = new Map(visible.map(item => [item.chat.id, item]));
+  const records = [...visible.map(item => item.chat), ...chats.filter(chat => !byId.has(chat.id))];
   const provider = active?.provider ?? selected ?? available[0];
   const connected = available.includes(provider);
   const [scope, setScope] = useState(initial.recent ? initial.recent.project_id : project?.id ?? null);
@@ -139,21 +165,38 @@ function Conversation({ initial, project, available, settings }: {
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const request = useRef('');
+  const follow = useRef(true);
+  const [target, setTarget] = useState(initial.target);
+  const match = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const compositionEnded = useRef(-Infinity);
-  const dirty = Boolean(pending || input.trim() || attachments.length);
+  const dirty = Boolean(input.trim() || attachments.length);
   const locked = busy || picking;
   const incompatibleImages = provider !== 'codex' && attachments.some((item) => item.image);
   useDirty(locked || dirty);
-  useEffect(() => () => {
-    if (request.current) void dispatch('ai_cancel', { request: request.current }).catch(() => undefined);
-  }, []);
-  useEffect(() => { latest.current?.scrollIntoView({ block: 'end' }); }, [turns, sending]);
+  useEffect(() => {
+    for (const item of jobs) {
+      if (item.state !== 'done' || (item.chat.project_id && item.chat.project_id !== project?.id)) continue;
+      setChats(previous => [item.chat, ...previous.filter(chat => chat.id !== item.chat.id)]);
+      if (active?.id === item.chat.id) {
+        setActive(item.chat);
+        setTurns(item.turns);
+      }
+      forgetChat(item.request);
+    }
+  }, [jobs, active?.id, project?.id]);
+  useEffect(() => {
+    follow.current = !match.current;
+    match.current?.scrollIntoView({ block: 'start' });
+  }, [active?.id]);
+  useEffect(() => {
+    if (follow.current) latest.current?.scrollIntoView({ block: 'end' });
+  }, [turns, sending?.answer, sending?.request]);
 
   const discard = () => !dirty || confirm({ title: t('dirty'), action: t('discard'), danger: true });
   const reset = (chat: ChatSummary | undefined, messages: Turn[], nextScope: string | null, next?: AiId) => {
+    setTarget(undefined);
     setActive(chat);
     setSelected(next);
     setModel(undefined);
@@ -163,7 +206,6 @@ function Conversation({ initial, project, available, settings }: {
     setTurns(messages);
     setInput('');
     setAttachments([]);
-    setPending(undefined);
     setError('');
     setShowHistory(false);
   };
@@ -172,8 +214,9 @@ function Conversation({ initial, project, available, settings }: {
     reset(undefined, [], nextScope, connected ? provider : available[0]);
   };
   const changeProvider = async (next: AiId) => {
-    if (locked || pending || next === provider) return false;
+    if (locked || next === provider) return false;
     if (active && !await confirm({ title: t('aiSwitch'), action: t('aiNew') })) return false;
+    setTarget(undefined);
     setActive(undefined);
     setTurns([]);
     setSelected(next);
@@ -187,7 +230,8 @@ function Conversation({ initial, project, available, settings }: {
     if (!await discard()) return;
     setBusy(true);
     try {
-      reset(chat, await dispatch('get_ai_chat', chat), chat.project_id);
+      const live = currentJobs().find(item => item.chat.id === chat.id);
+      reset(chat, live?.turns ?? await dispatch('get_ai_chat', chat), chat.project_id);
     } catch (reason) { notice(errorMessage(reason), true); }
     finally { setBusy(false); }
   };
@@ -200,16 +244,6 @@ function Conversation({ initial, project, available, settings }: {
       setChats((items) => items.filter((item) => item.id !== chat.id));
       if (chat.id === active?.id) reset(undefined, [], scope, connected ? provider : available[0]);
     } catch (reason) { notice(errorMessage(reason), true); }
-    finally { setBusy(false); }
-  };
-  const save = async (turn: SaveTurn) => {
-    setBusy(true);
-    try {
-      const saved = await dispatch('save_ai_turn', turn);
-      setActive(saved);
-      setChats((items) => [saved, ...items.filter((item) => item.id !== saved.id)]);
-      setPending(undefined);
-    } catch { setPending(turn); }
     finally { setBusy(false); }
   };
   const add = (attachment: Attachment) => {
@@ -229,36 +263,27 @@ function Conversation({ initial, project, available, settings }: {
   };
 
   const recentContext = useMemo(() => conversationContext(turns), [turns]);
-  const canSend = connected && !locked && !pending && !incompatibleImages && Boolean(input.trim());
-  const submit = async () => {
-    if (!canSend || request.current || composing.current) return;
+  const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && !incompatibleImages && Boolean(input.trim());
+  const submit = () => {
+    if (!canSend || composing.current) return;
     const question = input.trim();
-    const excerpts = attachments.map((item) => item.excerpt);
-    const images = provider === 'codex' ? attachments.flatMap((item) => item.image ? [item.image] : []) : [];
-    const prompt = JSON.stringify({ ...recentContext, excerpts, question });
-    request.current = crypto.randomUUID();
-    setSending({ question, excerpts });
-    setBusy(true);
+    const excerpts = attachments.map(item => item.excerpt);
+    const images = attachments.flatMap(item => item.image ? [item.image] : []);
+    const chat = job?.chat ?? active ?? {
+      id: crypto.randomUUID(), provider, project_id: scope, title: question.slice(0, 80), updated_at: new Date().toISOString(),
+    };
+    follow.current = true;
+    setTarget(undefined);
+    setActive(chat);
     setError('');
-    try {
-      const answer = await dispatch('ai_ask', {
-        provider, prompt, request: request.current, project_id: context ? scopedProject?.id ?? null : null,
-        ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(images.length ? { images } : {}),
-      });
-      const turn = { question, excerpts, answer };
-      setTurns([...turns, turn]);
-      setSending(undefined);
-      setInput('');
-      setAttachments([]);
-      await save({ ...turn, request: request.current, id: active?.id ?? crypto.randomUUID(), provider, project_id: scope });
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setSending(undefined);
-      request.current = '';
-      setBusy(false);
-    }
+    setInput('');
+    setAttachments([]);
+    sendMessage(chat, turns, {
+      question, excerpts, project_id: context ? scopedProject?.id ?? null : null,
+      ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(images.length ? { images } : {}),
+    });
   };
+  const matchedTurn = target && active?.id === target.id ? target.turn : -1;
   const questionBubble = (turn: Pick<Turn, 'question' | 'excerpts'>) => <div className="ai-question">
     <p>{turn.question}</p>
     {turn.excerpts.map((item, i) => item.text
@@ -270,7 +295,7 @@ function Conversation({ initial, project, available, settings }: {
     <section className="ai-thread" aria-label={t('aiChat')}>
       <header className="ai-thread-toolbar">
         <div className="ai-title">
-          {active && <strong title={active.title}>{active.title}</strong>}
+          {active && <strong title={job?.chat.title ?? active.title}>{job?.chat.title ?? active.title}</strong>}
           <span>{scopedProject?.name ?? t('aiGeneral')}</span>
         </div>
         <div className="button-row">
@@ -279,22 +304,43 @@ function Conversation({ initial, project, available, settings }: {
           <button className="button secondary compact" onClick={settings}><Settings2 size={15} />{t('aiConnections')}</button>
         </div>
       </header>
-      <div className="ai-log" aria-live="polite">
+      <div className="ai-log" aria-live="polite" onScroll={({ currentTarget: log }) => {
+        follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+      }}>
         {!turns.length && !sending && <Empty icon={Bot} title={t('aiStart')} description={t(connected ? 'aiAbout' : 'aiNoProvider')} />}
-        {turns.map((turn, index) => <div className="ai-turn" key={index} ref={!sending && index === turns.length - 1 ? latest : undefined}>
+        {turns.map((turn, index) => <div className="ai-turn" key={index} data-match={matchedTurn === index || undefined}
+          ref={matchedTurn === index ? match : !sending && index === turns.length - 1 ? latest : undefined}>
           {questionBubble(turn)}
+          <ChatActivity items={turn.activities} />
           <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
-          <Markdown body={turn.answer} />
+          <Answer body={turn.answer} />
         </div>)}
         {sending && <div className="ai-turn" ref={latest}>
-          {questionBubble(sending)}
-          <div className="ai-byline" role="status"><Bot size={16} />{t('aiThinking')}</div>
+          {questionBubble(sending.message)}
+          <ChatActivity items={sending.activities} />
+          {sending.state === 'asking' ? <StreamingAnswer request={sending.request} provider={provider} follow={follow} /> : <>
+            <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
+            {sending.state === 'failed' ? <div className="ai-stream">{sending.answer}</div> : <Answer body={sending.answer} />}
+          </>}
         </div>}
       </div>
       <ErrorText error={known(error)} />
-      {pending && <ErrorText error={t('aiSaveError')} onRetry={busy ? undefined : () => void save(pending)} />}
+      {failed && sending && <div className="button-row">
+        <ErrorText error={sending.state === 'unsaved' ? t('aiSaveError') : known(sending.error ?? 'aiFailed')} onRetry={() => retry(sending)} />
+        <button className="button secondary compact" onClick={() => {
+          if (!sending.queue.length && !turns.length) setActive(undefined);
+          skipFailed(sending);
+        }}>{t('discard')}</button>
+      </div>}
       {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
-      {!!available.length && !pending && <div className="ai-compose">
+      {!!available.length && <div className="ai-compose">
+        {sending && sending.queue.length > 0 && <div className="button-row ai-attachments ai-queue">
+          <small>{t('aiQueued')}</small>
+          {sending.queue.map((message, i) => <button key={i} className="chip" title={message.question}
+            aria-label={t('delete') + ' ' + message.question} onClick={() => removeQueued(sending.request, i)}>
+            <span>{message.question}</span><X size={13} />
+          </button>)}
+        </div>}
         {scopedProject && <label className="ai-context">
           <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
             onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
@@ -306,7 +352,7 @@ function Conversation({ initial, project, available, settings }: {
         {attachments.some((item) => item.truncated) && <p className="config-hint">{t('aiFileTruncated')}</p>}
         {incompatibleImages && <p className="config-hint">{t('aiImagesNeedCodex')}</p>}
         {connected && <textarea aria-label={t('aiPrompt')} placeholder={t('aiPrompt')} aria-describedby="ai-privacy"
-          rows={2} readOnly={locked} maxLength={10000} value={sending ? '' : input}
+          rows={2} readOnly={locked} maxLength={10000} value={input}
           onChange={(event) => setInput(event.target.value)}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }}
@@ -332,9 +378,10 @@ function Conversation({ initial, project, available, settings }: {
           <div className="ai-send-controls">
             <ModelPicker provider={provider} available={available} model={model} effort={effort} disabled={locked}
               changeProvider={changeProvider} changeModel={(next) => { setModel(next); setEffort(undefined); }} changeEffort={setEffort} />
-            {sending ? <button className="button secondary compact" onClick={() => void dispatch('ai_cancel', { request: request.current }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>
-              : connected && <button className="button primary ai-send" aria-label={t('aiAsk')} title={t('aiAsk')}
-                disabled={!canSend} onClick={() => void submit()}><ArrowUp size={19} /></button>}
+            {sending?.state === 'asking' && <button className="button secondary compact"
+              onClick={() => void dispatch('ai_cancel', { request: sending.request }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>}
+            {connected && <button className="button primary ai-send" aria-label={t(waiting ? 'aiQueue' : 'aiAsk')}
+              title={t(waiting ? 'aiQueue' : 'aiAsk')} disabled={!canSend} onClick={submit}><ArrowUp size={19} /></button>}
           </div>
         </div>
       </div>}
@@ -348,15 +395,20 @@ function Conversation({ initial, project, available, settings }: {
       </div>
       {project && <button className="ai-general-button" disabled={locked || !available.length} onClick={() => void newChat(null)}>{t('aiNewGeneral')}</button>}
       <div className="ai-history-list">
-        {!chats.length && <p className="config-hint">{t('aiEmptyHistory')}</p>}
-        {chats.map((chat) => <div key={chat.id} className="ai-history-row">
-          <button className="ai-record" aria-current={chat.id === active?.id} disabled={locked} onClick={() => void open(chat)}>
-            <strong>{chat.title}</strong>
-            <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')} · {date(chat.updated_at)}</small>
-          </button>
-          <button className="icon-button" disabled={locked} aria-label={t('delete') + ' ' + chat.title}
-            onClick={() => void remove(chat)}><Trash2 size={15} /></button>
-        </div>)}
+        {!records.length && <p className="config-hint">{t('aiEmptyHistory')}</p>}
+        {records.map((chat) => {
+          const state = byId.get(chat.id)?.state;
+          const status = state === 'asking' || state === 'saving' ? t('aiRunning')
+            : state === 'failed' || state === 'unsaved' ? t('aiPaused') : date(chat.updated_at);
+          return <div key={chat.id} className="ai-history-row">
+            <button className="ai-record" aria-current={chat.id === active?.id} disabled={locked} onClick={() => void open(chat)}>
+              <strong>{chat.title}</strong>
+              <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')} · {status}</small>
+            </button>
+            <button className="icon-button" disabled={locked || Boolean(state)} aria-label={t('delete') + ' ' + chat.title}
+              onClick={() => void remove(chat)}><Trash2 size={15} /></button>
+          </div>;
+        })}
       </div>
     </aside>
     {attach && scopedProject && <Attach project={scopedProject} close={() => setAttach(false)}
@@ -364,15 +416,17 @@ function Conversation({ initial, project, available, settings }: {
   </>;
 }
 
-export function AiChat({ project, settings }: { project?: Project; settings: () => void }) {
+export function AiChat({ project, settings, target }: { project?: Project; target?: ChatHit; settings: () => void }) {
   const status = useResource(readProviders);
   const readHistory = useCallback(async () => {
     const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
-    const recent = chats[0];
-    const turns = recent ? await dispatch('get_ai_chat', recent) : [];
     if (project?.id) chats.push(...await dispatch('list_ai_chats', { project_id: null }));
-    return { chats, recent, turns };
-  }, [project?.id]);
+    const scope = project?.id ?? null;
+    const live = currentJobs().find(item => target ? item.chat.id === target.id : item.chat.project_id === scope);
+    const recent = live?.chat ?? chats.find(chat => target ? chat.id === target.id : chat.project_id === scope);
+    const turns = live?.turns ?? (recent ? await dispatch('get_ai_chat', recent) : []);
+    return { chats, recent, turns, target };
+  }, [project?.id, target]);
   const records = useResource(readHistory);
   const available = status.value?.filter(usable).sort((a, b) => Number(b.state === 'aiReady') - Number(a.state === 'aiReady')) ?? [];
   return <main className="ai-page content-container">

@@ -143,13 +143,23 @@ export type AiLimits = {
 
 export type AiExcerpt = { title: string; text: string; file?: boolean };
 export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
-export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string };
+export type AiActivity = {
+  index: number;
+  tool: 'list_rules' | 'list_skills' | 'get_skill' | 'project_context' | 'search_knowledge';
+  reason: 'context' | 'name' | 'trigger' | 'topic' | 'model';
+  status: 'running' | 'done' | 'error' | 'stopped';
+  count?: number; titles?: string[]; guide?: string;
+};
+export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string; activities?: AiActivity[] };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
+export type ChatHit = ChatSummary & { turn: number; field: 'title' | 'question' | 'answer'; snippet: string };
+export type AiRequest = { provider: AiId; prompt: string; request: string; project_id: string | null; model?: string; effort?: string; images?: string[] };
 export type SaveTurn = ChatKey & AiTurn & { request: string };
 
 // Feature modules can extend the typed dispatch contract via module augmentation.
 export interface Operations {
+  search_ai_chats: [{ project_ids: string[]; include_general: boolean; limit: number; offset: number; query: string; regex: boolean; case_sensitive: boolean }, ChatHit[]];
   list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
   get_ai_chat: [ChatKey, AiTurn[]];
   save_ai_turn: [SaveTurn, ChatSummary];
@@ -160,7 +170,6 @@ export interface Operations {
   ai_limits: [{ provider: AiId }, AiLimits];
   ai_models: [{ provider: AiId }, AiModel[]];
   ai_attach_file: [{ provider: AiId }, (AiExcerpt & { image_base64?: string; truncated?: boolean }) | null];
-  ai_ask: [{ provider: AiId; prompt: string; request: string; project_id: string | null; model?: string; effort?: string; images?: string[] }, string];
   ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];

@@ -181,6 +181,7 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
         "create_oauth_client",
         "decide_oauth",
         "set_public_url",
+        "search_ai_chats",
         "list_ai_chats",
         "get_ai_chat",
         "save_ai_turn",
