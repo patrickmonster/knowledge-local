@@ -3,7 +3,7 @@ stdio 클라이언트는 knowledge-mcp를 인자 없이 실행한다. HTTP는 12
 
 ## 에이전트에 요청할 수 있는 작업
 
-읽기 50개와 쓰기 45개, 총 95개 도구를 항상 제공한다. 별도의 읽기 전용 모드는 없다. 아래 예시는 클라이언트에서 자연어로 요청할 수 있다.
+연결된 MCP 클라이언트는 허용된 프로젝트 범위에서 읽기와 쓰기를 모두 사용할 수 있다. 현재 도구와 입력 스키마는 `tools/list`로 조회한다. 아래 예시는 클라이언트에서 자연어로 요청할 수 있다.
 
 | 요청 예시 | 사용하는 도구 | 종류 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ stdio 클라이언트는 knowledge-mcp를 인자 없이 실행한다. HTTP는 12
 | 검토할 내용을 할 일로 등록하고 막힌 부분을 이슈로 남겨 줘 | `create_todo`, `create_issue` | 쓰기 |
 | 결정 사항을 기억에 저장하고 작업 결과를 기록해 줘 | `save_memory`, `finish_task` | 쓰기 |
 | 내가 만든 메뉴의 항목을 찾아 줘 | `list_menus`, `list_documents`, `get_document` | 읽기 |
-| 이 JSON 파일을 빈 프로젝트에 가져와 줘 | `list_projects`, `import_project` | 쓰기 |
+| 이 JSON 또는 Markdown ZIP을 미리 확인한 뒤 프로젝트에 가져와 줘 | `list_projects`, `import_project` | 쓰기 |
 | 이전 에이전트가 시작한 작업을 이어받아 줘 | `get_task_context`, `resume_task` | 쓰기 |
 
 문서, 메뉴, 규칙, 스킬, 프롬프트, 기억, 할 일, 이슈, 기술 결정, 작업 이력, 프로젝트는 에이전트도 수정하고 삭제할 수 있다. 문서 삭제는 휴지통으로 이동하며 `purge_document`만 영구 삭제한다. 프로젝트 삭제는 데이터베이스를 백업한 뒤 앱의 기록만 지우고 원본 폴더는 남긴다. 코드 그래프와 심볼은 원본 파일에서 만든 결과라 직접 수정하지 않는다. 앱 설정, 백업, MCP 프로젝트 범위, OAuth 클라이언트와 승인은 앱에서만 바꾼다. 작업 인계는 앱에 저장한 맥락과 작업 이력을 공유한다. 모델의 비공개 대화 전체가 자동으로 공유되지는 않는다. 이 서버는 셸 명령 실행이나 원본 소스 파일 덮어쓰기 도구를 제공하지 않는다. 외부 AI 서비스로 연결하면 그 클라이언트가 가져온 정보가 서비스에 전달될 수 있으므로 필요한 프로젝트만 허용한다.
@@ -35,6 +35,15 @@ stdio 클라이언트는 knowledge-mcp를 인자 없이 실행한다. HTTP는 12
 mode에는 keyword, semantic, hybrid, graph를 선택할 수 있다. graph에는 depth와 budget을 추가할 수 있다. 결과는 검색 근거이며 정확한 코드 동작은 원문을 확인한다.
 
 작업을 기록하려면 start_task에 project_id, title과 재시도에 사용할 고유한 request_key를 전달한다. 응답의 id로 get_task_run을 조회하고, finish_task에 project_id, id, body를 전달한다. 향후 세션은 resume_task로 이력을 불러온다. 
+
+## 프로젝트 연결과 이전
+
+- `add_project_repository`와 `remove_project_repository`의 `repository`에는 SSH 또는 HTTPS 주소를 사용한다. `resolve_project`는 등록 폴더와 추가 주소를 검사한다.
+- `request_project_upstream`과 `remove_project_upstream`에는 현재 `project_id`와 참조할 `upstream_id`를 전달한다. 단일 사용자 앱에서 요청은 즉시 적용된다. `list_project_upstreams`로 연결을 확인하고 `create_upstream_issue`에 두 ID, `title`, `body`를 보내 질의를 등록한다.
+- `start_task` 또는 `get_task_context`에 선택적으로 `related_project_ids`를 지정한다. 상위 프로젝트의 `upstream_sources`를 먼저 참고하고, 다른 프로젝트의 `related_sources`는 추가 근거로 사용한다. 프로젝트 하나만 허용한 MCP 연결에서는 해당 프로젝트만 조회할 수 있다.
+- `import_project`에 `project_id`와 `path`(절대 경로)를 지정한다. 기본 대상은 빈 프로젝트다. 기존 프로젝트는 `merge: true`를 추가하고 `preview: true`로 먼저 건수를 조회한다. 같은 파일에 `preview: false`를 지정하면 실제로 저장한다. JSON과 압축을 푼 export.json 크기는 각각 128 MiB까지다.
+- 앱에서 GitHub를 연결한 뒤 `import_github_issues`로 `page`(1부터, 페이지당 100개)를 가져오고 `check_task_deployments`로 PR 상태를 갱신한다.
+- `get_usage_stats`의 `days`는 1~365일이며 기본값은 30일이다.
 
 ## OAuth 연결 (Gemini 웹·앱)
 
