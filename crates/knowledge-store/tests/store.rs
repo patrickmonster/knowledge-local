@@ -1032,7 +1032,9 @@ fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
         "INSERT INTO document_mentions (document_id, target_key, label) VALUES (?1, '코드 예시', '코드 예시')",
         [id(&document)],
     ).unwrap();
-    db.execute("DELETE FROM schema_migrations WHERE version = 4", [])
+    db.execute_batch("DROP TABLE ai_turns; DROP TABLE ai_chats;")
+        .unwrap();
+    db.execute("DELETE FROM schema_migrations WHERE version >= 4", [])
         .unwrap();
     db.pragma_update(None, "user_version", 3).unwrap();
     drop(db);
@@ -1057,5 +1059,75 @@ fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
             .as_str()
             .unwrap()
             .starts_with("knowledge-migration-")
+    );
+}
+
+#[test]
+fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let first = project(&mut store, "/first");
+    let second = project(&mut store, "/second");
+    let mut turn = json!({
+        "id":uuid::Uuid::new_v4().to_string(),"project_id":first,"provider":"claude",
+        "request":uuid::Uuid::new_v4().to_string(), "question":"처음\n질문",
+        "excerpts":[{"title":"코드","text":"private-code"}],"answer":"private-answer"
+    });
+    let summary = call(&mut store, "save_ai_turn", turn.clone());
+    assert_eq!(summary["title"], "처음 질문");
+    call(&mut store, "save_ai_turn", turn.clone());
+    turn["question"] = json!("두 번째");
+    assert!(store.call("save_ai_turn", turn.clone()).is_err());
+    turn["request"] = json!(uuid::Uuid::new_v4().to_string());
+    call(&mut store, "save_ai_turn", turn.clone());
+    for (key, value) in [("project_id", json!(second)), ("provider", json!("codex"))] {
+        let mut invalid = turn.clone();
+        invalid[key] = value;
+        invalid["request"] = json!(uuid::Uuid::new_v4().to_string());
+        for op in ["get_ai_chat", "save_ai_turn", "delete_ai_chat"] {
+            assert!(store.call(op, invalid.clone()).is_err());
+        }
+    }
+    let mut general = turn.clone();
+    general["id"] = json!(uuid::Uuid::new_v4().to_string());
+    general["request"] = json!(uuid::Uuid::new_v4().to_string());
+    general["project_id"] = Value::Null;
+    general["excerpts"] = json!([]);
+    call(&mut store, "save_ai_turn", general.clone());
+    drop(store);
+    let mut store = Store::open(root.path()).unwrap();
+    let turns = call(&mut store, "get_ai_chat", turn.clone());
+    assert_eq!(turns.as_array().unwrap().len(), 2);
+    assert_eq!(turns[0]["excerpts"], turn["excerpts"]);
+    assert_eq!(turns[1]["question"], "두 번째");
+    assert_eq!(
+        call(&mut store, "list_ai_chats", json!({"project_id":second})),
+        json!([])
+    );
+    assert_eq!(
+        call(&mut store, "list_ai_chats", json!({}))[0]["id"],
+        general["id"]
+    );
+    let export = call(&mut store, "export_project", json!({"project_id":first})).to_string();
+    assert!(!export.contains("private-"));
+    call(&mut store, "backup", json!({}));
+    let backups = call(&mut store, "list_backups", json!({}));
+    call(&mut store, "delete_project", json!({"project_id":first}));
+    assert!(store.call("get_ai_chat", turn.clone()).is_err());
+    call(&mut store, "delete_ai_chat", general.clone());
+    assert!(store.call("get_ai_chat", general).is_err());
+    assert_eq!(call(&mut store, "list_ai_chats", json!({})), json!([]));
+    call(
+        &mut store,
+        "restore_backup",
+        json!({"name":backups[0]["name"]}),
+    );
+    assert_eq!(call(&mut store, "get_ai_chat", turn), turns);
+    assert_eq!(
+        call(&mut store, "list_ai_chats", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
 }

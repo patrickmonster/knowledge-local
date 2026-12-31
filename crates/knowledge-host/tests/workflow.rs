@@ -177,7 +177,15 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
     );
     h.dispatch("set_mcp_access", json!({"project_id":id}))
         .await?;
-    for hidden in ["create_oauth_client", "decide_oauth", "set_public_url"] {
+    for hidden in [
+        "create_oauth_client",
+        "decide_oauth",
+        "set_public_url",
+        "list_ai_chats",
+        "get_ai_chat",
+        "save_ai_turn",
+        "delete_ai_chat",
+    ] {
         assert!(h.tool(hidden, json!({})).await.is_err(), "{hidden}");
     }
     assert!(h.tool("get_mcp_status", json!({})).await.is_err());
