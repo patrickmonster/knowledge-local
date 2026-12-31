@@ -68,6 +68,15 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
             queue.truncate(args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize);
             Ok(json!(queue))
         }
+        "get_document_concepts" => Ok(db.query_row(
+            "SELECT json_object('id',d.id,'title',d.title,'body',d.body,'status',d.status,
+                'revision',d.revision,'extracted_revision',c.revision,
+                'concepts',json(coalesce(c.concepts,'[]')),'relations',json(coalesce(c.relations,'[]')))
+             FROM documents d LEFT JOIN retrieval_concepts c ON c.document_id=d.id
+             WHERE d.project_id=?1 AND d.id=?2 AND d.deleted_at IS NULL",
+            params![project, args["document_id"].as_str().context("문서가 필요합니다")?],
+            |row| read_json::<Value>(row, 0),
+        )?),
         "save_document_concepts" => save_concepts(db, project, &args),
         "retrieval_dataset" => {
             if super::setting(db, "global")?["search_log_queries"] != true {
@@ -117,24 +126,26 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
             Ok(json!({"id":id}))
         }
         "get_search_thresholds" | "set_search_thresholds" => {
+            let mut saved = setting(db, project, "thresholds")?;
             if op == "set_search_thresholds" {
-                let vector = args["vector_p95_ms"].as_f64().unwrap_or(0.0);
-                let chunks = args["scanned_chunks"].as_u64().unwrap_or(0);
+                let number = |key: &str| args.get(key).or_else(|| saved.get(key));
+                let vector = number("vector_p95_ms").and_then(Value::as_f64).unwrap_or_default();
+                let chunks = number("scanned_chunks").and_then(Value::as_u64).unwrap_or_default();
+                let min_score = number("min_score").map(|value| {
+                    value.as_f64().context("검색 점수 하한은 숫자여야 합니다")
+                }).transpose()?.unwrap_or_default();
                 ensure!(
-                    (0.0..=60000.0).contains(&vector) && chunks <= 10_000_000,
+                    (0.0..=60000.0).contains(&vector) && chunks <= 10_000_000
+                        && (0.0..=2.0).contains(&min_score),
                     "검색 기준 범위 오류"
                 );
-                save_setting(
-                    db,
-                    project,
-                    "thresholds",
-                    &json!({"vector_p95_ms":vector,"scanned_chunks":chunks}),
-                )?;
+                saved = json!({"vector_p95_ms":vector,"scanned_chunks":chunks,"min_score":min_score});
+                save_setting(db, project, "thresholds", &saved)?;
             }
-            let saved = setting(db, project, "thresholds")?;
             Ok(json!({
                 "vector_p95_ms": saved["vector_p95_ms"].as_f64().filter(|n| *n > 0.0).unwrap_or(100.0),
                 "scanned_chunks": saved["scanned_chunks"].as_u64().filter(|n| *n > 0).unwrap_or(20000),
+                "min_score": saved["min_score"].as_f64().unwrap_or_default(),
                 "overrides": saved
             }))
         }

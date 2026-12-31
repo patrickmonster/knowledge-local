@@ -53,7 +53,7 @@ const SCHEMA: &str = "
 ";
 
 pub(crate) fn open(dir: &Path) -> Result<Connection> {
-    let conn = Connection::open(dir.join("engine.sqlite3"))?;
+    let conn = Connection::open(crate::Engine::database_path(dir))?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
     let version = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;

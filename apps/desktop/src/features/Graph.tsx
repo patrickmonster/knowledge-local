@@ -6,6 +6,7 @@ import { Empty, ErrorText, Loading, useActions, useResource } from '../component
 import { SourcePreview } from './SourcePreview';
 import { useLanguage } from '../i18n';
 import { useRetrievalLanguage, type RetrievalGraph, type RetrievalNode } from './retrievalApi';
+import { ConceptEditor } from './ConceptEditor';
 import { VectorMap } from './VectorMap';
 import './retrieval.css';
 
@@ -21,6 +22,8 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   const l = useRetrievalLanguage();
   const [view, setView] = useState<'code' | 'documents' | 'concepts' | 'vectors'>('code');
   const [suggest, setSuggest] = useState(false);
+  const [isolated, setIsolated] = useState(false);
+  const [editingConcepts, setEditingConcepts] = useState<string>();
   const [importing, setImporting] = useState(false);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -38,11 +41,11 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   const cy = useRef<Core | undefined>(undefined);
   const impactRun = useRef(0);
   const read = useCallback((): Promise<RetrievalGraph> => {
-    if (view === 'documents') return dispatch('get_document_graph', { project_id: projectId, query: query || undefined, center_id: center, depth, limit: 180, suggest });
+    if (view === 'documents') return dispatch('get_document_graph', { project_id: projectId, query: query || undefined, center_id: center, depth, limit: 180, suggest, isolated });
     if (view === 'concepts') return dispatch('get_concept_graph', { project_id: projectId, concept_id: center, depth, limit: 180 });
     if (view === 'vectors') return Promise.resolve({ nodes: [], edges: [] });
     return dispatch('get_graph', { project_id: projectId, query: query || undefined, node_id: center, depth, limit: 180 });
-  }, [center, depth, projectId, query, suggest, view]);
+  }, [center, depth, isolated, projectId, query, suggest, view]);
   const graph = useGraphResource(read, isIndexing, indexRevision);
   const nodeKinds = [...new Set(graph.value?.nodes.map((node) => node.kind) ?? [])].sort();
   const edgeKinds = [...new Set(graph.value?.edges.map((edge) => edge.kind) ?? [])].sort();
@@ -168,6 +171,9 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
         <option value="">{t('edgeFilter')}</option>{edgeKinds.map((kind) => <option key={kind} value={kind}>{known(kind)}</option>)}
       </select>}
       {view === 'documents' && <label><input type="checkbox" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} /> {l('추천 연결', 'Link suggestions')}</label>}
+      {view === 'documents' && <label><input type="checkbox" checked={isolated} onChange={(event) => {
+        setIsolated(event.target.checked); setCenter(undefined); choose();
+      }} /> {l('고립 문서만', 'Isolated documents only')}</label>}
       {view === 'documents' && graph.value && <span>{graph.value.isolated ?? 0} {l('고립 문서', 'isolated documents')}</span>}
       {view === 'concepts' && graph.value?.stats && <span>{l('추출', 'Extracted')} {graph.value.stats.extracted} · {l('변경', 'Stale')} {graph.value.stats.stale} · {l('미추출', 'Pending')} {graph.value.stats.pending}</span>}
       {graph.value?.truncated && <span>{l('그래프 일부 표시', 'Graph truncated')}</span>}
@@ -200,6 +206,7 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
           {activeNode.path && <p className="code-path">{activeNode.path}{activeNode.line ? `:${activeNode.line}` : ''}</p>}
           {activeNode.path && <button className="button secondary" onClick={() => setSource({ path: activeNode.path!, line: activeNode.line })}>{t('sourceView')}</button>}
           {activeNode.document_id && <button className="button secondary" onClick={() => openDocument(activeNode.document_id!)}>{t('openDocument')}</button>}
+          {view === 'documents' && activeNode.document_id && <button className="button secondary" onClick={() => setEditingConcepts(activeNode.document_id)}>{l('문서 개념 편집', 'Edit document concepts')}</button>}
           <button className="button secondary" onClick={() => focus(activeNode)}><Crosshair size={15} />{t('focusNode')}</button>
           {view === 'code' && <button className="button secondary" disabled={impactBusy} onClick={() => void analyze(activeNode)}>{t(impactBusy ? 'loading' : 'impact')}</button>}
           {view === 'documents' && suggest && <ul>{graph.value?.suggestions?.filter((item) => item.source === activeNode.id || item.target === activeNode.id).map((item) => {
@@ -227,10 +234,15 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
         </> : <p className="muted">{t('selectNode')}</p>}
         {view === 'concepts' && <details className="graph-node-list"><summary>{l('개념 추출 대기열', 'Concept extraction queue')}</summary>
           <ErrorText error={queue.error} onRetry={queue.refresh} />
-          {queue.value?.map((item) => <button className="text-button" key={item.id} onClick={() => openDocument(item.id)}>
+          {queue.value?.map((item) => <button className="text-button" key={item.id} onClick={() => setEditingConcepts(item.id)}>
             {item.title} · {item.extracted_revision == null ? l('미추출', 'Pending') : l('변경됨', 'Stale')}
           </button>)}
         </details>}
+        {editingConcepts && (view === 'documents' || view === 'concepts') &&
+          <ConceptEditor key={editingConcepts} projectId={projectId} documentId={editingConcepts}
+            close={() => setEditingConcepts(undefined)} saved={() => {
+              setEditingConcepts(undefined); graph.refresh(); queue.refresh(); detail.refresh();
+            }} />}
         {nodes.length > 0 && <details className="graph-node-list"><summary>{t('nodes')} ({nodes.length})</summary>
           {nodes.map((node) => <button className="text-button" key={node.id} onClick={() => choose(node)}>{node.label}</button>)}
         </details>}

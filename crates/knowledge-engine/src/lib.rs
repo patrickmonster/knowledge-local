@@ -72,6 +72,10 @@ struct ScanCounts {
 }
 
 impl Engine {
+    pub fn database_path(dir: &Path) -> PathBuf {
+        dir.join("engine.sqlite3")
+    }
+
     /// 색인용 SQLite 데이터베이스를 열거나 만든다.
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;

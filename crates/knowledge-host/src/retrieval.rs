@@ -57,6 +57,17 @@ pub(super) fn expand_graph(
     }
     let query = query.to_lowercase();
     let aliases = expanded.join(" ").to_lowercase();
+    let seed_concepts: BTreeMap<_, _> = rows(&graph["documents"])
+        .filter(|doc| doc["revision"] == doc["extracted_revision"])
+        .filter_map(|doc| {
+            let id = doc["id"].as_str()?;
+            seeds.contains(&id).then_some((id, &doc["concepts"]))
+        })
+        .flat_map(|(id, concepts)| {
+            rows(concepts)
+                .filter_map(move |concept| Some((concept_key(concept["name"].as_str()?), id)))
+        })
+        .collect();
     let mut names = BTreeSet::new();
     for document in rows(&graph["documents"]) {
         let Some(id) = document["id"].as_str() else {
@@ -70,9 +81,11 @@ pub(super) fn expand_graph(
                 continue;
             };
             let normalized = concept_key(name);
+            let seed = seed_concepts.get(&normalized);
             if normalized.chars().count() < 2
                 || (!super::search::mentions(&query, &normalized)
-                    && !super::search::mentions(&aliases, &normalized))
+                    && !super::search::mentions(&aliases, &normalized)
+                    && seed.is_none())
             {
                 continue;
             }
@@ -81,14 +94,15 @@ pub(super) fn expand_graph(
             }
             names.insert(normalized);
             paths.entry(id).or_default().push(json!({"kind":"concept","name":name,
-                "evidence":concept["evidence"],"stale":document["revision"]!=document["extracted_revision"]}));
+                "document_id":seed,"evidence":concept["evidence"],"stale":document["revision"]!=document["extracted_revision"]}));
         }
     }
     let replaced = superseded(graph);
     let mut related: Vec<_> = rows(&graph["documents"]).filter_map(|doc| {
         let id = doc["id"].as_str()?;
         let status = args["status"].as_str().unwrap_or("active");
-        if status != "any" && doc["status"] != status { return None; }
+        if (status != "any" && doc["status"] != status)
+            || (args["kind"].is_string() && doc["kind"] != args["kind"]) { return None; }
         Some(json!({"id":id,"title":doc["title"],"via":paths.remove(id)?,"superseded":replaced.contains(id)}))
     }).collect();
     related.sort_by(|a, b| {
@@ -182,11 +196,21 @@ impl Host {
                     .is_some_and(|id| distance.contains_key(id))
             });
         }
-        let connected: HashSet<_> = edges
-            .iter()
-            .flat_map(|e| [e["source"].as_str(), e["target"].as_str()])
-            .flatten()
-            .collect();
+        let mut degrees = HashMap::<&str, usize>::new();
+        for edge in rows(&data["edges"]) {
+            for key in ["source", "target"] {
+                if let Some(id) = edge[key].as_str() {
+                    *degrees.entry(id).or_default() += 1;
+                }
+            }
+        }
+        if args["isolated"] == true {
+            docs.retain(|doc| {
+                doc["id"]
+                    .as_str()
+                    .is_some_and(|id| !degrees.contains_key(id))
+            });
+        }
         docs.sort_by_key(|doc| {
             let id = doc["id"].as_str().unwrap();
             (
@@ -195,7 +219,7 @@ impl Host {
                     .and_then(|d| d.get(id))
                     .copied()
                     .unwrap_or(0),
-                !connected.contains(id),
+                !degrees.contains_key(id),
             )
         });
         let eligible = docs.len();
@@ -203,12 +227,8 @@ impl Host {
         let ids: HashSet<_> = docs.iter().filter_map(|doc| doc["id"].as_str()).collect();
         edges.retain(|edge| has_endpoints(edge, &ids));
         let replaced = superseded(&data);
-        let mut degrees = HashMap::<&str, usize>::new();
         let mut relations = BTreeMap::<&str, usize>::new();
         for edge in &edges {
-            for key in ["source", "target"] {
-                *degrees.entry(edge[key].as_str().unwrap()).or_default() += 1;
-            }
             *relations
                 .entry(edge["kind"].as_str().unwrap_or("related"))
                 .or_default() += 1;
@@ -220,7 +240,7 @@ impl Host {
                 "degree":degrees.get(id).copied().unwrap_or(0)})
         }).collect();
         let mut response = json!({"nodes":nodes,"edges":edges,"eligible":eligible,"truncated":eligible>nodes.len(),
-            "isolated":nodes.len()-degrees.len(),"relations":relations});
+            "isolated":nodes.iter().filter(|node| node["degree"] == 0).count(),"relations":relations});
         if args["suggest"] == true {
             let revisions: BTreeMap<_, _> = docs
                 .iter()

@@ -74,7 +74,9 @@ function QualityPanel({ projectId, onEmbeddingChange }: { projectId: string; onE
     <h3>{l('임베딩 색인', 'Embedding index')}</h3>
     {embedding.value && <p>{embedding.value.ready ? l('모델 준비됨', 'Model ready') : l('모델 사용 불가', 'Model unavailable')}
       {embedding.value.indexed_chunks != null && <> · {embedding.value.indexed_chunks} {l('색인된 청크', 'indexed chunks')}</>}
-      {!embedding.value.ready && <> · {embedding.value.message}</>}</p>}
+      {!embedding.value.ready && <> · {embedding.value.message}</>}
+      {embedding.value.retry_at != null && <> · {l('자동 재시도 예정', 'Automatic retry scheduled')} {new Date(embedding.value.retry_at * 1000).toLocaleTimeString()}</>}
+      {embedding.value.retries_exhausted && <> · {l('자동 재시도 횟수 초과', 'Automatic retries exhausted')}</>}</p>}
     <div className="button-row">
       <button className="button secondary" disabled={busy} onClick={() => void action(async () => {
         try { await dispatch('retry_embeddings', project); } finally { embedding.refresh(); onEmbeddingChange(); }
@@ -87,12 +89,14 @@ function QualityPanel({ projectId, onEmbeddingChange }: { projectId: string; onE
       event.preventDefault();
       const data = new FormData(event.currentTarget);
       void action(async () => {
-        await dispatch('set_search_thresholds', { ...project, vector_p95_ms: Number(data.get('milliseconds')), scanned_chunks: Number(data.get('chunks')) });
+        await dispatch('set_search_thresholds', { ...project, vector_p95_ms: Number(data.get('milliseconds')), scanned_chunks: Number(data.get('chunks')), min_score: Number(data.get('min_score')) });
         thresholds.refresh();
+        onEmbeddingChange();
       });
     }}>
       <label>{l('벡터 p95 검토 기준 (ms)', 'Vector p95 review threshold (ms)')} <input name="milliseconds" type="number" min="0" max="60000" step="0.1" defaultValue={thresholds.value.vector_p95_ms} /></label>
       <label>{l('비교 청크 수 기준', 'Scanned chunk threshold')} <input name="chunks" type="number" min="0" max="10000000" defaultValue={thresholds.value.scanned_chunks} /></label>
+      <label>{l('검색 점수 하한', 'Minimum search score')} <input name="min_score" type="number" min="0" max="2" step="any" defaultValue={thresholds.value.min_score ?? 0} /></label>
       <button className="button secondary" disabled={busy}>{l('기준 저장', 'Save thresholds')}</button>
     </form>}
     <h3>{l('검색 벤치마크', 'Retrieval benchmark')}</h3>

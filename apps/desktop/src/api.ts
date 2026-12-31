@@ -114,7 +114,9 @@ export type GraphEdge = { source: string; target: string; kind: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
 export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; project_id?: string | null };
-export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number };
+export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number;
+  state?: string; embedding_attempts?: number; retry_at?: number; retries_exhausted?: boolean;
+};
 
 export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
 export type Approval = { id: string; name: string; code: string; redirect_uri: string };
