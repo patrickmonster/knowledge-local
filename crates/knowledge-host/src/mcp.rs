@@ -638,8 +638,8 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("forget_memory", "기억 삭제", "project_id* id*", true),
     (
         "list_todos",
-        "할 일 목록",
-        "project_id* status query priority category limit",
+        "할 일 목록. status=active는 진행 항목, status=completed는 종료된 항목. resolution=done 또는 dropped로 종료 유형 필터",
+        "project_id* status query priority category resolution limit",
         false,
     ),
     (
@@ -749,7 +749,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "cleanup_stale_task_runs",
         "오래된 작업 미리보기 및 정리",
-        "project_id* older_than_days limit apply reason",
+        "project_id* older_than_days limit apply reason expected_task_ids",
         true,
     ),
     (
@@ -851,6 +851,7 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             | "pull_requests"
             | "used_sources"
             | "misleading_sources"
+            | "expected_task_ids"
             | "missing_knowledge" => {
                 json!({"type":"array","items":{"type":"string"}})
             }

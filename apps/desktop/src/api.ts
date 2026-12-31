@@ -58,6 +58,7 @@ export type TaskEntry = Entry & {
   todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
   pull_requests?: { task_id: string; session_id: string; url: string; state: string }[];
   decision_candidates?: unknown[];
+  context_feedback?: { used_sources: string[]; misleading_sources: string[]; missing_knowledge: string[] };
 };
 export type StructuredTaskDocument = { kind: string; title: string; body: string; status?: string };
 export type Settings = {

@@ -204,16 +204,24 @@ pub(super) fn todo_fields(
         );
     }
     if status == "completed" {
-        if changes.get("resolution").and_then(Value::as_str) == Some("dropped") {
+        let resolution = link(metadata, "resolution").unwrap_or("done");
+        ensure!(
+            matches!(resolution, "done" | "dropped"),
+            "Invalid todo resolution"
+        );
+        if resolution == "dropped" {
             let reason = link(metadata, "resolution_note").unwrap_or_default();
             ensure!(
                 !reason.trim().is_empty() && reason.chars().count() <= 500,
                 "A discard reason of 1–500 characters is required"
             );
-        } else if previous.is_none_or(|entry| entry.status != "completed") {
+        } else {
             metadata.insert("resolution".into(), json!("done"));
             metadata.remove("resolution_note");
-            if metadata
+            if previous.is_none_or(|entry| {
+                entry.status != "completed"
+                    || link(&entry.metadata, "resolution") == Some("dropped")
+            }) && metadata
                 .get("progress")
                 .is_some_and(|value| !value.is_null())
             {
@@ -299,12 +307,14 @@ pub(super) fn move_todo(db: &mut Connection, input: MoveTodo) -> Result<Value> {
     for (position, item) in lane.into_iter().enumerate() {
         let mut metadata = Map::from_iter([("position".into(), json!(position + 1))]);
         if item.id == entry.id {
-            metadata.extend(Map::from_iter([
-                ("priority".into(), json!(priority)),
-                ("release_auto".into(), json!(false)),
-                ("release_task_id".into(), Value::Null),
-                ("release_session_id".into(), Value::Null),
-            ]));
+            metadata.extend(Map::from_iter([("priority".into(), json!(priority))]));
+            if status != entry.status || (input.status.is_some() && input.before_id.is_none()) {
+                metadata.extend(Map::from_iter([
+                    ("release_auto".into(), json!(false)),
+                    ("release_task_id".into(), Value::Null),
+                    ("release_session_id".into(), Value::Null),
+                ]));
+            }
             for (key, value) in [
                 ("branch", input.branch.as_ref()),
                 ("resolution", input.resolution.as_ref()),
@@ -397,6 +407,7 @@ pub(super) fn todo_view(db: &Connection, todo: &Entry, stale_days: i64) -> Resul
 pub(super) struct TodoList {
     project_id: String,
     status: Option<String>,
+    resolution: Option<String>,
     priority: Option<String>,
     category: Option<String>,
     query: Option<String>,
@@ -406,6 +417,12 @@ pub(super) struct TodoList {
 
 pub(super) fn list_todos(db: &Connection, input: TodoList, stale: bool) -> Result<Value> {
     require_project(db, &input.project_id)?;
+    if let Some(resolution) = input.resolution.as_deref() {
+        ensure!(
+            matches!(resolution, "done" | "dropped"),
+            "Invalid todo resolution"
+        );
+    }
     let query = input.query.unwrap_or_default().to_lowercase();
     let mut result = Vec::new();
     for todo in todos(db, &input.project_id)? {
@@ -414,7 +431,15 @@ pub(super) fn list_todos(db: &Connection, input: TodoList, stale: bool) -> Resul
         if input
             .status
             .as_ref()
-            .is_some_and(|status| status != "all" && *status != todo.status)
+            .is_some_and(|status| match status.as_str() {
+                "all" => false,
+                "active" => todo.status == "completed",
+                _ => *status != todo.status,
+            })
+            || input.resolution.as_deref().is_some_and(|resolution| {
+                todo.status != "completed"
+                    || link(&todo.metadata, "resolution").unwrap_or("done") != resolution
+            })
             || input
                 .priority
                 .as_ref()
@@ -424,7 +449,8 @@ pub(super) fn list_todos(db: &Connection, input: TodoList, stale: bool) -> Resul
                 .as_ref()
                 .is_some_and(|value| value != category)
             || !query.split_whitespace().all(|word| {
-                format!("{} {} {category}", todo.title, todo.body)
+                let reason = link(&todo.metadata, "resolution_note").unwrap_or_default();
+                format!("{} {} {category} {reason}", todo.title, todo.body)
                     .to_lowercase()
                     .contains(word)
             })
@@ -445,6 +471,16 @@ pub(super) fn list_todos(db: &Connection, input: TodoList, stale: bool) -> Resul
         let total = result.len();
         result.truncate(input.limit.unwrap_or(50).clamp(1, 200));
         return Ok(json!({"todos": result, "total": total}));
+    }
+    if input.status.as_deref() == Some("completed") || input.resolution.is_some() {
+        let completed_at = |item: &Value| {
+            item["completed_at"]
+                .as_str()
+                .or(item["updated_at"].as_str())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        result.sort_by_cached_key(|item| std::cmp::Reverse(completed_at(item)));
     }
     result.truncate(input.limit.unwrap_or(500).clamp(1, 1000));
     Ok(json!(result))
@@ -482,6 +518,7 @@ pub(super) fn suggest(db: &Connection, task: &Entry, linked: Option<&str>) -> Re
         TodoList {
             project_id: task.project_id.clone(),
             status: None,
+            resolution: None,
             priority: None,
             category: None,
             query: None,
