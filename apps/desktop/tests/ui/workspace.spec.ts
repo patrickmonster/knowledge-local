@@ -81,7 +81,7 @@ test.beforeEach(async ({ page }) => {
             local.claudeSignedOut = false;
             return { id: 'claude', state: 'aiReady', version: '2.1.358' };
           case 'ai_cancel_login': (local.cancelLogin as () => void)(); return null;
-          case 'ai_status': return sessionStorage.getItem('noCli') ? [] : [
+          case 'ai_status': return sessionStorage.getItem('noCli') ? [] : local.testProviders ?? [
             { id: 'codex', state: 'aiReady', version: '0.180.0' },
             { id: 'claude', state: local.claudeSignedOut ? 'aiSignIn' : 'aiReady', version: '2.1.358' },
             { id: 'agy', state: 'aiMissing' },
@@ -509,6 +509,43 @@ test('파일 선택은 프로젝트를 변경하지 않고 전송할 때 요청�
   expect(JSON.parse(String(requests[1].args.prompt))).toEqual({
     history: [], question, excerpts: files.slice(0, -1).map(file => ({ ...file, file: true })),
   });
+});
+
+test('ZIP 안의 스크립트와 바이너리를 함께 보내고 바이너리 원본은 대화 기록에서 뺀다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => {
+    Object.assign(window, {
+      testProviders: [{ id: 'gemini', state: 'aiReady' }],
+      nextFiles: [
+        { title: 'example.zip · scripts/test.sh', text: 'echo ok' },
+        { title: 'example.zip · image.png', text: '[Image]', image_base64: 'iVBORw0KGgo=' },
+        { title: 'example.zip · raw.bin', text: '[Binary, 3 bytes]', binary_base64: 'AP8B' },
+        { error: 'example.zip · broken.zip' },
+      ],
+    });
+  });
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.getByRole('button', { name: '파일 첨부' }).click();
+  await expect(page.getByText('example.zip · broken.zip')).toBeVisible();
+  await expect(page.getByText('example.zip · raw.bin · Base64')).toBeVisible();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('스크립트를 설명해줘');
+  await ask.press('Enter');
+  await expect(page.getByText('gemini 답변')).toBeVisible();
+  const calls = await page.evaluate(() => (window as unknown as {
+    testRequests: { op: string; args: Record<string, unknown> }[];
+  }).testRequests);
+  const args = calls.find(item => item.op === 'ai_ask')!.args;
+  expect(args.images).toBeUndefined();
+  const excerpts = JSON.parse(String(args.prompt)).excerpts;
+  expect(excerpts).toMatchObject([
+    { title: 'example.zip · scripts/test.sh', text: 'echo ok' },
+    { title: 'example.zip · image.png', base64: 'iVBORw0KGgo=' },
+    { title: 'example.zip · raw.bin', base64: 'AP8B' },
+  ]);
+  const saved = calls.find(item => item.op === 'save_ai_turn')!.args;
+  expect(saved.excerpts).toHaveLength(3);
+  expect(JSON.stringify(saved)).not.toMatch(/iVBORw0KGgo=|AP8B/);
 });
 
 test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고 일반 대화는 프로젝트를 보내지 않는다', async ({ page }) => {

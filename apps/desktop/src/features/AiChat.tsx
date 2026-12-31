@@ -41,8 +41,8 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
     <ErrorText error={results.error} onRetry={results.refresh} />
     {!results.loading && !results.error && results.value?.length === 0 && <p>{t('noResults')}</p>}
     {!results.loading && !results.error && results.value?.map((row, index) => {
-      const title = (row.title || row.path || row.source?.path || row.id).slice(0, 200);
-      const text = row.body.slice(0, 2000);
+      const title = row.title || row.path || row.source?.path || row.id;
+      const text = row.body;
       return <button key={index} className="ai-excerpt" onClick={() => add({ title, text })}>
         <strong><Plus size={14} /> {title}</strong><span>{text}</span>
       </button>;
@@ -51,7 +51,7 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
 }
 
 type HistoryData = { target?: ChatHit; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
-type Attachment = { excerpt: Excerpt; image?: string };
+type Attachment = { excerpt: Excerpt; image?: string; binary?: string };
 const effortLabels: Record<string, [string, string]> = {
   none: ['없음', 'None'], minimal: ['최소', 'Minimal'], low: ['낮음', 'Low'], medium: ['중간', 'Medium'],
   high: ['높음', 'High'], xhigh: ['매우 높음', 'Extra High'], max: ['최대', 'Max'],
@@ -175,7 +175,8 @@ function Conversation({ initial, project, available, settings }: {
   const compositionEnded = useRef(-Infinity);
   const dirty = Boolean(input.trim() || attachments.length);
   const locked = busy || picking;
-  const incompatibleImages = provider !== 'codex' && provider !== 'claude' && attachments.some((item) => item.image);
+  const nativeImages = provider === 'codex' || provider === 'claude';
+  const hasEncodedFiles = attachments.some(item => item.binary || (!nativeImages && item.image));
   useDirty(locked || dirty);
   useEffect(() => {
     for (const item of jobs) {
@@ -260,8 +261,8 @@ function Conversation({ initial, project, available, settings }: {
       const selected: Attachment[] = [];
       for (const file of files ?? []) {
         if ('error' in file) { errors.push(file.error); continue; }
-        const { title, text, image_base64 } = file;
-        selected.push({ excerpt: { title, text, file: true }, image: image_base64 });
+        const { title, text, image_base64, binary_base64 } = file;
+        selected.push({ excerpt: { title, text, file: true }, image: image_base64, binary: binary_base64 });
       }
       setAttachments(items => [...items, ...selected]);
       setError(errors.join('\n'));
@@ -270,12 +271,13 @@ function Conversation({ initial, project, available, settings }: {
   };
 
   const recentContext = useMemo(() => conversationContext(turns), [turns]);
-  const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && !incompatibleImages && Boolean(input.trim());
+  const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && Boolean(input.trim());
   const submit = () => {
     if (!canSend || composing.current) return;
     const question = input.trim();
     const excerpts = attachments.map(item => item.excerpt);
-    const images = attachments.flatMap(item => item.image ? [item.image] : []);
+    const images = attachments.flatMap(item => nativeImages && item.image ? [item.image] : []);
+    const encoded = attachments.map(item => item.binary ?? (nativeImages ? undefined : item.image));
     const chat = job?.chat ?? active ?? {
       id: crypto.randomUUID(), provider, project_id: scope, title: question.slice(0, 80), updated_at: new Date().toISOString(),
     };
@@ -286,7 +288,7 @@ function Conversation({ initial, project, available, settings }: {
     setInput('');
     setAttachments([]);
     sendMessage(chat, turns, {
-      question, excerpts, project_id: context ? scopedProject?.id ?? null : null,
+      question, excerpts, encoded, project_id: context ? scopedProject?.id ?? null : null,
       ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(images.length ? { images } : {}),
     });
   };
@@ -352,11 +354,12 @@ function Conversation({ initial, project, available, settings }: {
           <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
             onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
         </label>}
-        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt }, i) =>
+        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, binary, image }, i) =>
           <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
             title={excerpt.title}
-            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}</span><X size={13} /></button>)}</div>}
-        {incompatibleImages && <p className="config-hint">{t('aiImagesNeedCodex')}</p>}
+            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}{(binary || (!nativeImages && image)) && ' · Base64'}</span><X size={13} /></button>)}</div>}
+        {attachments.some(item => item.excerpt.file) && <p className="config-hint">{t('aiReviewFiles')}</p>}
+        {hasEncodedFiles && <p className="config-hint">{t('aiEncodedFiles')}</p>}
         {connected && <textarea aria-label={t('aiPrompt')} placeholder={t(attachments.length ? 'aiFileRequest' : 'aiPrompt')} aria-describedby="ai-privacy"
           rows={2} readOnly={locked} maxLength={10000} value={input}
           onChange={(event) => setInput(event.target.value)}

@@ -91,44 +91,98 @@ pub fn decode_image(raw: &str) -> Result<(&'static str, Vec<u8>)> {
     Ok((image_type(&bytes).context("aiInvalid")?, bytes))
 }
 
-// Skill bundles are ZIPs. Read definitions in memory, never extract or execute package files.
-fn skill_files(bytes: &[u8], name: &str) -> Result<Vec<Value>> {
-    let mut zip =
-        zip::ZipArchive::new(Cursor::new(bytes)).context("스킬 패키지를 열 수 없습니다.")?;
-    let mut files = Vec::new();
-    let mut remaining = archive::LIMIT;
-    for i in 0..zip.len() {
-        let entry = zip.by_index(i)?;
-        let Some(path) = entry.enclosed_name() else {
-            continue;
-        };
-        if !entry.is_file()
-            || entry.is_symlink()
-            || path.starts_with("__MACOSX")
-            || !path
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
-        {
-            continue;
-        }
-        let package = path
-            .parent()
-            .and_then(Path::file_name)
-            .or_else(|| Path::new(name).file_stem())
-            .and_then(|s| s.to_str())
-            .unwrap_or(name);
-        let mut body = Vec::new();
-        entry.take(remaining + 1).read_to_end(&mut body)?;
-        remaining = remaining
-            .checked_sub(body.len() as u64)
-            .context("스킬 패키지의 압축 해제 용량이 너무 큽니다.")?;
-        let text = knowledge_engine::attachment_text("SKILL.md", &body)?;
-        files.push(json!({"title":format!("{name} · {package}/SKILL.md"),"text":text,"file":true}));
+// File names are labels only. No archive member is ever written to a local path.
+fn payload(title: &str, bytes: Vec<u8>) -> Value {
+    if image_type(&bytes).is_some() {
+        return json!({"title":title,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)});
     }
+    // A failed document extraction must not discard the file or its siblings.
+    if let Ok(text) = knowledge_engine::attachment_text(title, &bytes) {
+        return json!({"title":title,"text":text,"file":true});
+    }
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && !text.contains('\0')
+    {
+        return json!({"title":title,"text":text,"file":true});
+    }
+    json!({"title":title,"file":true,"text":format!("[Binary, {} bytes]",bytes.len()),
+        "binary_base64":STANDARD.encode(bytes)})
+}
+
+fn is_bundle(title: &str, bytes: &[u8]) -> bool {
+    Path::new(title).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("zip")
+            || (ext.eq_ignore_ascii_case("skill")
+                && (bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")))
+    })
+}
+
+fn read_member(entry: impl Read, size: u64, available: &mut u64) -> Result<Vec<u8>> {
+    ensure!(size <= *available, "압축을 풀 메모리가 부족합니다.");
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(size.saturating_add(1))?)?;
+    entry.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
     ensure!(
-        !files.is_empty(),
-        "스킬 패키지 안에서 SKILL.md를 찾지 못했습니다."
+        bytes.len() as u64 == size,
+        "ZIP에 기록된 크기와 파일이 일치하지 않습니다."
     );
+    *available -= size;
+    Ok(bytes)
+}
+
+fn bundle_files(name: &str, bytes: Vec<u8>) -> Result<Vec<Value>> {
+    // Share the available RAM across nested archives. Never trust a ZIP size for an
+    // unbounded read, or re-expand overlapping compressed blocks.
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let mut available = system.available_memory();
+    let mut pending = vec![(name.to_owned(), bytes)];
+    let mut files = Vec::new();
+    while let Some((title, bytes)) = pending.pop() {
+        let mut zip = match zip::ZipArchive::new(Cursor::new(bytes)) {
+            Ok(zip) => zip,
+            Err(e) => {
+                files.push(json!({"error":format!("{title} · {e}")}));
+                continue;
+            }
+        };
+        match zip.has_overlapping_files() {
+            Ok(false) => {}
+            other => {
+                let message = other
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "ZIP 항목 데이터가 서로 겹칩니다.".into());
+                files.push(json!({"error":format!("{title} · {message}")}));
+                continue;
+            }
+        }
+        let before = files.len() + pending.len();
+        for i in 0..zip.len() {
+            let info = zip.by_index_data(i)?;
+            if info.is_dir() {
+                continue;
+            }
+            let Some(path) = info.enclosed_name().filter(|_| info.is_file()) else {
+                files.push(json!({"error":format!("{title} · 안전하지 않은 경로나 링크를 제외했습니다. (#{})", i+1)}));
+                continue;
+            };
+            let label = format!("{title} · {}", path.display());
+            let size = info.size();
+            let result = zip
+                .by_index(i)
+                .map_err(anyhow::Error::from)
+                .and_then(|entry| read_member(entry, size, &mut available));
+            match result {
+                Ok(body) if is_bundle(&label, &body) => pending.push((label, body)),
+                Ok(body) => files.push(payload(&label, body)),
+                Err(e) => files.push(json!({"error":format!("{label} · {e}")})),
+            }
+        }
+        if before == files.len() + pending.len() {
+            files.push(json!({"error":format!("{title} · 비어 있는 압축 파일입니다.")}));
+        }
+    }
     Ok(files)
 }
 
@@ -142,21 +196,11 @@ pub fn attachments(path: &Path) -> Result<Vec<Value>> {
         .and_then(|s| s.to_str())
         .context("파일 이름을 읽을 수 없습니다.")?;
     let bytes = fs::read(path)?;
-    if bytes.starts_with(b"PK\x03\x04")
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("skill") || ext.eq_ignore_ascii_case("zip"))
-    {
-        return skill_files(&bytes, name);
+    if is_bundle(name, &bytes) {
+        return bundle_files(name, bytes)
+            .with_context(|| format!("{name} 압축 파일을 읽을 수 없습니다."));
     }
-    if image_type(&bytes).is_some() {
-        return Ok(vec![
-            json!({"title":name,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)}),
-        ]);
-    }
-    let text = knowledge_engine::attachment_text(name, &bytes)
-        .with_context(|| format!("{name} 파일에서 텍스트를 읽을 수 없습니다."))?;
-    Ok(vec![json!({"title":name,"text":text,"file":true})])
+    Ok(vec![payload(name, bytes)])
 }
 
 #[cfg(test)]

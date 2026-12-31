@@ -142,7 +142,7 @@ export type AiLimits = {
   report?: string;
 };
 
-type PickedFile = { title: string; text: string; image_base64?: string } | { error: string };
+type PickedFile = { title: string; text: string; image_base64?: string; binary_base64?: string } | { error: string };
 export type AiExcerpt = { title: string; text: string; file?: boolean };
 export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiActivity = {

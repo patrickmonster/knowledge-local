@@ -4,7 +4,7 @@ import { dispatch, errorMessage, type AiTurn, type ChatSummary, type AiRequest, 
 import { conversationContext } from './conversationContext';
 
 type Message = Pick<AiTurn, 'question' | 'excerpts'> &
-  Pick<AiRequest, 'model' | 'effort' | 'images' | 'project_id'>;
+  Pick<AiRequest, 'model' | 'effort' | 'images' | 'project_id'> & { encoded?: (string | undefined)[] };
 
 type Job = {
   chat: ChatSummary;
@@ -79,8 +79,10 @@ function start(chat: ChatSummary, turns: AiTurn[], message: Message, queue: Mess
 }
 
 async function ask({ request, message, chat, turns }: Job) {
-  const { question, excerpts, ...options } = message;
-  const prompt = JSON.stringify({ ...conversationContext(turns), excerpts, question });
+  const { question, excerpts, encoded, ...options } = message;
+  // Keep raw binary data in the outgoing request only, just like native image inputs.
+  const outgoing = excerpts.map((item, i) => encoded?.[i] ? { ...item, base64: encoded[i] } : item);
+  const prompt = JSON.stringify({ ...conversationContext(turns), excerpts: outgoing, question });
   let partial = '';
   let frame = 0;
   let finished = false;

@@ -62,18 +62,28 @@ async fn skill_packages_are_chat_data_and_do_not_register_skills() -> Result<()>
         "---\r\nname: 'release-check'\r\ndescription: 배포 전 확인\r\ntrigger: 배포\r\n---\r\n# 배포 확인\n{}\n끝까지",
         "내용".repeat(9000)
     );
-    for path in [
-        "../SKILL.md",
-        "release/scripts/install.sh",
-        "release/SKILL.md",
+    for (path, content) in [
+        ("../SKILL.md", "skip"),
+        ("release/scripts/install.sh", "echo hello"),
+        ("release/SKILL.md", &body),
+        ("release/references/guide.md", "설명서"),
+        ("release/templates/example.json", "{\"sample\":true}"),
     ] {
         bundle.start_file(path, SimpleFileOptions::default())?;
-        bundle.write_all(body.as_bytes())?;
+        bundle.write_all(content.as_bytes())?;
     }
     bundle.finish()?;
     let mut files = attachments(&package)?;
-    assert_eq!(files.len(), 1);
-    let file = files.remove(0);
+    assert_eq!(files.len(), 5);
+    assert!(files[0]["error"].is_string());
+    assert_eq!(
+        files[1]["title"],
+        "업로드.skill · release/scripts/install.sh"
+    );
+    assert_eq!(files[1]["text"], "echo hello");
+    assert_eq!(files[3]["text"], "설명서");
+    assert_eq!(files[4]["text"], "{\"sample\":true}");
+    let file = files.remove(2);
     assert_eq!(file["title"], "업로드.skill · release/SKILL.md");
     assert_eq!(file["text"], body);
     assert_eq!(
@@ -102,5 +112,58 @@ fn selected_text_is_not_clipped_or_rejected_over_eight_mib() -> Result<()> {
         knowledge_host::chat::attachments(&big)?[0]["text"],
         contents
     );
+    Ok(())
+}
+
+#[test]
+fn ordinary_zip_keeps_nested_files_without_skill_metadata() -> Result<()> {
+    use std::io::{Cursor, Write};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    fn archive(items: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for &(name, data) in items {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(data)?;
+        }
+        Ok(zip.finish()?.into_inner())
+    }
+    let nested = archive(&[("src/main.rs", b"fn main() {}")])?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("project.ZIP");
+    let image = b"\x89PNG\r\n\x1a\n";
+    let bytes = archive(&[
+        ("nested.zip", &nested),
+        ("assets/pic.png", image),
+        (".config", b"hello"),
+        ("data.bin", &[0, 255, 1]),
+        ("empty.txt", b""),
+        ("broken.zip", b"bad archive"),
+        ("tools/runner", b"#!/bin/sh\necho ok"),
+    ])?;
+    std::fs::write(&path, bytes)?;
+    let files = knowledge_host::chat::attachments(&path)?;
+    let entry = |key: &str| files.iter().find(|f| f["title"] == key).unwrap();
+    assert_eq!(files.len(), 7);
+    assert_eq!(
+        entry("project.ZIP · nested.zip · src/main.rs")["text"],
+        "fn main() {}"
+    );
+    assert_eq!(
+        entry("project.ZIP · assets/pic.png")["image_base64"],
+        "iVBORw0KGgo="
+    );
+    assert_eq!(entry("project.ZIP · data.bin")["binary_base64"], "AP8B");
+    assert_eq!(entry("project.ZIP · empty.txt")["text"], "");
+    assert_eq!(entry("project.ZIP · .config")["text"], "hello");
+    assert_eq!(
+        entry("project.ZIP · tools/runner")["text"],
+        "#!/bin/sh\necho ok"
+    );
+    assert!(files.iter().any(|f| {
+        f["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("broken.zip"))
+    }));
+    assert!(!dir.path().join("tools").exists());
     Ok(())
 }
