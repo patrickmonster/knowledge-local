@@ -49,6 +49,7 @@ jobs:
           persist-credentials: false
       - run: npm ci --ignore-scripts
       - run: bash scripts/test-release.sh
+      - run: bash scripts/test-package-dmg.sh
 
   desktop:
     needs: merge
@@ -100,7 +101,7 @@ jobs:
             target/release/.fingerprint
           restore-keys: cargo-${{ matrix.platform }}-
           key: cargo-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
-      - name: 화면 검사와 빌드
+      - name: 화면 검사
         working-directory: apps/desktop
         shell: bash
         run: |
@@ -108,15 +109,23 @@ jobs:
           npm test
           npx playwright install chromium
           npm run test:ui
-          npm run build
       - run: cargo fmt --all --check
+      # Tauri의 beforeBuildCommand가 타입 검사와 화면 빌드를 한 번 실행한다.
+      - name: 네이티브 설치 파일 생성 (Windows는 WebView2 포함판도 생성)
+        env:
+          KL_OFFLINE: ${{ runner.os == 'Windows' && 'both' || '0' }}
+        run: npm run package
+      - name: macOS 검사에 앱과 같은 최소 OS 버전 적용
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Tauri가 설정한 배포 대상이 달라지면 Cargo가 네이티브 의존성을 다시 빌드한다.
+          minimum=$(plutil -extract LSMinimumSystemVersion raw target/release/bundle/*/"Knowledge Local.app/Contents/Info.plist")
+          [[ "$minimum" =~ ^[0-9]+(\.[0-9]+)*$ ]]
+          echo "MACOSX_DEPLOYMENT_TARGET=$minimum" >> "$GITHUB_ENV"
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - run: cargo test --release --workspace --locked
-      - name: 네이티브 설치 파일 생성
-        run: npm run package
-      - name: 임시 키로 업데이트 패키지 검증 및 변조 거부 검사
-        run: cargo test --release --locked -p knowledge-local verify_update_bundle -- --ignored
-      - name: HTTP 및 stdio 동시 연결 검사
+      - name: 업데이트 서명과 변조 거부 및 HTTP와 stdio 동시 연결 검사
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
@@ -124,12 +133,13 @@ jobs:
           else
             export KL_TEST_BRIDGE="$PWD/target/release/knowledge-mcp"
           fi
-          cargo test --release -p knowledge-host --locked --test transport -- --ignored
-      - name: Windows 오프라인 인수용 WebView2 포함 설치 파일 생성
-        if: runner.os == 'Windows'
-        env:
-          KL_OFFLINE: '1'
-        run: npm run package
+          # 같은 워크스페이스의 기능 조합을 유지해 직전 테스트 바이너리를 재사용한다.
+          cargo test --release --workspace --locked --bins --test transport -- \
+            --ignored --exact --color never updater::verify_update_bundle transports \
+            | tee "$RUNNER_TEMP/bundle-tests.log"
+          # 테스트 이름이 바뀌어 0건으로 통과하는 경우를 막는다.
+          grep -Fq 'test updater::verify_update_bundle ... ok' "$RUNNER_TEMP/bundle-tests.log"
+          grep -Fq 'test transports ... ok' "$RUNNER_TEMP/bundle-tests.log"
       - name: 인수 검사에 쓸 설치 파일 전달
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
