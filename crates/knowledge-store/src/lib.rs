@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/012_chat_follow_up.sql"),
     include_str!("../migrations/013_chat_interruption.sql"),
     include_str!("../migrations/014_todo_chats.sql"),
+    include_str!("../migrations/015_chat_history.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -113,6 +114,7 @@ impl Store {
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),
             "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),
+            "pin_ai_chat" => chats::pin(&self.connection, decode(args)?),
             "delete_ai_chat" => chats::delete(&self.connection, decode(args)?),
             "record_activity" => activity::record(&self.connection, args),
             "get_usage_stats" => activity::stats(&self.connection, args),

@@ -3,7 +3,9 @@ import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import { errorMessage } from '../api';
 import { ErrorText, Modal } from '../components/ui';
 import { useLanguage } from '../i18n';
-import { fieldTypes, menuIcons, type CustomMenu, type FieldType } from '../menus';
+import { scheduleFields, ViewFields } from './MenuViews';
+import { scheduleConfig } from './scheduleModel';
+import { scheduled, selectDefault, viewConfigs, type MenuViews, fieldTypes, menuIcons, type CustomMenu, type FieldType } from '../menus';
 import { LayoutPicker, MenuPreview } from './MenuView';
 import { MenuGuide } from './MenuGuide';
 import { customIcons } from '../navigation';
@@ -28,6 +30,8 @@ export function MenuEditor({ menu, menus, onSave, onClose }: {
   const [tool, setTool] = useState(menu?.tool);
   const [html, setHtml] = useState(menu?.html ?? '');
   const [layout, setLayout] = useState(menu?.layout ?? 'list');
+  const [views, setViews] = useState<MenuViews>(() => menu ? viewConfigs(menu) : {});
+  const config = views[layout] ?? {};
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const change = (key: string, patch: Partial<FieldDraft>) =>
@@ -43,7 +47,8 @@ export function MenuEditor({ menu, menus, onSave, onClose }: {
     event.preventDefault();
     if (pending || !name.trim()) return;
     const saved: CustomMenu = {
-      id: menu?.id ?? crypto.randomUUID().slice(0, 8), name: name.trim(), icon, template, layout, html, fields: definitions, tool: tool ?? null,
+      id: menu?.id ?? crypto.randomUUID().slice(0, 8), name: name.trim(), icon, template, html, fields: definitions,
+      ...selectDefault({ ...views, [layout]: scheduled(layout) ? scheduleConfig(definitions, config) : config }, layout), tool: tool ?? null,
     };
     if (tool && (layout === 'list' || !definitions.length)) {
       return setError(language === 'ko' ? '도구를 사용하려면 표, 카드, 단계형 중 하나와 필드가 필요해요.' : 'Choose a table, cards or progress layout and at least one field to use this tool.');
@@ -67,6 +72,7 @@ export function MenuEditor({ menu, menus, onSave, onClose }: {
       apply={draft => {
         setTool(draft.tool);
         setHtml(draft.html ?? '');
+        setViews(viewConfigs(draft));
         setLayout(draft.layout ?? 'list');
         setName(draft.name);
         setIcon(draft.icon);
@@ -85,6 +91,8 @@ export function MenuEditor({ menu, menus, onSave, onClose }: {
       <label className="field"><span>{t('menuName')}</span><input value={name} maxLength={40} autoFocus onChange={(event) => setName(event.target.value)} /></label>
       <LayoutPicker value={layout} change={next => {
         setLayout(next);
+        const extra = scheduleFields(definitions, next, language === 'ko');
+        if (extra.length) setFields(previous => [...previous, ...editableFields(extra)]);
         if (next === 'progress' && !stage) {
           setFields(previous => [...previous, ...(previous.length ? [] : [{
             key: crypto.randomUUID(), name: language === 'ko' ? '항목명' : 'Item', type: 'text' as const, options: '',
@@ -92,7 +100,9 @@ export function MenuEditor({ menu, menus, onSave, onClose }: {
             type: 'select', options: language === 'ko' ? '대기, 진행 중, 완료' : 'Pending, In progress, Done' }]);
         }
       }} />
-      {layout !== 'list' && <MenuPreview menu={{ layout, fields: definitions }} />}
+      {scheduled(layout) && <ViewFields layout={layout} fields={definitions} config={config}
+        change={next => setViews({ ...views, [layout]: next })} />}
+      {layout !== 'list' && <MenuPreview menu={{ layout, fields: definitions, layoutConfig: config }} />}
       <div className="field"><span>{t('menuIcon')}</span><div className="icon-picker" role="group" aria-label={t('menuIcon')}>
         {menuIcons.map((item) => {
           const Icon = customIcons[item];

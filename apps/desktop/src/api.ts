@@ -155,11 +155,12 @@ export type AiActivity = {
   todo_id?: string; count?: number; titles?: string[]; guide?: string;
 };
 export type AiTurn = {
+  asked_at?: string | null; answered_at?: string | null;
   question: string; excerpts: AiExcerpt[]; answer: string; follow_up?: string | null; activities?: AiActivity[];
   interruption?: 'timeout' | 'error' | null;
 };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
-export type ChatSummary = ChatKey & { title: string; updated_at: string };
+export type ChatSummary = ChatKey & { title: string; updated_at: string; pinned?: boolean };
 export type ChatTarget = Pick<ChatKey, 'id' | 'project_id'> & { turn: number };
 export type TodoChat = ChatTarget & Pick<ChatSummary, 'title' | 'provider'> & { todo_id: string };
 export type ChatHit = ChatSummary & ChatTarget & { field: 'title' | 'question' | 'answer'; snippet: string };
@@ -171,7 +172,8 @@ export interface Operations {
   search_ai_chats: [{ project_ids: string[]; include_general: boolean; limit: number; offset: number; query: string; regex: boolean; case_sensitive: boolean }, ChatHit[]];
   list_todo_chats: [{ project_id: string }, TodoChat[]];
   set_todo_chat: [{ project_id: string; todo_id: string; chat_id: string; linked: boolean }, null];
-  list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
+  pin_ai_chat: [ChatKey & { pinned: boolean }, null];
+  list_ai_chats: [{ project_id: string | null; query?: string }, ChatSummary[]];
   get_ai_chat: [ChatKey, AiTurn[]];
   save_ai_turn: [SaveTurn, ChatSummary];
   delete_ai_chat: [ChatKey, null];

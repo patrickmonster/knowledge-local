@@ -625,3 +625,46 @@ async fn menu_input_and_record_layout_round_trip() -> Result<()> {
     assert_eq!(empty, json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn schedule_views_share_the_existing_menu() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let host = new_host(tmp.path())?;
+    let menu = host.tool("create_menu", json!({"name":"일정","layout":"table","fields":[
+        {"name":"시작일","type":"date"},{"name":"종료일","type":"date"},{"name":"상태","type":"text"}
+    ]})).await?;
+    let config = json!({"startField":"시작일","endField":"종료일","statusField":"상태","defaultZoom":"week","colors":{"완료":"#10B981"}});
+    let updated = host
+        .tool(
+            "update_menu",
+            json!({"id":menu["id"],"layout":"gantt","layoutConfig":config}),
+        )
+        .await?;
+    assert_eq!(updated["views"]["table"], json!({}));
+    assert_eq!(updated["fields"], menu["fields"]);
+    for invalid in [
+        json!({"startField":"unknown"}),
+        json!({"colors":{"완료":"red"}}),
+        json!({"defaultZoom":"year"}),
+        json!({"editable":"yes"}),
+    ] {
+        assert!(
+            host.tool(
+                "update_menu",
+                json!({"id":menu["id"],"layoutConfig":invalid})
+            )
+            .await
+            .is_err()
+        );
+    }
+    host.tool("update_menu", json!({"id":menu["id"],"layout":"calendar"}))
+        .await?;
+    let listed = host.tool("list_menus", json!({})).await?;
+    assert_eq!(listed[0]["views"]["gantt"], config);
+    assert_eq!(listed[0]["layout"], "calendar");
+    let restored = host
+        .tool("update_menu", json!({"id":menu["id"],"layout":"gantt"}))
+        .await?;
+    assert_eq!(restored["layoutConfig"], config);
+    Ok(())
+}

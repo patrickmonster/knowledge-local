@@ -2,7 +2,7 @@ import { createElement, useEffect, useMemo, useState, type ReactNode } from 'rea
 import { dispatch, errorMessage } from '../api';
 import { ErrorText, useActions } from '../components/ui';
 import { useLanguage } from '../i18n';
-import { joinBody, menuKind, splitBody, type CustomMenu, type MenuField, type MenuTool } from '../menus';
+import { scheduled, joinBody, menuKind, splitBody, type CustomMenu, type MenuField, type MenuTool } from '../menus';
 import { prepareTool, toolResult, type ToolResult } from './menuRuntime';
 import { BarcodeInput } from './BarcodeInput';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
@@ -131,7 +131,7 @@ export function MenuCapture({ menu, save, preview, dirty, rows }: {
     finally { setPending(false); }
   };
   // Keep tab-local values when switching to a list, but stop the camera and worker.
-  if (!menu.fields.length || !menu.layout || menu.layout === 'list') return null;
+  if (!menu.fields.length || !menu.layout || menu.layout === 'list' || scheduled(menu.layout)) return null;
   return <form className="menu-capture" onSubmit={event => { event.preventDefault(); void submit(); }}>
     {compose(source, menu.fields, field => <PropertyInput key={field.name} field={field} disabled={pending || running}
       value={values.get(field.name) ?? ''} onChange={value => setValues(prev => {

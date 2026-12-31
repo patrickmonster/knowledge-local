@@ -1,8 +1,8 @@
 import { useTabSession } from '../tabSession';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
+import { ArrowUp, Bot, Check, ChevronDown, Copy, History, Paperclip, Pin, PinOff, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatTarget } from '../api';
-import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
+import { Empty, ErrorText, Filter, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
 import { ChatActivity, TerminalAccess } from './ChatActivity';
@@ -10,11 +10,26 @@ import { RequestSuggestions } from './RequestSuggestions';
 import { SkillImport } from './SkillImport';
 import { isSkillFile, requestsSkillImport } from './skillFile';
 import { ChatPrompt } from './ChatPrompt';
+import { copyText } from './copyText';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
 import { advanceQueue, currentJobs, forgetChat, removeQueued, retry, sendMessage, useChatJobs, useStream } from './chatJobs';
 
 const Answer = memo(Markdown);
+
+async function historyFor(projectId?: string, query?: string) {
+  const scopes = projectId ? [projectId, null] : [null];
+  return (await Promise.all(scopes.map(project_id => dispatch('list_ai_chats', { project_id, query })))).flat();
+}
+
+function CopyButton({ label, value }: { label: string; value: string | (() => string) }) {
+  const { notice } = useActions();
+  const { t } = useLanguage();
+  return <button className="icon-button small" title={label} aria-label={label} onClick={async () => {
+    try { await copyText(typeof value === 'string' ? value : value()); notice(t('copied')); }
+    catch (reason) { notice(errorMessage(reason), true); }
+  }}><Copy size={14} /></button>;
+}
 
 function StreamingAnswer({ request, provider, follow }: {
   request: string; provider: AiId; follow: React.RefObject<boolean>;
@@ -28,6 +43,7 @@ function StreamingAnswer({ request, provider, follow }: {
   return <>
     <div className="ai-byline" role="status"><Bot size={16} />{text ? providers[provider] : t('aiThinking')}</div>
     <div ref={node} className="ai-stream" aria-live="off">{text}</div>
+    {text && <CopyButton label={t('aiCopyAnswer')} value={text} />}
   </>;
 }
 
@@ -159,7 +175,23 @@ function Conversation({ initial, project, available, settings }: {
   const waiting = sending?.state === 'asking' || sending?.state === 'saving';
   const failed = sending?.state === 'failed' || sending?.state === 'unsaved';
   const byId = new Map(visible.map(item => [item.chat.id, item]));
-  const records = [...visible.map(item => item.chat), ...chats.filter(chat => !byId.has(chat.id))];
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 180);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const matches = useResource(useCallback(async () => {
+    const found = await historyFor(project?.id, query);
+    const stored = new Set(chats.map(chat => chat.id));
+    return new Set(found.map(chat => chat.id).filter(id => stored.has(id)));
+  }, [project?.id, query, chats]), Boolean(query));
+  const records = [...visible.map(item => ({ ...item.chat, updated_at: item.state === 'asking'
+    ? item.message.asked_at ?? item.chat.updated_at : item.answered_at ?? item.chat.updated_at })),
+    ...chats.filter(chat => !byId.has(chat.id))]
+    .filter(chat => !query || matches.value?.has(chat.id) ||
+      [chat.title, byId.get(chat.id)?.message.question].some(value => value?.toLowerCase().includes(query.toLowerCase())))
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || Date.parse(b.updated_at) - Date.parse(a.updated_at));
   const provider = active?.provider ?? selected ?? available[0];
   const connected = available.includes(provider);
   const [scope, setScope] = useState(initial.recent ? initial.recent.project_id : project?.id ?? null);
@@ -243,6 +275,16 @@ function Conversation({ initial, project, available, settings }: {
     } catch (reason) { notice(errorMessage(reason), true); }
     finally { setBusy(false); }
   };
+  const pin = async (chat: ChatSummary) => {
+    setBusy(true);
+    try {
+      const next = { ...chat, pinned: !chat.pinned };
+      await dispatch('pin_ai_chat', next);
+      setChats(items => items.map(item => item.id === chat.id ? next : item));
+      if (active?.id === chat.id) setActive(next);
+    } catch (reason) { notice(errorMessage(reason), true); }
+    finally { setBusy(false); }
+  };
   const remove = async (chat: ChatSummary) => {
     if (chat.id === active?.id && !await discard()) return;
     if (!await confirm({ title: t('aiDelete'), description: chat.title, action: t('delete'), danger: true })) return;
@@ -307,12 +349,14 @@ function Conversation({ initial, project, available, settings }: {
   const matchedTurn = target && active?.id === target.id ? target.turn : -1;
   const importButton = (files: Excerpt[]) => scopedProject && files.length > 0 &&
     <button className="button secondary compact" disabled={locked} onClick={() => setReview({ files })}>{t('addLibrarySkill')}</button>;
-  const questionBubble = (turn: Pick<Turn, 'question' | 'excerpts'>) => <div className="ai-question">
+  const timestamp = (value?: string | null) => value && <time dateTime={value}>{date(value)}</time>;
+  const questionBubble = (turn: Pick<Turn, 'question' | 'excerpts' | 'asked_at'>) => <div className="ai-question">
     <p>{turn.question}</p>
     {turn.excerpts.map((item, i) => item.text
       ? <details key={i}><summary>{item.title}</summary><p>{item.text}</p></details>
       : <small key={i}>{item.title}</small>)}
     {importButton(turn.excerpts.filter(isSkillFile))}
+    <div className="ai-message-meta">{timestamp(turn.asked_at)}<CopyButton label={t('aiCopyQuestion')} value={turn.question} /></div>
   </div>;
 
   return <>
@@ -323,6 +367,8 @@ function Conversation({ initial, project, available, settings }: {
           <span>{scopedProject?.name ?? t('aiGeneral')}</span>
         </div>
         <div className="button-row">
+          {turns.length > 0 && <CopyButton label={t('aiCopyChat')} value={() => turns.map(turn =>
+            [t('aiUserLabel'), turn.question, providers[provider], turn.answer].join('\n')).join('\n\n')} />}
           <button className="button secondary compact ai-history-toggle" aria-expanded={showHistory} aria-controls="ai-history"
             onClick={() => setShowHistory(!showHistory)}><History size={15} />{t('aiHistory')}</button>
           <button className="button secondary compact" onClick={settings}><Settings2 size={15} />{t('aiConnections')}</button>
@@ -338,6 +384,7 @@ function Conversation({ initial, project, available, settings }: {
           <ChatActivity items={turn.activities} />
           <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
           <Answer body={turn.answer} />
+          <div className="ai-message-meta">{timestamp(turn.answered_at)}<CopyButton label={t('aiCopyAnswer')} value={turn.answer} /></div>
           {turn.interruption && <p role="status" className="config-hint">{t(turn.interruption === 'timeout' ? 'aiPartialTimeout' : 'aiPartialError')}</p>}
         </div>)}
         {sending && <div className="ai-turn" ref={latest}>
@@ -346,6 +393,7 @@ function Conversation({ initial, project, available, settings }: {
           {sending.state === 'asking' ? <StreamingAnswer request={sending.request} provider={provider} follow={follow} /> : <>
             <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
             {sending.state === 'failed' ? <div className="ai-stream">{sending.answer}</div> : <Answer body={sending.answer} />}
+            {sending.answer && <div className="ai-message-meta">{timestamp(sending.answered_at)}<CopyButton label={t('aiCopyAnswer')} value={sending.answer} /></div>}
           </>}
         </div>}
       </div>
@@ -415,8 +463,10 @@ function Conversation({ initial, project, available, settings }: {
           onClick={() => void newChat(project?.id ?? null)}><Plus size={15} />{t('aiNew')}</button>
       </div>
       {project && <button className="ai-general-button" disabled={locked || !available.length} onClick={() => void newChat(null)}>{t('aiNewGeneral')}</button>}
+      <Filter icon={Search} label={t('aiHistorySearch')} value={search} onChange={setSearch} />
+      {query && <ErrorText error={matches.error} onRetry={matches.refresh} />}
       <div className="ai-history-list">
-        {!records.length && <p className="config-hint">{t('aiEmptyHistory')}</p>}
+        {!records.length && !matches.loading && <p className="config-hint">{t(query ? 'noResults' : 'aiEmptyHistory')}</p>}
         {records.map((chat) => {
           const state = byId.get(chat.id)?.state;
           const status = state === 'asking' || state === 'saving' ? t('aiRunning')
@@ -424,10 +474,14 @@ function Conversation({ initial, project, available, settings }: {
           return <div key={chat.id} className="ai-history-row">
             <button className="ai-record" aria-current={chat.id === active?.id} disabled={locked} onClick={() => void open(chat)}>
               <strong>{chat.title}</strong>
-              <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')} · {status}</small>
+              <small>{providers[chat.provider]} · {chat.project_id ? project?.name : t('aiGeneral')}<br />{status}</small>
             </button>
-            <button className="icon-button" disabled={locked || Boolean(state)} aria-label={t('delete') + ' ' + chat.title}
-              onClick={() => void remove(chat)}><Trash2 size={15} /></button>
+            <div className="ai-history-actions">
+            <button className="icon-button small" disabled={locked || Boolean(state)} aria-pressed={!!chat.pinned}
+              aria-label={t(chat.pinned ? 'aiUnpin' : 'aiPin') + ' ' + chat.title} title={t(chat.pinned ? 'aiUnpin' : 'aiPin')}
+              onClick={() => void pin(chat)}>{chat.pinned ? <PinOff size={14} /> : <Pin size={14} />}</button>
+            <button className="icon-button small" disabled={locked || Boolean(state)} aria-label={t('delete') + ' ' + chat.title}
+              onClick={() => void remove(chat)}><Trash2 size={15} /></button></div>
           </div>;
         })}
       </div>
@@ -450,8 +504,7 @@ export function AiChat({ project, settings, target }: { project?: Project; targe
   const [restored] = useState(session?.snapshot.chatId);
   const missing = useLanguage().t('aiChatMissing');
   const readHistory = useCallback(async () => {
-    const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
-    if (project?.id) chats.push(...await dispatch('list_ai_chats', { project_id: null }));
+    const chats = await historyFor(project?.id);
     const scope = project?.id ?? null;
     const preferred = target?.id ?? restored;
     const live = currentJobs().find(item => preferred ? item.chat.id === preferred : item.chat.project_id === scope);

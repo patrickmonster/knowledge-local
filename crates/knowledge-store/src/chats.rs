@@ -3,6 +3,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub(super) struct Scope {
+    query: Option<String>,
     project_id: Option<String>,
 }
 
@@ -25,6 +26,8 @@ struct Excerpt {
 pub(super) struct Turn {
     #[serde(flatten)]
     chat: Chat,
+    asked_at: Option<String>,
+    answered_at: Option<String>,
     request: String,
     question: String,
     excerpts: Vec<Excerpt>,
@@ -35,18 +38,41 @@ pub(super) struct Turn {
     activities: Vec<Value>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct Pin {
+    #[serde(flatten)]
+    chat: Chat,
+    pinned: bool,
+}
+
+pub(super) fn pin(db: &Connection, pin: Pin) -> Result<Value> {
+    let chat = pin.chat;
+    let changed = db.execute(
+        "UPDATE ai_chats SET pinned=?4 WHERE id=?1 AND project_id IS ?2 AND provider=?3",
+        params![chat.id, chat.project_id, chat.provider, pin.pinned],
+    )?;
+    ensure!(changed == 1, "대화를 찾을 수 없습니다");
+    Ok(Value::Null)
+}
+
 pub(super) fn list(db: &Connection, scope: Scope) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT id, project_id, provider, title, updated_at FROM ai_chats
-         WHERE project_id IS ?1 ORDER BY updated_at DESC, rowid DESC",
+        "SELECT id, project_id, provider, title, updated_at, pinned FROM ai_chats
+         WHERE project_id IS ?1 AND (?2='' OR instr(lower(title),lower(?2)) OR EXISTS (
+           SELECT 1 FROM ai_turns WHERE chat_id=ai_chats.id AND
+           (instr(lower(question),lower(?2)) OR instr(lower(answer),lower(?2)))))
+         ORDER BY pinned DESC, updated_at DESC, (SELECT max(seq) FROM ai_turns WHERE chat_id=ai_chats.id) DESC",
     )?;
-    let rows = stmt.query_map([scope.project_id], |row| {
-        Ok(json!({
-            "id":row.get::<_, String>(0)?, "project_id":row.get::<_, Option<String>>(1)?,
-            "provider":row.get::<_, String>(2)?, "title":row.get::<_, String>(3)?,
-            "updated_at":row.get::<_, String>(4)?
-        }))
-    })?;
+    let rows = stmt.query_map(
+        params![scope.project_id, scope.query.unwrap_or_default().trim()],
+        |row| {
+            Ok(json!({
+                "id":row.get::<_, String>(0)?, "project_id":row.get::<_, Option<String>>(1)?,
+                "provider":row.get::<_, String>(2)?, "title":row.get::<_, String>(3)?,
+                "updated_at":row.get::<_, String>(4)?, "pinned":row.get::<_, bool>(5)?
+            }))
+        },
+    )?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
@@ -110,14 +136,15 @@ pub(super) fn search(db: &Connection, args: &Value) -> Result<Value> {
 
 pub(super) fn get(db: &Connection, chat: Chat) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT question, excerpts, answer, activities, follow_up, interruption FROM ai_turns JOIN ai_chats ON id = chat_id
+        "SELECT question, excerpts, answer, activities, follow_up, interruption, asked_at, answered_at FROM ai_turns JOIN ai_chats ON id = chat_id
          WHERE id = ?1 AND project_id IS ?2 AND provider = ?3 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![chat.id, chat.project_id, chat.provider], |row| {
         Ok(json!({
             "question":row.get::<_, String>(0)?, "excerpts":read_json::<Vec<Excerpt>>(row, 1)?,
             "answer":row.get::<_, String>(2)?, "activities":read_json::<Vec<Value>>(row, 3)?,
-            "follow_up":row.get::<_, Option<String>>(4)?, "interruption":row.get::<_, Option<String>>(5)?
+            "follow_up":row.get::<_, Option<String>>(4)?, "interruption":row.get::<_, Option<String>>(5)?,
+            "asked_at":row.get::<_,Option<String>>(6)?, "answered_at":row.get::<_,Option<String>>(7)?
         }))
     })?;
     let turns = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -160,12 +187,12 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
          VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
          ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
          WHERE ai_chats.project_id IS excluded.project_id AND ai_chats.provider = excluded.provider
-         RETURNING title, updated_at",
+         RETURNING title, updated_at, pinned",
             params![chat.id, chat.project_id, chat.provider, title],
             |row| {
                 Ok(
                     json!({"id":chat.id, "project_id":chat.project_id, "provider":chat.provider,
-            "title":row.get::<_, String>(0)?, "updated_at":row.get::<_, String>(1)?}),
+            "title":row.get::<_, String>(0)?, "updated_at":row.get::<_, String>(1)?, "pinned":row.get::<_,bool>(2)?}),
                 )
             },
         )
@@ -180,13 +207,13 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
         |row| row.get(0),
     )?;
     let changed = tx.execute(
-        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities, follow_up, interruption)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities, follow_up, interruption, asked_at, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, coalesce(?10, strftime('%Y-%m-%dT%H:%M:%fZ','now')))
          ON CONFLICT(request) DO UPDATE SET request = excluded.request
          WHERE chat_id = excluded.chat_id AND question = excluded.question
            AND excerpts = excluded.excerpts AND answer = excluded.answer AND activities = excluded.activities
            AND follow_up IS excluded.follow_up AND interruption IS excluded.interruption",
-        params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?,turn.follow_up,turn.interruption],
+        params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?,turn.follow_up,turn.interruption,turn.asked_at,turn.answered_at],
     )?;
     ensure!(changed == 1, "이미 사용한 요청입니다");
     if !replay && let Some(project) = &chat.project_id {

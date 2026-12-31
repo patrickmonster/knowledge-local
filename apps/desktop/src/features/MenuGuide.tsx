@@ -9,6 +9,7 @@ import { providers, readProviders, usable } from './AiConnections';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 import { MenuPreview, MenuRows } from './MenuView';
 import { prepareTool } from './menuRuntime';
+import { scheduled } from '../menus';
 import { MenuCapture } from './MenuCapture';
 import { customIcons } from '../navigation';
 import './menuGuide.css';
@@ -20,7 +21,7 @@ function Preview({ menu }: { menu: MenuDraft }) {
   const [items, setItems] = useState<{ id: string; title: string; body: string }[]>([]);
   return <section className="menu-proposal">
     <h3><Icon size={16} />{menu.name}</h3>
-    {menu.layout !== 'list' && menu.fields.length > 0 && <>
+    {menu.layout !== 'list' && !scheduled(menu.layout) && menu.fields.length > 0 && <>
       <p className="config-hint">{text('Try it here. Preview data is discarded.', '직접 입력해 보세요. 미리보기 데이터는 저장되지 않아요.')}</p>
       <MenuCapture menu={menu} rows={items} preview save={async entry => setItems(previous => [{ ...entry, id: crypto.randomUUID() }, ...previous])} />
     </>}

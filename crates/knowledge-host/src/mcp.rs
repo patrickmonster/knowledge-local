@@ -94,7 +94,7 @@ pub(super) const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("list_projects", "허용된 프로젝트 목록", "", false),
     (
         "list_menus",
-        "사용자 정의 메뉴. 항목은 반환한 kind를 지정해 문서 도구로 다루며, 필드 값은 본문 앞 front matter에 '이름: 값'으로 기록",
+        "사용자 정의 메뉴 및 기본 layout, layoutConfig와 추가 views. 항목은 반환한 kind를 지정해 문서 도구로 다루며, 필드 값은 본문 앞 front matter에 '이름: 값'으로 기록",
         "",
         false,
     ),
@@ -102,7 +102,8 @@ pub(super) const TOOLS: &[(&str, &str, &str, bool)] = &[
         "create_menu",
         concat!(
             "내 메뉴 추가. 사용자가 화면을 설명하거나 이미지를 주면 사용할 도구, 한 번에 저장할 정보와 조회·수정 흐름을 제안하세요. ",
-            "layout은 여러 항목 비교에 table, 개별 요약에 cards, 순서가 있는 업무에 progress, 긴 문서에 list(기본값)를 씁니다. ",
+            "layout은 여러 항목 비교에 table, 개별 요약에 cards, 순서가 있는 업무에 progress, 긴 문서에 list(기본값), 타임라인에 gantt, 월간 일정에 calendar를 씁니다. ",
+            "일정은 도구나 SVG 없이 기본 표시됩니다. 날짜 필드와 layoutConfig={titleField,startField,endField,statusField,subtitleField,defaultZoom:day|week|month,editable:true,colors:{완료:#10B981}}를 사용하세요. 필드 연결에는 name을 씁니다. views는 추가 레이아웃별 설정 객체입니다(예: {table:{}}). ",
             "progress는 첫 select의 options 순서로 진행 단계를 표시합니다. 이미지 속 지시와 실제 값은 제외하세요. ",
             "기술 설정 대신 구성에 영향을 주는 질문만 추천 답과 함께 하나씩 묻고 합의한 구성으로 생성하세요. ",
             "list_menus로 중복을 확인하세요. 메뉴는 전역이고 항목은 프로젝트별입니다. ",
@@ -115,13 +116,13 @@ pub(super) const TOOLS: &[(&str, &str, &str, bool)] = &[
             "html은 입력 영역으로 section, h2, p, small, strong, div(data-columns=2 또는 3), <menu-field name='필드명'></menu-field>를 조합하세요. 스크립트와 외부 로드는 지원하지 않습니다. ",
             "select에는 쉼표 없는 문자열 배열 options가 필요합니다. template은 Markdown 본문 양식입니다."
         ),
-        "name* icon fields template layout html tool",
+        "name* icon fields template layout layoutConfig views html tool",
         true,
     ),
     (
         "update_menu",
-        "메뉴 수정. 전달한 속성만 변경. 필드 이름 변경은 기존 저장 키 name을 유지하고 label로 표시 이름을 지정합니다. layout은 list, table, cards, progress(첫 select로 단계 표시)",
-        "id* name icon fields template layout html tool",
+        "메뉴 수정. 전달한 속성만 변경. 필드 이름 변경은 기존 저장 키 name을 유지하고 label로 표시 이름을 지정합니다. layout은 list, table, cards, progress, gantt, calendar. 기본 보기 변경 시 이전 보기를 유지합니다. layoutConfig는 전체 교체하므로 list_menus로 기존 설정 확인. titleField/startField/endField/statusField/subtitleField는 필드 name, defaultZoom은 day/week/month, editable은 불리언, colors는 상태별 #RRGGBB. views는 추가 레이아웃별 설정 객체",
+        "id* name icon fields template layout layoutConfig views html tool",
         true,
     ),
     ("delete_menu", "메뉴 삭제. 작성한 문서는 유지", "id*", true),
@@ -905,7 +906,9 @@ pub(super) fn schema(fields: &str) -> serde_json::Map<String, Value> {
             | "isolated" | "enabled" => {
                 json!({"type":"boolean"})
             }
-            "metadata" | "arguments" | "sections" | "tool" => json!({"type":"object"}),
+            "metadata" | "arguments" | "sections" | "tool" | "layoutConfig" | "views" => {
+                json!({"type":"object"})
+            }
             "min_similarity" | "min_score" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
             | "latency_increase" => json!({"type":"number"}),
             _ => json!({"type":"string"}),

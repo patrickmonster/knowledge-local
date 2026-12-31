@@ -12,6 +12,66 @@ const ICONS: [&str; 8] = [
     "flag",
 ];
 
+const LAYOUTS: [&str; 6] = ["list", "table", "cards", "progress", "gantt", "calendar"];
+
+fn validate_view(layout: &str, config: &Value, fields: &[Value]) -> Result<()> {
+    ensure!(LAYOUTS.contains(&layout), "지원하지 않는 메뉴 화면입니다");
+    let config = config.as_object().context("보기 설정은 객체입니다")?;
+    for (key, value) in config {
+        match key.as_str() {
+            "titleField" | "startField" | "endField" | "statusField" | "subtitleField"
+            | "groupField" | "filterField" | "sortField" | "parentField" | "dependencyField"
+            | "milestoneField" | "progressField" | "assigneeField" | "todoField" | "taskField" => {
+                ensure!(
+                    value.is_string()
+                        && (value == "" || fields.iter().any(|f| f["name"] == *value)),
+                    "연결할 필드를 찾을 수 없습니다: {key}"
+                );
+            }
+            "defaultZoom" => ensure!(
+                matches!(value.as_str(), Some("day" | "week" | "month")),
+                "잘못된 시간 단위입니다"
+            ),
+            "editable" | "descending" => ensure!(value.is_boolean(), "잘못된 보기 설정: {key}"),
+            "filterValue" => ensure!(value.is_string(), "필터 값은 문자열입니다"),
+            "order" => ensure!(
+                value
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().all(Value::is_string)),
+                "작업 순서는 문서 ID 배열입니다"
+            ),
+            "colors" => {
+                ensure!(
+                    value
+                        .as_object()
+                        .is_some_and(|colors| colors.values().all(|v| v.as_str().is_some_and(
+                            |s| s.len() == 7
+                                && s.starts_with('#')
+                                && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                        ))),
+                    "상태 색상은 #RRGGBB 형식입니다"
+                )
+            }
+            _ => bail!("지원하지 않는 보기 설정: {key}"),
+        }
+    }
+    if matches!(layout, "gantt" | "calendar") {
+        let start = config.get("startField").and_then(Value::as_str);
+        ensure!(
+            start.map_or_else(
+                || fields.iter().any(|f| f["type"] == "date"),
+                |s| !s.is_empty()
+            ),
+            "시작일 필드가 필요합니다"
+        );
+        ensure!(
+            start.is_none() || start != config.get("endField").and_then(Value::as_str),
+            "시작일과 종료일은 다른 필드를 선택하세요"
+        );
+    }
+    Ok(())
+}
+
 fn validate(menu: &Value) -> Result<()> {
     let name = menu["name"].as_str().unwrap_or_default();
     ensure!(!name.trim().is_empty(), "메뉴 이름을 입력해주세요");
@@ -40,16 +100,27 @@ fn validate(menu: &Value) -> Result<()> {
         ensure!(
             matches!(
                 menu["layout"].as_str(),
-                Some("table" | "cards" | "progress")
+                Some("table" | "cards" | "progress" | "gantt" | "calendar")
             ),
-            "라이브러리 동작에는 표, 카드 또는 단계형 화면을 선택하세요"
+            "라이브러리 동작에는 목록 이외의 화면을 선택하세요"
         );
     }
-    let layout = menu.get("layout").map_or(Some("list"), Value::as_str);
-    ensure!(
-        matches!(layout, Some("list" | "table" | "cards" | "progress")),
-        "지원하지 않는 메뉴 화면입니다"
-    );
+    let layout = menu
+        .get("layout")
+        .map_or(Some("list"), Value::as_str)
+        .context("잘못된 메뉴 화면입니다")?;
+    let fields = menu["fields"].as_array().context("필드는 배열입니다")?;
+    validate_view(
+        layout,
+        menu.get("layoutConfig").unwrap_or(&json!({})),
+        fields,
+    )?;
+    if let Some(views) = menu.get("views") {
+        for (key, config) in views.as_object().context("추가 보기는 객체입니다")? {
+            ensure!(key != layout, "기본 보기가 중복됩니다");
+            validate_view(key, config, fields)?;
+        }
+    }
     let mut names = std::collections::HashSet::new();
     let mut labels = std::collections::HashSet::new();
     for field in menu["fields"].as_array().context("필드는 배열입니다")? {
@@ -79,7 +150,7 @@ fn validate(menu: &Value) -> Result<()> {
             _ => bail!("필드 type은 text, number, date, select, checkbox, barcode 중 하나입니다"),
         }
     }
-    if layout == Some("progress") {
+    if layout == "progress" || menu["views"].get("progress").is_some() {
         let stages = menu["fields"]
             .as_array()
             .and_then(|fields| fields.iter().find(|field| field["type"] == "select"))
@@ -124,7 +195,31 @@ impl Host {
                 json!({"id":id,"icon":"folder","fields":[],"template":""})
             }
         };
-        for key in ["name", "icon", "fields", "template", "layout", "html"] {
+        // Keep the previous default as a tab when an agent switches layouts.
+        if let Some(next) = args["layout"].as_str() {
+            let old = menu["layout"].as_str().unwrap_or("list").to_owned();
+            if next != old {
+                let previous = menu.get("layoutConfig").cloned().unwrap_or(json!({}));
+                let selected = menu
+                    .get_mut("views")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|v| v.remove(next));
+                menu["layoutConfig"] = selected.unwrap_or(json!({}));
+                if index.is_some() && args.get("views").is_none() {
+                    menu["views"][old] = previous;
+                }
+            }
+        }
+        for key in [
+            "name",
+            "icon",
+            "fields",
+            "template",
+            "layout",
+            "layoutConfig",
+            "views",
+            "html",
+        ] {
             if !args[key].is_null() {
                 menu[key] = args[key].clone();
             }

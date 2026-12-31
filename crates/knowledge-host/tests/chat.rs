@@ -282,6 +282,17 @@ async fn chat_tools_edit_every_menu_only_in_the_selected_project() -> Result<()>
     let menu = host
         .chat_call(id, "create_menu", &json!({"name":"발주"}))
         .await?;
+    let view = json!({"startField":"날짜","colors":{"완료":"#10B981"}});
+    host.chat_call(
+        id,
+        "update_menu",
+        &json!({"id":menu["id"],"layout":"gantt",
+      "fields":[{"name":"날짜","type":"date"}],"layoutConfig":view,"views":{"calendar":view}}),
+    )
+    .await?;
+    let saved_menus = host.chat_call(id, "list_menus", &json!({})).await?;
+    assert_eq!(saved_menus["items"][0]["views"]["calendar"], view);
+    assert_eq!(saved_menus["items"][0]["layoutConfig"], view);
     let menu_kind = format!("menu:{}", menu["id"].as_str().unwrap());
     for (create, update, get, list, delete, kind) in [
         (
