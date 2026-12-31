@@ -4,21 +4,27 @@ import { diffLines } from 'diff';
 import { dispatch, errorMessage, type DocumentVersion, type KnowledgeDocument } from '../api';
 import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirty, useExternalChanges, usePages, useResource, useWorkspaceKey } from '../components/ui';
 import { useLanguage } from '../i18n';
+import { Attachments } from './Attachments';
+import { DesignMarkdown } from './DesignPreview';
+import { KnowledgeDesk, RecheckPanel, WikiSections } from './DocumentKnowledge';
+import { useKnowledgeLanguage } from './knowledgeLanguage';
+import type { DecisionSuggestion, Relation } from './knowledgeApi';
 import { MenusContext, menuBody, menuKind, setProperty, splitBody, type CustomMenu, type MenuField } from '../menus';
 
-const kinds = ['note', 'overview', 'planning', 'architecture', 'specification', 'decision', 'history', 'troubleshooting', 'guide', 'wiki', 'glossary', 'artifact', 'issue', 'memory', 'api', 'database', 'meeting'];
+const kinds = ['note', 'overview', 'brief', 'planning', 'architecture', 'specification', 'decision', 'history', 'troubleshooting', 'guide', 'wiki', 'glossary', 'artifact', 'issue', 'memory', 'api', 'database', 'meeting'];
 const statuses = ['draft', 'active', 'deprecated', 'archived'];
 type Folder = 'all' | 'favorites' | 'trash';
 type EditorMode = 'edit' | 'preview' | 'split';
-type Draft = Pick<KnowledgeDocument, 'title' | 'body' | 'kind' | 'status'> & { tags: string; favorite: boolean };
+type Draft = Pick<KnowledgeDocument, 'title' | 'body' | 'kind' | 'status'> & { tags: string; favorite: boolean; author: string; area: string };
 
 function newDraft(wiki: boolean, menu?: CustomMenu): Draft {
-  if (menu) return { title: '', body: menuBody(menu), kind: menuKind(menu), status: 'active', tags: '', favorite: false };
-  return { title: '', body: '', kind: wiki ? 'wiki' : 'note', status: 'draft', tags: '', favorite: false };
+  if (menu) return { title: '', body: menuBody(menu), kind: menuKind(menu), status: 'active', tags: '', favorite: false, author: '', area: '' };
+  return { title: '', body: '', kind: wiki ? 'wiki' : 'note', status: 'draft', tags: '', favorite: false, author: '', area: '' };
 }
 
 function toDraft(document: KnowledgeDocument): Draft {
-  return { title: document.title, body: document.body ?? '', kind: document.kind, status: document.status ?? 'active', tags: (document.tags ?? []).join(', '), favorite: Boolean(document.favorite) };
+  return { title: document.title, body: document.body ?? '', kind: document.kind, status: document.status ?? 'active', tags: (document.tags ?? []).join(', '), favorite: Boolean(document.favorite),
+    author: String(document.metadata?.author ?? ''), area: String(document.metadata?.area_id ?? '') };
 }
 
 function normalizeTags(value: string): string[] {
@@ -28,6 +34,20 @@ function normalizeTags(value: string): string[] {
 export function Documents({ projectId, wiki = false, menu, openId }: { projectId: string; wiki?: boolean; menu?: CustomMenu; openId?: string }) {
   const { t, date, known } = useLanguage();
   const { confirm } = useActions();
+  const text = useKnowledgeLanguage();
+  const [suggestions, setSuggestions] = useState<DecisionSuggestion[]>([]);
+  const [reviewRevision, setReviewRevision] = useState(0);
+  const [initialArea, setInitialArea] = useState('');
+  const [desk, setDesk] = useState<'review' | 'ddl' | 'due'>();
+  const [filters, setFilters] = useState({ author: '', area: '', since: '', until: '', status: '' });
+  const readDue = useCallback(() => dispatch('list_due_rechecks', { project_id: projectId }), [projectId]);
+  const due = useResource(readDue);
+  const refreshDue = useRef(due.refresh);
+  useEffect(() => { refreshDue.current = due.refresh; }, [due.refresh]);
+  useEffect(() => {
+    const timer = window.setInterval(() => refreshDue.current(), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const menuFilter = menu && menuKind(menu);
   const [folder, setFolder] = useState<Folder>('all');
   const [filter, setFilter] = useState('');
@@ -40,24 +60,28 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
   const [width, setWidth] = useState(280);
   const read = useCallback((offset: number, limit: number) => dispatch('list_documents', {
     project_id: projectId, trash: folder === 'trash', favorite: folder === 'favorites', query: query || undefined,
-    literal: true, kind: menuFilter ?? (wiki ? 'wiki' : undefined), tag: tagFilter || undefined, offset, limit,
-  }), [folder, menuFilter, projectId, query, tagFilter, wiki]);
+    literal: !wiki, author: filters.author.trim() || undefined, area_id: filters.area.trim() || undefined,
+    updated_since: filters.since || undefined, updated_until: filters.until || undefined,
+    status: folder === 'trash' ? undefined : filters.status || undefined, kind: menuFilter ?? (wiki ? 'wiki' : undefined), tag: tagFilter || undefined, offset, limit,
+  }), [folder, menuFilter, projectId, query, tagFilter, wiki, filters]);
   const documents = usePages(read);
   const readTags = useCallback(() => dispatch('list_tags', { project_id: projectId }), [projectId]);
   const loadedTags = useResource(readTags);
-  useExternalChanges(() => { documents.refresh(); loadedTags.refresh(); });
+  useExternalChanges(() => { documents.refresh(); loadedTags.refresh(); due.refresh(); });
   const shown = documents.value.filter((item) => item.id !== skipId);
   const tags = loadedTags.value?.map((item) => item.tag) ?? [];
   const editorId = selection ?? (!documents.loading ? shown[0]?.id : undefined);
   useEffect(() => { if (!selection && editorId) setSelection(editorId); }, [editorId, selection]);
   const [changes, setChanges] = useState(false);
   useDirty(changes);
-  const choose = async (id: string | null) => {
-    if (id === editorId) {
+  const choose = async (id: string | null, area = '') => {
+    if (id === editorId && (id !== 'new' || area === initialArea)) {
       setMobileEditor(true);
       return;
     }
     if (changes && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
+    setSuggestions([]);
+    if (id === 'new') setInitialArea(area);
     setSelection(id);
     setChanges(false);
     setMobileEditor(Boolean(id));
@@ -84,6 +108,12 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
     documents.refresh();
     loadedTags.refresh();
   };
+  const groups = new Map<string, KnowledgeDocument[]>();
+  const unassigned = text('No area', '영역 없음');
+  for (const doc of shown) {
+    const area = wiki && !query ? String(doc.metadata?.area_id || unassigned) : '';
+    groups.set(area, [...(groups.get(area) ?? []), doc]);
+  }
   return <section className={`records ${mobileEditor ? 'mobile-editor' : ''}`} style={widthStyle}>
     <div className="record-list">
       <div className="list-head">
@@ -94,6 +124,20 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
         <div className="list-tabs" role="group" aria-label={t('list')}>
           {(['all', 'favorites', 'trash'] as const).map((item) => <button key={item} aria-pressed={folder === item} onClick={() => void browse(item)}>{t(item)}</button>)}
         </div>
+        <div className="knowledge-actions">
+          <button className="text-button" onClick={() => setDesk('review')}>{text('Review queue', '검토 대기')}</button>
+          <button className="text-button" onClick={() => setDesk('ddl')}>{text('DDL explorer', 'DDL 탐색기')}</button>
+          <button className="text-button" onClick={() => setDesk('due')}>{text('Due rechecks', '재확인')}{due.value?.length ? ` (${due.value.length})` : ''}</button>
+        </div>
+        <details><summary>{text('Document filters', '문서 필터')}</summary>
+          {([['author', text('Author', '작성자')], ['area', text('Area', '작업 영역')],
+            ['since', text('Updated from', '수정 시작일')], ['until', text('Updated through', '수정 종료일')]] as const).map(([key, label]) =>
+            <label className="field" key={key}><span>{label}</span><input type={key === 'since' || key === 'until' ? 'date' : 'text'}
+              value={filters[key]} onChange={(event) => setFilters({ ...filters, [key]: event.target.value })} /></label>)}
+          <label className="field"><span>{t('status')}</span><select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
+            <option value="">{t('all')}</option>{statuses.map((status) => <option key={status} value={status}>{known(status)}</option>)}
+          </select></label>
+        </details>
         {tags.length > 0 && folder !== 'trash' && <label className="list-select"><span>{t('tags')}</span>
           <select value={tagFilter} onChange={(event) => setTagFilter(event.target.value)} aria-label={t('tags')}>
             <option value="">{t('all')}</option>{tags.map((tag) => <option key={tag}>{tag}</option>)}
@@ -103,11 +147,13 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
         {documents.error && <ErrorText error={documents.error} onRetry={documents.refresh} />}
         {documents.loading && <Loading />}
         {!documents.loading && !documents.error && shown.length === 0 && <p className="list-empty">{t(folder === 'trash' ? 'trashEmpty' : filter || tagFilter ? 'noResults' : 'noDocuments')}</p>}
-        {shown.map((document) => <button key={document.id} className="record-row" aria-current={editorId === document.id ? 'true' : undefined} onClick={() => void choose(document.id)}>
+        {[...groups].map(([area, rows]) => <div key={area}>
+          {area && <div className="knowledge-group">{area}{folder !== 'trash' && <button className="text-button" onClick={() => void choose('new', area === unassigned ? '' : area)}>{text('New article', '글 쓰기')}</button>}</div>}
+          {rows.map((document) => <button key={document.id} className="record-row" aria-current={editorId === document.id ? 'true' : undefined} onClick={() => void choose(document.id)}>
           <FileText size={17} className="record-icon" />
           <span className="record-row-content"><strong>{document.title}</strong><small>{(menu && splitBody(document.body ?? '').properties.map(([, value]) => value).filter(Boolean).slice(0, 2).join(' · ')) || known(document.kind)} · {date(document.updated_at)}</small></span>
           {document.favorite && <Star size={13} className="favorite-icon" fill="currentColor" />}
-        </button>)}
+        </button>)}</div>)}
         {documents.more && <button className="text-button load-more" disabled={documents.loading} onClick={() => void documents.loadMore()}>{t('loadMore')}</button>}
       </div>
     </div>
@@ -121,33 +167,42 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
       }}
       onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); }}
       onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left); }} />
-    {editorId ? <DocumentEditor key={`${folder}:${editorId}`} projectId={projectId} id={editorId} wiki={wiki} menu={menu} trash={folder === 'trash'}
-      documents={shown} details={details} toggleDetails={() => setDetails(!details)} setChanges={setChanges}
+    {editorId ? <DocumentEditor key={`${folder}:${editorId}:${editorId === 'new' ? initialArea : ''}`} reviewRevision={reviewRevision} initialArea={initialArea} projectId={projectId} id={editorId} wiki={wiki} menu={menu} trash={folder === 'trash'}
+      documents={shown} suggestions={suggestions} details={details} toggleDetails={() => setDetails(!details)} setChanges={setChanges}
       back={() => setMobileEditor(false)} open={(id) => void choose(id)}
       updated={(document) => {
+        if (document.similar_decisions) setSuggestions(document.similar_decisions);
         setSelection(document.id);
         documents.refresh();
         loadedTags.refresh();
       }}
       removed={endEditor} /> : <Empty icon={FileText} title={t('noSelection')} description={t('noSelectionHint')}
         action={folder !== 'trash' && <button className="button secondary" onClick={create}><Plus size={16} />{t('newDocument')}</button>} />}
+    {desk && <KnowledgeDesk projectId={projectId} screen={desk} onReview={() => { documents.refresh(); setReviewRevision((value) => value + 1); }} close={() => { setDesk(undefined); documents.refresh(); due.refresh(); }}
+      open={(id) => { setDesk(undefined); void choose(id); }} />}
     <span className="visually-hidden" role="status">{changes ? t('dirty') : ''}</span>
   </section>;
 }
 
-function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, toggleDetails, setChanges, back, open, updated, removed }: {
-  projectId: string; id: string; wiki: boolean; menu?: CustomMenu; trash: boolean; documents: KnowledgeDocument[]; details: boolean;
+function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision, trash, documents, suggestions, details, toggleDetails, setChanges, back, open, updated, removed }: {
+  projectId: string; id: string; wiki: boolean; menu?: CustomMenu; initialArea: string; reviewRevision: number; trash: boolean; documents: KnowledgeDocument[]; suggestions: DecisionSuggestion[]; details: boolean;
   toggleDetails: () => void; setChanges: (value: boolean) => void; back: () => void; open: (id: string) => void;
   updated: (document: KnowledgeDocument) => void; removed: () => void;
 }) {
   const { t, known, date } = useLanguage();
   const { notice, confirm } = useActions();
+  const text = useKnowledgeLanguage();
+  const [relation, setRelation] = useState<Relation>('related');
+  const [template, setTemplate] = useState('');
+  const readTemplates = useCallback(() => dispatch('get_document_templates', { project_id: projectId }), [projectId]);
+  const templates = useResource(readTemplates, id === 'new' && !menu);
   const [current, setCurrent] = useState<KnowledgeDocument>();
-  const [draft, setDraft] = useState(() => newDraft(wiki, menu));
+  const [draft, setDraft] = useState(() => ({ ...newDraft(wiki, menu), area: initialArea }));
   const menus = useContext(MenusContext);
   // 전체 문서 목록에서 연 메뉴 항목에도 같은 입력 필드를 보여준다.
   const itemMenu = menus.find((item) => menuKind(item) === draft.kind);
   const parts = itemMenu ? splitBody(draft.body) : { properties: [], content: draft.body };
+  const [sectionDirty, setSectionDirty] = useState(false);
   const [mode, setMode] = useState<EditorMode>(id === 'new' ? 'edit' : 'preview');
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -159,14 +214,14 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
   const document = useResource(read, id !== 'new');
   const readLinks = useCallback(() => dispatch('get_document_links', { project_id: projectId, id }), [projectId, id]);
   const links = useResource(readLinks, id !== 'new' && !trash);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(current ? toDraft(current) : newDraft(wiki, menu));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(current ? toDraft(current) : { ...newDraft(wiki, menu), area: initialArea });
   useEffect(() => {
     if (document.value) {
       setCurrent(document.value);
       setDraft(toDraft(document.value));
     }
   }, [document.value]);
-  useEffect(() => { setChanges(dirty); }, [dirty, setChanges]);
+  useEffect(() => { setChanges(dirty || sectionDirty); }, [dirty, sectionDirty, setChanges]);
   useEffect(() => { if (id === 'new') title.current?.focus(); }, [id]);
 
   const save = async () => {
@@ -174,10 +229,16 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
     setPending(true);
     setError('');
     try {
-      const saved = await dispatch('save_document', {
-        project_id: projectId, id: current?.id, revision: current?.revision, ...draft,
+      const { author, area, ...fields } = draft;
+      const saved = await dispatch(template && !current ? 'create_templated_document' : 'save_document', {
+        project_id: projectId, id: current?.id, revision: current?.revision, ...fields,
+        metadata: { ...current?.metadata, ...(author || current?.metadata?.author ? { author } : {}),
+          ...(area || current?.metadata?.area_id ? { area_id: area } : {}) },
         title: draft.title.trim(), tags: normalizeTags(draft.tags),
       });
+      if (saved.similar_decisions?.length) notice(text(
+        `Similar decisions: ${saved.similar_decisions.map((item) => item.title).join(', ')}`,
+        `비슷한 결정: ${saved.similar_decisions.map((item) => item.title).join(', ')}`));
       setCurrent(saved);
       setDraft(toDraft(saved));
       setChanges(false);
@@ -193,8 +254,19 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
   };
   useWorkspaceKey('s', () => void save());
   // 편집 중인 내용이 있으면 덮어쓰지 않는다. 저장할 때 버전 충돌로 알린다.
-  useExternalChanges(() => { if (id !== 'new' && !dirty) { document.refresh(); if (!trash) links.refresh(); } });
+  const { refresh: refreshDocument } = document;
+  const seenReview = useRef(reviewRevision);
+  useEffect(() => {
+    if (seenReview.current === reviewRevision) return;
+    seenReview.current = reviewRevision;
+    if (!dirty && !sectionDirty && id !== 'new') refreshDocument();
+  }, [reviewRevision, dirty, sectionDirty, id, refreshDocument]);
+  useExternalChanges(() => { if (id !== 'new' && !dirty && !sectionDirty) { document.refresh(); if (!trash) links.refresh(); } });
 
+  const changeMode = async (view: EditorMode) => {
+    if (view !== mode && sectionDirty && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
+    setMode(view);
+  };
   const change = (patch: Partial<Draft>) => {
     setDraft((value) => ({ ...value, ...patch }));
     setChanges(true);
@@ -241,7 +313,7 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
     setPending(true);
     setError('');
     try {
-      await dispatch(remove ? 'unlink_documents' : 'link_documents', { project_id: projectId, id, target_id: targetId });
+      await dispatch(remove ? 'unlink_documents' : 'link_documents', { project_id: projectId, id, target_id: targetId, ...(remove ? {} : { relation }) });
       setLinkTarget('');
       links.refresh();
     } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
@@ -256,13 +328,13 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
       <header className="editor-toolbar">
         <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
         {trash ? <span className="chip neutral">{t('trash')}</span> : <div className="segmented" role="group" aria-label={t('body')}>
-          {(['edit', 'preview', 'split'] as const).map((view) => <button aria-pressed={mode === view} key={view} onClick={() => setMode(view)}>{t(view)}</button>)}
+          {(['edit', 'preview', 'split'] as const).map((view) => <button aria-pressed={mode === view} key={view} onClick={() => void changeMode(view)}>{t(view)}</button>)}
         </div>}
         <div className="toolbar-actions">
           {current && !trash && <>
-            <button className={`icon-button ${draft.favorite ? 'is-favorite' : ''}`} disabled={pending} title={t('favorites')} aria-label={t('favorites')} aria-pressed={draft.favorite} onClick={setFavorite}><Star size={17} fill={draft.favorite ? 'currentColor' : 'none'} /></button>
+            <button className={`icon-button ${draft.favorite ? 'is-favorite' : ''}`} disabled={pending || sectionDirty} title={t('favorites')} aria-label={t('favorites')} aria-pressed={draft.favorite} onClick={setFavorite}><Star size={17} fill={draft.favorite ? 'currentColor' : 'none'} /></button>
             <button className="icon-button" title={t('revisionHistory')} aria-label={t('revisionHistory')} onClick={() => setHistory(true)}><History size={17} /></button>
-            <button className="icon-button" disabled={pending} title={t('delete')} aria-label={t('delete')} onClick={() => void remove()}><Trash2 size={17} /></button>
+            <button className="icon-button" disabled={pending || sectionDirty} title={t('delete')} aria-label={t('delete')} onClick={() => void remove()}><Trash2 size={17} /></button>
           </>}
           {!trash && <button className="icon-button detail-toggle" aria-label={t('showDetails')} aria-pressed={details} title={t('showDetails')} onClick={toggleDetails}><PanelRight size={17} /></button>}
           {trash ? <><button className="button danger compact" disabled={pending} onClick={() => void purge()}><Trash2 size={15} />{t('purge')}</button>
@@ -275,6 +347,20 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
           {error && <ErrorText error={error} />}
           {error === t('revisionConflict') && <button className="text-button" onClick={() => void reload()}>{t('reload')}</button>}
           {document.error && current && <ErrorText error={document.error} onRetry={document.refresh} />}
+          {suggestions.length > 0 && <div className="knowledge-panel">{text('Similar decisions', '비슷한 결정')}
+            {suggestions.map((item) => <div key={item.id}><button className="text-button" onClick={() => open(item.id)}>{item.title}</button></div>)}</div>}
+          {!current && !menu && mode !== 'preview' && templates.value && <label className="field">
+            <span>{text('Standard template', '표준 양식')}</span><select value={template} onChange={async (event) => {
+              const value = event.target.value;
+              const picked = templates.value?.find((row) => row.kind === value);
+              if (picked && draft.body.trim() && !await confirm({ title: text('Replace current body with the template?', '현재 본문을 양식으로 바꿀까요?'), action: text('Use template', '양식 사용') })) return;
+              setTemplate(value);
+              if (picked) change({ body: picked.body, kind: picked.kind, status: 'draft' });
+            }}>
+              <option value="">{text('Blank document', '빈 문서')}</option>
+              {templates.value.filter((row) => !wiki || row.kind === 'wiki').map((row) => <option key={row.kind} value={row.kind}>{known(row.kind)}</option>)}
+            </select>
+          </label>}
           <div className="document-kicker"><FileText size={15} />{known(draft.kind)}{current && <span className="muted">v{current.revision}</span>}</div>
           {mode === 'preview' || trash ? <h1 className="document-title">{draft.title || t('untitled')}</h1>
             : <><label className="visually-hidden" htmlFor={titleId}>{t('title')}</label><input className="document-title title-input" id={titleId}
@@ -283,28 +369,34 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
           {trash || mode === 'preview' ? <>
             {parts.properties.length > 0 && <dl className="properties">{parts.properties.map(([name, value], index) =>
               <div key={index}><dt>{name}</dt><dd>{value || '—'}</dd></div>)}</dl>}
-            <Markdown body={parts.content} />
+            {current?.kind === 'wiki' && !trash && !dirty ? <WikiSections key={current.revision} projectId={projectId} document={current} onDirty={setSectionDirty}
+              onSave={(saved) => { setCurrent(saved); setDraft(toDraft(saved)); updated(saved); links.refresh(); }} reload={() => void reload()} />
+              : <DesignMarkdown body={parts.content} projectId={projectId} />}
           </> : <>
             {itemMenu && itemMenu.fields.length > 0 && <div className="entry-metadata">{itemMenu.fields.map((field) =>
               <PropertyInput key={field.name} field={field} disabled={pending} value={parts.properties.find(([name]) => name === field.name)?.[1] ?? ''}
                 onChange={(value) => change({ body: setProperty(draft.body, field.name, value) })} />)}</div>}
             <div className={`editing-columns ${mode === 'split' ? 'split' : ''}`}>
               <textarea className="markdown-input" aria-label={t('body')} value={parts.content} placeholder={t('bodyPlaceholder')} disabled={pending} onChange={(event) => changeContent(event.target.value)} spellCheck={false} />
-              {mode === 'split' && <Markdown body={parts.content} />}
+              {mode === 'split' && <DesignMarkdown body={parts.content} projectId={projectId} />}
             </div>
           </>}
+          {current && !trash && <><Attachments key={id} projectId={projectId} ownerId={current.id} ownerKind="document" />
+            <RecheckPanel projectId={projectId} document={current} /></>}
         </div>
       </div>
     </div>
     {details && !trash && <aside className="document-detail">
       <div className="detail-head"><h2>{t('detail')}</h2><button className="icon-button small" title={t('showDetails')} aria-label={t('showDetails')} onClick={toggleDetails}><ChevronDown size={15} /></button></div>
-      <label className="field"><span>{t('kind')}</span><select value={draft.kind} disabled={pending} onChange={(event) => change({ kind: event.target.value })}>
+      <label className="field"><span>{t('kind')}</span><select value={draft.kind} disabled={pending || sectionDirty} onChange={(event) => { setTemplate(''); change({ kind: event.target.value }); }}>
         {[...new Set([...kinds, draft.kind])].map((kind) => <option value={kind} key={kind}>{known(kind)}</option>)}
       </select></label>
-      <label className="field"><span>{t('status')}</span><select value={draft.status} disabled={pending} onChange={(event) => change({ status: event.target.value })}>
+      <label className="field"><span>{t('status')}</span><select value={draft.status} disabled={pending || sectionDirty} onChange={(event) => change({ status: event.target.value })}>
         {[...new Set([...statuses, draft.status])].map((status) => <option value={status} key={status}>{known(status)}</option>)}
       </select></label>
-      <label className="field"><span>{t('tags')}</span><input value={draft.tags} disabled={pending} placeholder={t('tagsHint')} onChange={(event) => change({ tags: event.target.value })} /></label>
+      <label className="field"><span>{text('Author', '작성자')}</span><input value={draft.author} disabled={pending || sectionDirty} onChange={(event) => change({ author: event.target.value })} /></label>
+      <label className="field"><span>{text('Area', '작업 영역')}</span><input value={draft.area} disabled={pending || sectionDirty} onChange={(event) => change({ area: event.target.value })} /></label>
+      <label className="field"><span>{t('tags')}</span><input value={draft.tags} disabled={pending || sectionDirty} placeholder={t('tagsHint')} onChange={(event) => change({ tags: event.target.value })} /></label>
       {normalizeTags(draft.tags).length > 0 && <div className="chips">{normalizeTags(draft.tags).map((tag) => <span className="chip" key={tag}>{tag}</span>)}</div>}
       {current && <>
         <div className="detail-divider" />
@@ -315,12 +407,23 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
           <RelatedList heading={t('links')} rows={links.value.links} open={open} removable={links.value.explicit_link_ids} remove={(targetId) => void updateLink(targetId, true)} disabled={pending} />
           <RelatedList heading={t('backlinks')} rows={links.value.backlinks} open={open} disabled={pending} />
           {links.value.unresolved?.length > 0 && <div className="related-list"><h3>{t('unresolved')}</h3><ul>{links.value.unresolved.map((value) => <li key={value}>{value}</li>)}</ul></div>}
-          {documents.some((item) => item.id !== id && !links.value?.links.some((link) => link.id === item.id)) && <div className="link-actions">
-            <select value={linkTarget} aria-label={t('addLink')} onChange={(event) => setLinkTarget(event.target.value)}>
-              <option value="">{t('addLink')}</option>
-              {documents.filter((item) => item.id !== id && !links.value?.links.some((link) => link.id === item.id)).map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
-            </select><button className="icon-button accent-button small" title={t('addLink')} aria-label={t('addLink')} disabled={!linkTarget || pending} onClick={() => void updateLink(linkTarget)}><Plus size={15} /></button>
-          </div>}
+          {links.value.relations?.map((edge) => <div className="knowledge-file" key={`${edge.source_id}:${edge.target_id}`}>
+            <small>{{ related: text('Related', '관련'), supersedes: text('Supersedes', '대체'), implements: text('Implements', '수행'), cites: text('Cites', '원본 자료') }[edge.relation]}</small>
+            <button className="text-button" onClick={() => open(edge.source_id)}>{edge.source_title}</button>
+            <span aria-hidden="true">↓</span><button className="text-button" onClick={() => open(edge.target_id)}>{edge.target_title}</button>
+          </div>)}
+          <div className="knowledge-panel">
+            <label className="field"><span>{text('Relation type', '관계 유형')}</span><select value={relation} onChange={(event) => setRelation(event.target.value as Relation)}>
+              {(['related', 'supersedes', 'implements', 'cites'] as const).map((item) => <option key={item} value={item}>{{
+                related: text('Related', '관련'), supersedes: text('Supersedes', '대체'), implements: text('Implements', '수행'), cites: text('Cites', '원본 자료'),
+              }[item]}</option>)}
+            </select></label>
+            <label className="field"><span>{text('Target document', '대상 문서')}</span>
+              <input list={`targets-${titleId}`} value={linkTarget} onChange={(event) => setLinkTarget(event.target.value)} /></label>
+            <datalist id={`targets-${titleId}`}>{documents.filter((item) => item.id !== id).map((item) =>
+              <option value={item.id} key={item.id}>{item.title}</option>)}</datalist>
+            <button className="icon-button accent-button small" title={t('addLink')} aria-label={t('addLink')} disabled={!linkTarget.trim() || pending} onClick={() => void updateLink(linkTarget.trim())}><Plus size={15} /></button>
+          </div>
         </>}
       </>}
     </aside>}
@@ -331,7 +434,7 @@ function DocumentEditor({ projectId, id, wiki, menu, trash, documents, details, 
       updated(restored);
       links.refresh();
       notice(t('restored'));
-    }} dirty={dirty} />}
+    }} dirty={dirty || sectionDirty} />}
   </div>;
 }
 
@@ -388,6 +491,7 @@ function VersionHistory({ projectId, document, onClose, onRestore, dirty }: {
         </button>)}</div>
       {version && <div className="version-content">
         <div className="detail-head"><h3>{version.title}</h3><button className="text-button" aria-pressed={compare} onClick={() => setCompare(!compare)}>{t('revisionDiff')}</button></div>
+        {version.action?.includes(': ') && <p>{version.action.split(': ').slice(1).join(': ')}</p>}
         {compare ? <pre className="diff-text">{diffLines(version.body ?? '', document.body ?? '').map((part, index) =>
           <span key={index} className={part.added ? 'diff-added' : part.removed ? 'diff-removed' : ''}>{part.value}</span>)}</pre>
           : <Markdown body={version.body ?? ''} />}

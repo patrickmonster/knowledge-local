@@ -343,7 +343,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
         },
     )?;
     let mut links_statement = tx.prepare(
-        "SELECT link.document_id, link.target_id FROM document_links link
+        "SELECT link.document_id, link.target_id, link.relation FROM document_links link
          JOIN documents source ON source.id = link.document_id JOIN documents target ON target.id = link.target_id
          WHERE source.project_id = ?1 AND target.project_id = ?1 ORDER BY link.document_id, link.target_id",
     )?;
@@ -352,7 +352,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
             Ok(Link {
                 source_id: row.get(0)?,
                 target_id: row.get(1)?,
-                relation: default_relation(),
+                relation: row.get(2)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -630,16 +630,15 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
             .get(&link.target_id)
             .context("연결할 대상 문서가 없습니다")?;
         ensure!(source != target, "문서를 자기 자신과 연결할 수 없습니다");
-        ensure!(
-            matches!(
-                link.relation.as_str(),
-                "related" | "supersedes" | "implements"
-            ),
-            "지원하지 않는 문서 관계"
-        );
+        super::knowledge::validate_relation(
+            &tx,
+            &documents::read(&tx, project_id, source)?,
+            &documents::read(&tx, project_id, target)?,
+            &link.relation,
+        )?;
         link_count+=tx.execute(
-            "INSERT INTO document_links (document_id, target_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            params![source, target],
+            "INSERT INTO document_links (document_id, target_id, relation) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            params![source, target, link.relation],
         )?;
     }
     let mut restored_runs = BTreeSet::new();

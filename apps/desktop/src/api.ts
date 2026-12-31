@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { DecisionSuggestion, DocumentRelation, Relation } from './features/knowledgeApi';
 import type { CustomMenu } from './menus';
 
 export type Language = 'ko' | 'en';
@@ -27,6 +28,8 @@ export type KnowledgeDocument = {
   status: string;
   tags: string[];
   favorite?: boolean;
+  metadata?: Record<string, unknown>;
+  similar_decisions?: DecisionSuggestion[];
   revision: number;
   created_at?: string;
   updated_at: string;
@@ -42,6 +45,7 @@ export type Entry = {
   id: string;
   project_id: string;
   kind: EntryKind;
+  metadata?: Record<string, unknown>;
   title: string;
   body: string;
   status: string;
@@ -117,7 +121,7 @@ export type Approval = { id: string; name: string; code: string; redirect_uri: s
 
 type ProjectArg = { project_id: string };
 type RecordArg = ProjectArg & { id: string; revision?: number };
-type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
+type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status' | 'metadata'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
 type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision' | 'metadata'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
 type Empty = Record<string, never>;
 
@@ -162,7 +166,7 @@ export interface Operations {
   decide_oauth: [{ id: string; approve: boolean }, unknown];
   list_projects: [Empty, Project[]];
   get_project: [ProjectArg, Project];
-  list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; limit?: number; offset?: number }, KnowledgeDocument[]];
+  list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; status?: string; author?: string; area_id?: string; updated_since?: string; updated_until?: string; limit?: number; offset?: number }, KnowledgeDocument[]];
   get_document: [RecordArg, KnowledgeDocument];
   save_document: [SaveDocumentArgs, KnowledgeDocument];
   delete_document: [RecordArg, unknown];
@@ -170,8 +174,8 @@ export interface Operations {
   document_history: [RecordArg, DocumentVersion[]];
   restore_version: [RecordArg & { revision: number; expected_revision?: number }, KnowledgeDocument];
   list_tags: [ProjectArg, Array<{ tag: string; count: number }>];
-  get_document_links: [RecordArg, { links: KnowledgeDocument[]; backlinks: KnowledgeDocument[]; unresolved: string[]; explicit_link_ids?: string[] }];
-  link_documents: [RecordArg & { target_id: string }, unknown];
+  get_document_links: [RecordArg, { links: KnowledgeDocument[]; backlinks: KnowledgeDocument[]; unresolved: string[]; explicit_link_ids?: string[]; relations?: DocumentRelation[] }];
+  link_documents: [RecordArg & { target_id: string; relation?: Relation }, unknown];
   unlink_documents: [RecordArg & { target_id: string }, unknown];
   list_entries: [ProjectArg & { kind: EntryKind; query?: string; limit?: number; offset?: number }, Entry[]];
   get_entry: [RecordArg, Entry];

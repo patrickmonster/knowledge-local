@@ -3,10 +3,13 @@
 mod activity;
 mod connections;
 pub use connections::repository_key;
+mod attachments;
 mod backup;
 mod chats;
 mod documents;
 mod entries;
+mod knowledge;
+mod library;
 mod portable;
 mod projects;
 mod quality;
@@ -35,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/004_wiki_mentions.sql"),
     include_str!("../migrations/005_ai_chats.sql"),
     include_str!("../migrations/006_workflow.sql"),
+    include_str!("../migrations/007_knowledge.sql"),
     include_str!("../migrations/009_integrations.sql"),
 ];
 
@@ -103,6 +107,24 @@ impl Store {
                 projects::get(&self.connection, &decode::<ProjectId>(args)?.project_id)
             }
             "register_project_path" => projects::register_path(&mut self.connection, decode(args)?),
+            "get_document_templates" => Ok(knowledge::templates()),
+            "create_templated_document" => knowledge::create_template(&mut self.connection, args),
+            "review_document" => knowledge::review(&mut self.connection, decode(args)?),
+            "get_document_reviews" => knowledge::reviews(&self.connection, decode(args)?),
+            "assign_recheck_owner" | "confirm_recheck" | "get_recheck" => {
+                knowledge::recheck(&mut self.connection, decode(args)?, op)
+            }
+            "list_due_rechecks" => knowledge::due(&self.connection, decode(args)?),
+            "save_wiki_section" => knowledge::save_section(&mut self.connection, args),
+            "upload_attachment"
+            | "list_attachments"
+            | "download_attachment"
+            | "delete_attachment"
+            | "reextract_attachment" => attachments::run(&self.connection, op, decode(args)?),
+            "get_design_css" => attachments::css(&self.connection, decode(args)?),
+            "list_callable_triggers" => library::callable(&self.connection, decode(args)?),
+            "get_task_prompt" => library::prompt(&self.connection, decode(args)?),
+            "copy_rules" => library::copy_rules(&mut self.connection, decode(args)?),
             "list_documents" => documents::list(&self.connection, decode(args)?),
             "search_documents" | "grep_documents" => {
                 let mut input: documents::ListInput = decode(args)?;
@@ -402,6 +424,16 @@ fn validate_schema(
         )
         .chain(
             [
+                "document_reviews",
+                "document_rechecks",
+                "document_confirmations",
+                "attachments",
+            ]
+            .into_iter()
+            .filter(|_| version >= 7),
+        )
+        .chain(
+            [
                 "project_repositories",
                 "upstreams",
                 "activity",
@@ -409,7 +441,7 @@ fn validate_schema(
                 "github_issues",
             ]
             .into_iter()
-            .filter(|_| version >= 7),
+            .filter(|_| version >= 8),
         )
     {
         let exists: bool = connection.query_row(

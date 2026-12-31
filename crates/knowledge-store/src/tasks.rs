@@ -639,6 +639,7 @@ fn build_context(
          LIMIT 80",
         entries::SELECT_ENTRY,
     ))?;
+    let mut prompts = Vec::new();
     let rows = statement.query_map(params![task.project_id, task.id], entries::entry)?;
     for row in rows {
         let entry = row?;
@@ -663,12 +664,19 @@ fn build_context(
                 rules.insert(key, (entry.id.clone(), entry.body.clone()));
             }
         }
-        if matches!(entry.kind.as_str(), "skill" | "prompt")
-            && !matches_trigger(&entry, &task.title, task_objective)
-        {
+        if entry.kind == "prompt" {
+            let summary = super::library::summary(&entry);
+            let cost = summary.to_string().len() + 1;
+            if cost <= remaining {
+                remaining -= cost;
+                prompts.push(summary);
+            }
             continue;
         }
-        let instruction = matches!(entry.kind.as_str(), "rule" | "skill" | "prompt");
+        if entry.kind == "skill" && !matches_trigger(&entry, &task.title, task_objective) {
+            continue;
+        }
+        let instruction = matches!(entry.kind.as_str(), "rule" | "skill");
         push_source(
             &mut sources,
             &mut remaining,
@@ -708,7 +716,7 @@ fn build_context(
     }
     Ok(TaskContext {
         context: json!({"mode": mode, "token_budget": budget, "estimated_tokens": budget - remaining,
-                        "estimation": "utf8_bytes", "sources": sources, "session_id": run.session_id,
+                        "estimation": "utf8_bytes", "task_prompts": prompts, "sources": sources, "session_id": run.session_id,
                         "todos": workflow::suggest(connection, task, run.todo_id.as_deref())?}),
         warnings,
         blockers,

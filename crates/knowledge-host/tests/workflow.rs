@@ -411,3 +411,41 @@ async fn performance_settings_are_validated_persisted_and_restored() -> Result<(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn knowledge_tools_enforce_target_project_scope_and_return_prompt_matches() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("source");
+    let target = temp.path().join("target");
+    fs::create_dir_all(&source)?;
+    fs::create_dir_all(&target)?;
+    let host = new_host(temp.path())?;
+    let source = host.register(source).await?;
+    let target = host.register(target).await?;
+    host.tool(
+        "create_rule",
+        json!({"project_id":source["id"],"title":"Verify tests","category":"quality"}),
+    )
+    .await?;
+    host.dispatch("set_mcp_access", json!({"project_id":source["id"]}))
+        .await?;
+    let copy =
+        json!({"project_id":source["id"],"target_project_id":target["id"],"category":"quality"});
+    assert!(host.tool("copy_rules", copy.clone()).await.is_err());
+    host.dispatch("set_mcp_access", json!({"project_id":null}))
+        .await?;
+    assert_eq!(
+        host.tool("copy_rules", copy).await?["copied"][0]["title"],
+        "Verify tests"
+    );
+    host.tool("create_task_prompt", json!({"project_id":source["id"],"title":"Release status","body":"Check {{env}}",
+        "metadata":{"name":"release-status","triggers":["배포 상태"],"arguments":[{"name":"env","required":true}]}})).await?;
+    let prompt = host.tool("get_task_prompt", json!({"project_id":source["id"],"request":"배포 상태 알려줘","arguments":{"env":"prod"}})).await?;
+    assert_eq!(prompt["instructions"], "Check prod");
+    assert!(
+        host.tool("list_callable_triggers", json!({"project_id":source["id"]}))
+            .await?[0]["body"]
+            .is_null()
+    );
+    Ok(())
+}

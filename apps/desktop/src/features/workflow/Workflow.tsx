@@ -1,3 +1,4 @@
+import { Attachments } from '../Attachments';
 import { useCallback, useState, type DragEvent } from 'react';
 import { dispatch, errorMessage, type Entry, type TaskEntry } from '../../api';
 import { ErrorText, Markdown, useActions, useResource } from '../../components/ui';
@@ -321,6 +322,7 @@ export function IssueConversation({ entry, disabled, update }: { entry: Entry; d
     <small>{[label, value.author_label, date(value.created_at)].filter(Boolean).join(' · ')}</small><Markdown body={value.body} />
   </article>;
   return <div className="workflow-panel workflow-conversation">
+    <Attachments projectId={entry.project_id} ownerId={entry.id} ownerKind="issue" />
     {answer && message(answer, w('answer'))}
     {comments.map((value) => message(value, w(value.kind === 'answer' ? 'answerHistory' : 'comment')))}
     {metadata.knowledge_document_id ? <small>{w('published')} · {text(metadata.knowledge_document_id)}</small> : null}
