@@ -129,7 +129,8 @@ export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
 export type SaveTurn = ChatKey & AiTurn & { request: string };
 
-type Operations = {
+// Feature modules can extend the typed dispatch contract via module augmentation.
+export interface Operations {
   list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
   get_ai_chat: [ChatKey, AiTurn[]];
   save_ai_turn: [SaveTurn, ChatSummary];
