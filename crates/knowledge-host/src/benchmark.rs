@@ -323,6 +323,7 @@ impl Host {
                 let mut monitor = Value::Null;
                 if args["enabled"] != false {
                     let run = self.baseline(project, &args["run_id"]).await?;
+                    self.baseline_dataset(project, &run).await?;
                     let interval = args["interval_hours"].as_u64().unwrap_or(24);
                     let quality = args["quality_drop"].as_f64().unwrap_or(0.05);
                     let latency = args["latency_increase"].as_f64().unwrap_or(0.25);
@@ -477,8 +478,7 @@ impl Host {
         )
     }
 
-    async fn monitor_run(&self, project: &Value, monitor: &Value) -> Result<(Value, bool)> {
-        let baseline = self.baseline(project, &monitor["baseline_id"]).await?;
+    async fn baseline_dataset(&self, project: &Value, baseline: &Value) -> Result<Vec<Value>> {
         let ids = baseline["sample_ids"]
             .as_array()
             .context("평가 표본 누락")?;
@@ -488,6 +488,12 @@ impl Host {
                 == format!("{:x}", Sha256::digest(serde_json::to_vec(&dataset)?)),
             "기준 피드백이 변경되었습니다"
         );
+        Ok(dataset)
+    }
+
+    async fn monitor_run(&self, project: &Value, monitor: &Value) -> Result<(Value, bool)> {
+        let baseline = self.baseline(project, &monitor["baseline_id"]).await?;
+        let dataset = self.baseline_dataset(project, &baseline).await?;
         let metrics = baseline["metrics"].as_array().context("기준 지표 누락")?;
         let configurations = metrics
             .iter()
@@ -515,6 +521,81 @@ impl Host {
                 });
         Ok((run, degraded))
     }
+
+    async fn tick_benchmark_monitors(&self) {
+        let Ok(projects) = self.projects().await else {
+            return;
+        };
+        for p in projects {
+            let project = &p["id"];
+            let key = json!({"project_id":project});
+            let Ok(mut monitor) = self
+                .0
+                .store
+                .call("retrieval_monitor_state", key.clone())
+                .await
+            else {
+                continue;
+            };
+            if monitor["next_at"].as_u64().is_none_or(|time| time > now()) {
+                continue;
+            }
+            let result = self.monitor_run(project, &monitor).await;
+            let _lock = self.0.retrieval_monitor.lock().await;
+            if self
+                .0
+                .store
+                .call("retrieval_monitor_state", key)
+                .await
+                .ok()
+                .as_ref()
+                != Some(&monitor)
+            {
+                continue;
+            }
+            let previous = monitor["state"].clone();
+            match result {
+                Ok((run, degraded)) => {
+                    if let Ok(saved) = self.save_run(project, run).await {
+                        monitor["last_run_id"] = saved["id"].clone();
+                        monitor["state"] = json!(if degraded { "degraded" } else { "healthy" });
+                    } else {
+                        monitor["state"] = json!("failed");
+                    }
+                }
+                Err(_) => {
+                    monitor["state"] = json!("failed");
+                }
+            }
+            if previous != monitor["state"] {
+                monitor["transition"] = json!(if monitor["state"] == "healthy"
+                    && (previous == "degraded" || previous == "failed")
+                {
+                    "recovered"
+                } else {
+                    monitor["state"].as_str().unwrap_or("failed")
+                });
+                monitor["transition_at"] = json!(now());
+            }
+            monitor["last_at"] = json!(now());
+            monitor["next_at"] =
+                json!(now() + 3600 * monitor["interval_hours"].as_u64().unwrap_or(24));
+            if self
+                .0
+                .store
+                .call(
+                    "retrieval_save_monitor",
+                    json!({"project_id":project,"monitor":monitor}),
+                )
+                .await
+                .is_ok()
+            {
+                self.0
+                    .changes
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 pub(super) fn start(host: &Host) {
@@ -526,72 +607,7 @@ pub(super) fn start(host: &Host) {
                 break;
             };
             let host = Host(inner);
-            let Ok(projects) = host.projects().await else {
-                continue;
-            };
-            for p in projects {
-                let project = &p["id"];
-                let key = json!({"project_id":project});
-                let Ok(mut monitor) = host
-                    .0
-                    .store
-                    .call("retrieval_monitor_state", key.clone())
-                    .await
-                else {
-                    continue;
-                };
-                if monitor["next_at"].as_u64().is_none_or(|time| time > now()) {
-                    continue;
-                }
-                let result = host.monitor_run(project, &monitor).await;
-                let _lock = host.0.retrieval_monitor.lock().await;
-                if host
-                    .0
-                    .store
-                    .call("retrieval_monitor_state", key)
-                    .await
-                    .ok()
-                    .as_ref()
-                    != Some(&monitor)
-                {
-                    continue;
-                }
-                let previous = monitor["state"].clone();
-                match result {
-                    Ok((run, degraded)) => {
-                        if let Ok(saved) = host.save_run(project, run).await {
-                            monitor["last_run_id"] = saved["id"].clone();
-                            monitor["state"] = json!(if degraded { "degraded" } else { "healthy" });
-                        } else {
-                            monitor["state"] = json!("failed");
-                        }
-                    }
-                    Err(_) => {
-                        monitor["state"] = json!("failed");
-                    }
-                }
-                if previous != monitor["state"] {
-                    monitor["transition"] = json!(if monitor["state"] == "healthy"
-                        && (previous == "degraded" || previous == "failed")
-                    {
-                        "recovered"
-                    } else {
-                        monitor["state"].as_str().unwrap_or("failed")
-                    });
-                    monitor["transition_at"] = json!(now());
-                }
-                monitor["last_at"] = json!(now());
-                monitor["next_at"] =
-                    json!(now() + 3600 * monitor["interval_hours"].as_u64().unwrap_or(24));
-                let _ = host
-                    .0
-                    .store
-                    .call(
-                        "retrieval_save_monitor",
-                        json!({"project_id":project,"monitor":monitor}),
-                    )
-                    .await;
-            }
+            host.tick_benchmark_monitors().await;
         }
     });
 }
@@ -599,6 +615,102 @@ pub(super) fn start(host: &Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn scheduled_evaluation_records_degradation_recovery_and_stale_baseline() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let path = root.join("project");
+        std::fs::create_dir(&path)?;
+        let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+        let project = host.register(path).await?["id"].clone();
+        host.dispatch("save_settings", json!({"search_log_queries":true}))
+            .await?;
+        let doc = host
+            .tool(
+                "create_document",
+                json!({
+                    "project_id":project,"title":"Reconciliation","body":"Settlement evidence"
+                }),
+            )
+            .await?;
+        let search = host
+            .dispatch(
+                "search_report",
+                json!({
+                    "project_id":project,"query":"unmatched keyword","mode":"keyword"
+                }),
+            )
+            .await?;
+        host.tool(
+            "submit_feedback",
+            json!({
+                "project_id":project,"search_id":search["search_id"],"helpful":true,
+                "document_id":doc["id"],"revision":doc["revision"]
+            }),
+        )
+        .await?;
+        let dataset = host.benchmark_dataset(&project, None).await?;
+        let configs = [configuration(&json!({"mode":"keyword"}))?];
+        let healthy = host
+            .benchmark_run(&project, &dataset, &configs, "Fixture")
+            .await?;
+        let mut baseline = healthy.clone();
+        // Simulate a historical run whose ranking was better than the current corpus.
+        baseline["metrics"][0]["recall_at_5"] = json!(1.0);
+        baseline["metrics"][0]["mrr_at_5"] = json!(1.0);
+        baseline["metrics"][0]["mean_ms"] = json!(0.0);
+        baseline["metrics"][0]["p95_ms"] = json!(0.0);
+        let saved = host.save_run(&project, baseline).await?;
+        let mut monitor = host
+            .tool(
+                "set_benchmark_monitor",
+                json!({
+                    "project_id":project,"run_id":saved["id"],"interval_hours":1
+                }),
+            )
+            .await?;
+        host.tick_benchmark_monitors().await;
+        let state = || host.tool("get_benchmark_monitor", json!({"project_id":project}));
+        let status = state().await?;
+        assert_eq!(status["state"], "degraded");
+        assert!(status["last_run_id"].is_string());
+        assert!(status["next_at"].as_u64().unwrap() > status["last_at"].as_u64().unwrap());
+        // Inject a healthy reference while retaining the degraded state to test the next tick.
+        let mut healthy = healthy;
+        healthy["metrics"][0]["mean_ms"] = json!(0.0);
+        healthy["metrics"][0]["p95_ms"] = json!(0.0);
+        let saved = host.save_run(&project, healthy).await?;
+        monitor["baseline_id"] = saved["id"].clone();
+        monitor["state"] = json!("degraded");
+        monitor["next_at"] = json!(0);
+        host.0
+            .store
+            .call(
+                "retrieval_save_monitor",
+                json!({"project_id":project,"monitor":monitor}),
+            )
+            .await?;
+        host.tick_benchmark_monitors().await;
+        let mut status = state().await?;
+        assert_eq!(status["state"], "healthy");
+        assert_eq!(status["transition"], "recovered");
+
+        host.tool("update_document",json!({
+            "project_id":project,"id":doc["id"],"revision":doc["revision"],"body":"Revised evidence"
+        })).await?;
+        status["next_at"] = json!(0);
+        host.0
+            .store
+            .call(
+                "retrieval_save_monitor",
+                json!({"project_id":project,"monitor":status}),
+            )
+            .await?;
+        host.tick_benchmark_monitors().await;
+        assert_eq!(state().await?["state"], "failed");
+        Ok(())
+    }
+
     #[test]
     fn ranking_metrics_and_passage_reranker() {
         let mut hits = vec![

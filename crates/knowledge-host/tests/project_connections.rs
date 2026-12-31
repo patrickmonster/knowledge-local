@@ -114,6 +114,11 @@ async fn project_statistics_count_user_views_without_search_text() -> Result<()>
         .await?;
     host.tool("get_document", json!({"project_id":id,"id":doc["id"]}))
         .await?;
+    host.dispatch(
+        "inspect_retrieval_document",
+        json!({"project_id":id,"id":doc["id"]}),
+    )
+    .await?;
     host.tool(
         "search_knowledge",
         json!({"project_id":id,"query":"unloggedneedle","mode":"keyword"}),
@@ -126,9 +131,73 @@ async fn project_statistics_count_user_views_without_search_text() -> Result<()>
         .await?;
     assert_eq!(report["daily"].as_array().unwrap().len(), 7);
     assert_eq!(report["documents"][0]["label"], "Viewed");
-    assert_eq!(report["documents"][0]["count"], 1);
+    assert_eq!(report["documents"][0]["count"], 2);
     assert_eq!(report["todos"]["total"], 1);
     assert_eq!(report["misses"], json!([]));
     assert!(!report.to_string().contains("unloggedneedle"));
+    assert_eq!(report["daily"][6]["searches"], 1);
+    assert_eq!(report["daily"][6]["views"], 2);
+    assert!(
+        report["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"label":"get_document","count":1}))
+    );
+
+    host.dispatch("save_settings", json!({"search_log_queries":true}))
+        .await?;
+    for query in [
+        "missing-one",
+        "missing-two",
+        "missing-one",
+        "token=secret-value-012345",
+    ] {
+        host.tool(
+            "search_knowledge",
+            json!({"project_id":id,"query":query,"mode":"keyword"}),
+        )
+        .await?;
+    }
+    let done = host
+        .tool(
+            "create_todo",
+            json!({"project_id":id,"title":"finished","priority":"high"}),
+        )
+        .await?;
+    host.tool(
+        "update_todo",
+        json!({"project_id":id,"id":done["id"],"status":"completed"}),
+    )
+    .await?;
+    host.tool(
+        "create_todo",
+        json!({"project_id":id,"title":"urgent","priority":"high"}),
+    )
+    .await?;
+    let report = host
+        .tool("get_usage_stats", json!({"project_id":id,"days":7}))
+        .await?;
+    assert_eq!(
+        report["misses"],
+        json!([{"label":"missing-one","count":2},{"label":"missing-two","count":1}])
+    );
+    assert_eq!(report["todos"]["completed"], 1);
+    assert_eq!(report["todos"]["total"], 3);
+    assert_eq!(report["todos"]["average_days"], 0.0);
+    assert!(
+        report["todos"]["backlog"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"label":"high","count":1}))
+    );
+    host.dispatch("save_settings", json!({"search_log_queries":false}))
+        .await?;
+    host.dispatch("save_settings", json!({"search_log_queries":true}))
+        .await?;
+    let report = host
+        .tool("get_usage_stats", json!({"project_id":id,"days":7}))
+        .await?;
+    assert_eq!(report["misses"], json!([]));
+    assert_eq!(report["daily"][6]["searches"], 5);
     Ok(())
 }

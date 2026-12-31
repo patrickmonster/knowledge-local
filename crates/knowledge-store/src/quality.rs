@@ -6,6 +6,21 @@ use serde_json::{Value, json};
 use std::path::Path;
 use uuid::Uuid;
 
+pub(super) fn consented_query(
+    db: &Connection,
+    dir: &Path,
+    project: &str,
+    raw: &str,
+) -> Result<Option<String>> {
+    if setting(db, "global")?["search_log_queries"] != true {
+        return Ok(None);
+    }
+    let raw = raw.trim();
+    let text = PortableText::new(db, dir, project)?;
+    // Drop the entire query when it contains a recognized secret or local path.
+    Ok((!raw.is_empty() && text.clean(raw) == raw).then(|| raw.chars().take(512).collect()))
+}
+
 #[derive(Deserialize)]
 pub(super) struct SearchInput {
     project_id: String,
@@ -27,17 +42,7 @@ pub(super) fn record(connection: &Connection, dir: &Path, input: SearchInput) ->
         input.result_count >= 0 && input.elapsed_ms.is_finite() && input.elapsed_ms >= 0.0,
         "검색 건수와 응답 시간이 올바르지 않습니다"
     );
-    let settings = setting(connection, "global")?;
-    let mut query = None;
-    if settings.get("search_log_queries") == Some(&Value::Bool(true)) {
-        let text = PortableText::new(connection, dir, &input.project_id)?;
-        let raw = input.query.trim();
-        let cleaned = text.clean(raw);
-        // 한 부분이라도 지워졌다면 검색어 전체를 보관하지 않는다.
-        if !raw.is_empty() && raw == cleaned {
-            query = Some(raw.chars().take(512).collect::<String>());
-        }
-    }
+    let query = consented_query(connection, dir, &input.project_id, &input.query)?;
     let id = Uuid::new_v4().to_string();
     let inserted = connection.execute(
         "INSERT INTO search_events (id, project_id, mode, query, result_count, elapsed_ms)

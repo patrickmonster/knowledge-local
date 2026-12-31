@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { dispatch, errorMessage } from '../api';
-import { ErrorText, Loading, useResource } from '../components/ui';
+import { ErrorText, Loading, useExternalChanges, useResource } from '../components/ui';
 import { useRetrievalLanguage, type BenchmarkMetric } from './retrievalApi';
 
 export function RetrievalSettings({ projectId, onEmbeddingChange }: { projectId: string; onEmbeddingChange: () => void }) {
@@ -8,7 +8,7 @@ export function RetrievalSettings({ projectId, onEmbeddingChange }: { projectId:
   const [show, setShow] = useState(false);
   return <details className="retrieval-section" onToggle={(event) => setShow(event.currentTarget.open)}>
     <summary>{l('색인 및 검색 품질', 'Index and retrieval quality')}</summary>
-    {show && <QualityPanel projectId={projectId} onEmbeddingChange={onEmbeddingChange} />}
+    {show && <QualityPanel key={projectId} projectId={projectId} onEmbeddingChange={onEmbeddingChange} />}
   </details>;
 }
 
@@ -42,6 +42,7 @@ function QualityPanel({ projectId, onEmbeddingChange }: { projectId: string; onE
   const thresholds = useResource(readThresholds);
   const embedding = useResource(readEmbedding);
   const recommendation = useResource(readRecommendation);
+  useExternalChanges(() => { dataset.refresh(); runs.refresh(); monitor.refresh(); recommendation.refresh(); });
   const run = runs.value?.find((entry) => entry.id === runId) ?? runs.value?.[0];
   const baseline = runs.value?.find((entry) => entry.id === baselineId);
   const monitorState = monitor.value?.transition === 'recovered' && monitor.value.state === 'healthy' ? 'recovered' : monitor.value?.state;
@@ -100,10 +101,10 @@ function QualityPanel({ projectId, onEmbeddingChange }: { projectId: string; onE
     {busy && <Loading />}
     {!!message && <p role="status">{message}</p>}
     <p>{l('평가 표본', 'Evaluation samples')} · {dataset.value?.length ?? 0}</p>
-    {!!dataset.value?.length && <details><summary>{l('피드백 표본 확인', 'Review feedback samples')}</summary>
-      <ol>{dataset.value.map((item) => <li key={item.id}>{item.query} · {item.relevant.length} {l('문서', 'documents')}</li>)}</ol>
+    {!dataset.loading && !!dataset.value?.length && <details><summary>{l('피드백 표본 확인', 'Review feedback samples')}</summary>
+      <ol>{dataset.value.map((item) => <li key={item.id}>{item.id.startsWith('task:') ? l('작업 피드백', 'Task feedback') : l('검색 투표', 'Search vote')} · {item.query} · {item.relevant.length} {l('문서', 'documents')}</li>)}</ol>
     </details>}
-    {!dataset.loading && !dataset.value?.length && <p>{l('검색어 저장을 켠 후 문서 검색 결과에 도움이 됨을 표시하면 표본이 생깁니다.', 'Enable query logging and mark a selected document result helpful to create a sample.')}</p>}
+    {!dataset.loading && !dataset.value?.length && <p>{l('검색어 기록을 켠 상태에서 작업을 시작하고, 사용한 맥락 문서를 피드백에 남긴 뒤 작업을 완료하세요. 문서 검색 결과에 도움이 됨을 표시해도 표본을 만들 수 있습니다.', 'With query logging enabled, start a task, record the context documents you used, and complete the task. Helpful votes on document search results also create samples.')}</p>}
     <div className="retrieval-options">
       <label>{l('실험 이름', 'Run name')} <input value={name} maxLength={100} onChange={(event) => setName(event.target.value)} /></label>
       <fieldset><legend>{l('비교할 검색 방식', 'Search modes to compare')}</legend>

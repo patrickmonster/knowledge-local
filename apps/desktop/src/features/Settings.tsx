@@ -158,7 +158,7 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
       <label className="setting-row">
         <span className="setting-row-text">
           <strong>{language === 'ko' ? '검색어 기록' : 'Log search queries'}</strong>
-          <small>{language === 'ko' ? '모든 프로젝트의 검색어를 이 기기에 저장해 통계와 MCP 검색 품질 평가에 사용합니다. 끄면 이전 검색어는 보관되지만 평가와 통계에서 숨겨집니다.' : 'Store queries from all projects locally for statistics and MCP evaluations. Turning this off retains previous queries but hides them from evaluation and statistics.'}</small>
+          <small>{language === 'ko' ? '모든 프로젝트의 검색어와 작업 검색어를 이 기기에 저장해 통계와 검색 품질 평가에 사용합니다. 끄면 저장된 평가용 검색어와 벤치마크 이력이 삭제되고 정기 평가가 해제됩니다.' : 'Store search and task queries from all projects locally for usage statistics and retrieval evaluation. Turning this off deletes stored queries and benchmark history and disables scheduled evaluation.'}</small>
         </span>
         <input type="checkbox" checked={settings.search_log_queries === true} disabled={Boolean(busy)}
           onChange={(event) => update({ search_log_queries: event.target.checked })} />

@@ -113,7 +113,7 @@ export function Dashboard({ project, index, indexing, indexError, runIndex, open
         <div><dt>{t('searchP95Ms')}</dt><dd>{stats.value.p95_ms?.toLocaleString(undefined, { maximumFractionDigits: 1 }) ?? '—'} ms</dd></div>
       </dl>
     </section>}
-    <Usage projectId={project.id} />
+    <Usage key={project.id} projectId={project.id} />
     <ProjectTools project={data} refresh={details.refresh} />
     <QualityReportCard projectId={project.id} openDocument={openDocument} openDecision={openDecision} />
     <section className="settings-card">

@@ -42,6 +42,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_knowledge.sql"),
     include_str!("../migrations/008_retrieval.sql"),
     include_str!("../migrations/009_integrations.sql"),
+    "", // 010–012 are supplied by the other audit branches during integration.
+    "",
+    "",
+    include_str!("../migrations/013_task_retrieval_feedback.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -223,6 +227,9 @@ impl Store {
                      ON CONFLICT (name) DO UPDATE SET data = excluded.data",
                     [serde_json::to_string(&data)?],
                 )?;
+                if data.get("search_log_queries") != Some(&Value::Bool(true)) {
+                    retrieval::purge_query_data(&tx)?;
+                }
                 tx.commit()?;
                 encode(data)
             }
@@ -253,7 +260,7 @@ impl Store {
         let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related});
         let mut response = match op {
             "refresh_task_context" => tasks::refresh(&mut self.connection, decode(args)?),
-            "start_task" => tasks::start(&mut self.connection, decode(args)?),
+            "start_task" => tasks::start(&mut self.connection, &self.dir, decode(args)?),
             "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
             "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
             "get_task_run" => tasks::get(&self.connection, decode(args)?),
@@ -469,6 +476,11 @@ fn validate_schema(
             ]
             .into_iter()
             .filter(|_| version >= 9),
+        )
+        .chain(
+            ["retrieval_task_queries"]
+                .into_iter()
+                .filter(|_| version >= 13),
         )
     {
         let exists: bool = connection.query_row(
