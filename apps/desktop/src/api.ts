@@ -152,7 +152,7 @@ export type AiActivity = {
   status: 'running' | 'done' | 'error' | 'stopped';
   count?: number; titles?: string[]; guide?: string;
 };
-export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string; activities?: AiActivity[] };
+export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string; follow_up?: string | null; activities?: AiActivity[] };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
 export type ChatHit = ChatSummary & { turn: number; field: 'title' | 'question' | 'answer'; snippet: string };

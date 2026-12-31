@@ -9,6 +9,7 @@ import { ChatActivity } from './ChatActivity';
 import { RequestSuggestions } from './RequestSuggestions';
 import { SkillImport } from './SkillImport';
 import { isSkillFile, requestsSkillImport } from './skillFile';
+import { ChatPrompt } from './ChatPrompt';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
 import { currentJobs, forgetChat, removeQueued, retry, sendMessage, skipFailed, useChatJobs, useStream } from './chatJobs';
@@ -177,7 +178,6 @@ function Conversation({ initial, project, available, settings }: {
   const match = useRef<HTMLDivElement>(null);
   const latest = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
-  const compositionEnded = useRef(-Infinity);
   const dirty = Boolean(input.trim() || attachments.length);
   const locked = busy || picking;
   const nativeImages = provider === 'codex' || provider === 'claude';
@@ -379,21 +379,8 @@ function Conversation({ initial, project, available, settings }: {
         {importButton(skillFiles)}
         {!scopedProject && skillFiles.length > 0 && <p className="config-hint">{t('skillNeedsProject')}</p>}
         {hasEncodedFiles && <p className="config-hint">{t('aiEncodedFiles')}</p>}
-        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t(attachments.length ? 'aiFileRequest' : 'aiPrompt')} aria-describedby="ai-privacy"
-          rows={2} readOnly={locked} maxLength={10000} value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={() => { composing.current = false; compositionEnded.current = performance.now(); }}
-          onKeyUp={(event) => { if (event.key === 'Enter') compositionEnded.current = -Infinity; }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter') return;
-            if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-            // WebKit can dispatch compositionend before the Enter that commits the candidate.
-            if (performance.now() - compositionEnded.current < 35) { event.preventDefault(); return; }
-            if (event.shiftKey) return;
-            event.preventDefault();
-            if (!event.repeat) void submit();
-          }} />}
+        {connected && <ChatPrompt value={input} onChange={setInput} submit={() => submit()} composing={composing}
+          disabled={locked} hasFiles={attachments.length > 0} lastTurn={sending ? undefined : turns.at(-1)} />}
         <div className="ai-compose-toolbar">
           <div className="button-row">
             {connected && <ChatUsage provider={provider} settings={settings} />}

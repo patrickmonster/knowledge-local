@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useSyncExternalStore } from 'react';
 import { dispatch, errorMessage, type AiTurn, type ChatSummary, type AiRequest, type AiActivity } from '../api';
+import { splitReply } from './chatFollowUp';
 import { conversationContext } from './conversationContext';
 
 type Message = Pick<AiTurn, 'question' | 'excerpts'> &
@@ -12,6 +13,7 @@ type Job = {
   message: Message;
   request: string;
   answer: string;
+  follow_up?: string;
   activities: AiActivity[];
   state: 'asking' | 'saving' | 'unsaved' | 'failed' | 'done';
   error?: string;
@@ -102,19 +104,20 @@ async function ask({ request, message, chat, turns }: Job) {
       if (!frame) frame = requestAnimationFrame(() => {
         frame = 0;
         if (!jobs.some(job => job.request === request)) return;
-        streams.set(request, partial);
+        streams.set(request, splitReply(partial, true).answer);
         subscribers.forEach(listener => listener());
       });
     });
-    const { answer, activities } = await invoke<{ answer: string; activities: AiActivity[] }>('ai_ask', {
-      args: { provider: chat.provider, request, prompt, ...options }, onDelta,
+    const { answer: raw, activities } = await invoke<{ answer: string; activities: AiActivity[] }>('ai_ask', {
+      args: { provider: chat.provider, request, prompt, suggest_follow_up: true, ...options }, onDelta,
     });
-    const completed = update(request, { state: 'saving', answer, activities, message: { question, excerpts, project_id: options.project_id } });
+    const { answer, follow_up } = splitReply(raw);
+    const completed = update(request, { state: 'saving', answer, follow_up, activities, message: { question, excerpts, project_id: options.project_id } });
     if (completed) void save(completed);
   } catch (reason) {
     const activities = jobs.find(item => item.request === request)?.activities.map(item =>
       item.status === 'running' ? { ...item, status: 'stopped' as const } : item);
-    update(request, { state: 'failed', answer: partial, activities: activities ?? [], error: errorMessage(reason) });
+    update(request, { state: 'failed', answer: splitReply(partial, true).answer, activities: activities ?? [], error: errorMessage(reason) });
   } finally {
     finished = true;
     streams.delete(request);
@@ -122,8 +125,8 @@ async function ask({ request, message, chat, turns }: Job) {
   }
 }
 
-async function save({ request, chat, turns, message, answer, activities }: Job) {
-  const turn = { question: message.question, excerpts: message.excerpts, answer, activities };
+async function save({ request, chat, turns, message, answer, follow_up, activities }: Job) {
+  const turn = { question: message.question, excerpts: message.excerpts, answer, follow_up, activities };
   try {
     const { id, provider, project_id } = chat;
     const saved = await dispatch('save_ai_turn', { id, provider, project_id, ...turn, request });

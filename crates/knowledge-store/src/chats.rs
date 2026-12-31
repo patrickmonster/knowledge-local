@@ -29,6 +29,7 @@ pub(super) struct Turn {
     question: String,
     excerpts: Vec<Excerpt>,
     answer: String,
+    follow_up: Option<String>,
     #[serde(default)]
     activities: Vec<Value>,
 }
@@ -108,13 +109,14 @@ pub(super) fn search(db: &Connection, args: &Value) -> Result<Value> {
 
 pub(super) fn get(db: &Connection, chat: Chat) -> Result<Value> {
     let mut stmt = db.prepare(
-        "SELECT question, excerpts, answer, activities FROM ai_turns JOIN ai_chats ON id = chat_id
+        "SELECT question, excerpts, answer, activities, follow_up FROM ai_turns JOIN ai_chats ON id = chat_id
          WHERE id = ?1 AND project_id IS ?2 AND provider = ?3 ORDER BY seq",
     )?;
     let rows = stmt.query_map(params![chat.id, chat.project_id, chat.provider], |row| {
         Ok(json!({
             "question":row.get::<_, String>(0)?, "excerpts":read_json::<Vec<Excerpt>>(row, 1)?,
-            "answer":row.get::<_, String>(2)?, "activities":read_json::<Vec<Value>>(row, 3)?
+            "answer":row.get::<_, String>(2)?, "activities":read_json::<Vec<Value>>(row, 3)?,
+            "follow_up":row.get::<_, Option<String>>(4)?
         }))
     })?;
     let turns = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -171,12 +173,13 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
     // IPC 응답이 유실되어 같은 저장 요청을 다시 보내도 한 번만 기록한다.
     let excerpts = serde_json::to_string(&turn.excerpts)?;
     let changed = tx.execute(
-        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities, follow_up)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(request) DO UPDATE SET request = excluded.request
          WHERE chat_id = excluded.chat_id AND question = excluded.question
-           AND excerpts = excluded.excerpts AND answer = excluded.answer AND activities = excluded.activities",
-        params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?],
+           AND excerpts = excluded.excerpts AND answer = excluded.answer AND activities = excluded.activities
+           AND follow_up IS excluded.follow_up",
+        params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?,turn.follow_up],
     )?;
     ensure!(changed == 1, "이미 사용한 요청입니다");
     tx.commit()?;
