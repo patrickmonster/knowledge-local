@@ -119,17 +119,22 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const [documents, setDocuments] = useState<StructuredTaskDocument[]>([]);
   const [context, setContext] = useState<TaskEntry | undefined>(entry);
   const [base, setBase] = useState(entry);
+  const [session, setSession] = useState(entry?.session_id);
   const entryId = entry?.id;
   const readRun = useCallback(() => dispatch('get_task_run', { project_id: projectId, id: entryId! }), [entryId, projectId]);
   const runDetails = useResource(readRun, kind === 'task' && Boolean(entry));
   useExternalChanges(() => { if (kind === 'task' && entryId) runDetails.refresh(); });
   useEffect(() => {
-    if (runDetails.value) setContext(runDetails.value);
+    if (runDetails.value) {
+      setContext(runDetails.value);
+      setSession((current) => current ?? runDetails.value?.session_id);
+    }
   }, [runDetails.value]);
   const requestKey = useRef('');
   const title = useRef<HTMLInputElement>(null);
   const task = kind === 'task';
   const taskOpen = entry && !context?.finished_at && ['active', 'open', 'in_progress', 'running', 'blocked'].includes(context?.status ?? entry.status);
+  const sessionChanged = Boolean(context?.session_id && session !== context.session_id);
   const dirty = JSON.stringify(draft) !== JSON.stringify(makeDraft(kind, base));
   // 편집하지 않은 화면은 에이전트의 수정을 바로 보여준다. 편집 중이면 저장할 때 충돌을 알린다.
   useEffect(() => {
@@ -150,7 +155,10 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const update = (saved: TaskEntry) => {
     setBase(saved);
     setDraft(makeDraft(kind, saved));
-    setContext(saved);
+    if (saved.session_id) {
+      setContext(saved);
+      setSession(saved.session_id);
+    }
     onDirty(false);
     onChange(saved);
     if (task && entry) runDetails.refresh();
@@ -184,15 +192,24 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       onDelete(entry.id);
     });
   };
-  const resumeTask = () => {
-    if (!entry) return;
-    void run(async () => update(await dispatch('resume_task', { project_id: projectId, id: entry.id })));
+  const resumeTask = async () => {
+    if (!entry || !context?.session_id) return;
+    const takeover = context.finished_at == null;
+    if (takeover && !await confirm({ title: t('takeoverTask'), description: entry.title, action: t('takeoverTask') })) return;
+    await run(async () => {
+      update(await dispatch('resume_task', {
+        project_id: projectId, id: entry.id, revision: context.revision,
+        takeover_session_id: takeover ? context.session_id : undefined,
+      }));
+      setFinish(false);
+      setResult(''); setPrUrls(''); setDecisions(''); setDocuments([]);
+    });
   };
   const finishTask = () => {
-    if (!entry || !result.trim()) return;
+    if (!entry || !result.trim() || sessionChanged) return;
     void run(async () => {
       update(await dispatch('finish_task', { project_id: projectId, id: entry.id, revision: base?.revision, body: result,
-        session_id: context?.session_id, status: resultStatus, pull_requests: lines(prUrls), decisions,
+        session_id: session, status: resultStatus, pull_requests: lines(prUrls), decisions,
         documents: documents.filter(({ title, body }) => title.trim() && body.trim()),
       }));
       setFinish(false);
@@ -210,13 +227,13 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       {task && entry && <span className="chip">{w(context?.status ?? entry.status)}</span>}
       <div className="toolbar-actions">
         {entry && <button className="icon-button" aria-label={t('delete')} title={t('delete')} onClick={() => void remove()} disabled={pending}><Trash2 size={17} /></button>}
-        {task && entry && <>{(context?.status ?? entry.status) !== 'abandoned' && <button className="button secondary compact" onClick={resumeTask} disabled={pending || dirty}><Play size={15} />{t('resumeTask')}</button>}
-            {taskOpen && context?.status !== 'abandoned' && <button className="button secondary compact" onClick={() => setFinish(true)} disabled={pending}><Check size={15} />{t('finishTask')}</button>}</>}
+        {task && entry && <>{(context?.status ?? entry.status) !== 'abandoned' && <button className="button secondary compact" onClick={() => void resumeTask()} disabled={pending || dirty || !context?.session_id}><Play size={15} />{t(taskOpen ? 'takeoverTask' : 'resumeTask')}</button>}
+            {taskOpen && context?.status !== 'abandoned' && <button className="button secondary compact" onClick={() => setFinish(true)} disabled={pending || !session || sessionChanged}><Check size={15} />{t('finishTask')}</button>}</>}
         <button className="button primary compact" onClick={save} disabled={pending || !draft.title.trim() || (!dirty && Boolean(entry))}>{t(pending ? 'saving' : task && !entry ? 'createTask' : 'save')}</button>
       </div>
     </header>
     <div className="editor-scroll"><div className="document-sheet">
-      <ErrorText error={error} />
+      <ErrorText error={error || (sessionChanged ? t('taskSessionChanged') : '')} />
       <div className="document-kicker"><Icon size={15} />{t(kind)}</div>
       {preview ? <h1 className="document-title">{draft.title || t('untitled')}</h1>
         : <input ref={title} className="document-title title-input" placeholder={t('untitled')} aria-label={t('title')} value={draft.title} disabled={pending}
@@ -230,7 +247,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
           onChange={(event) => setDraft({ ...draft, body: event.target.value })} />}
       {(kind === 'issue' || kind === 'todo') && <WorkflowFields projectId={projectId} entry={entry} kind={kind} values={draft.metadata}
         status={draft.status} setValues={(metadata) => setDraft({ ...draft, metadata })} disabled={pending || preview} />}
-      {kind === 'issue' && entry && <IssueConversation entry={entry} disabled={pending || dirty} update={update} />}
+      {kind === 'issue' && entry && <IssueConversation entry={entry} disabled={pending || dirty || sessionChanged} update={update} />}
       {task && !entry && <div className="entry-metadata">
         <TaskTodoSelect projectId={projectId} value={draft.todoId} setValue={(todoId) => setDraft({ ...draft, todoId })} disabled={pending} />
         <label className="field"><span>{t('branch')}</span><input value={draft.branch} disabled={pending} onChange={(event) => setDraft({ ...draft, branch: event.target.value })} /></label>
@@ -239,7 +256,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       {runDetails.loading && <Loading />}
       <ErrorText error={runDetails.error} onRetry={runDetails.refresh} />
       {task && context && <div className="task-context">
-        {context.session_id && <TaskActions task={context} opened={Boolean(taskOpen && context.status !== 'abandoned')} disabled={pending || dirty} update={update} />}
+        {context.session_id && <TaskActions task={context} opened={Boolean(taskOpen && context.status !== 'abandoned')} disabled={pending || dirty || sessionChanged} update={update} />}
         {context.start_snapshot != null && <ContextDetails title={w('startSnapshot')} value={context.start_snapshot} />}
         {context.decision_candidates?.length ? <ContextDetails title={w('candidate')} value={context.decision_candidates} /> : null}
         {context.blockers?.length ? <ContextDetails title={t('blockers')} value={context.blockers} /> : null}
@@ -270,7 +287,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
       </details>
       <ErrorText error={error} />
       <div className="modal-actions"><button className="button secondary" disabled={pending} onClick={() => setFinish(false)}>{t('cancel')}</button>
-        <button className="button primary" disabled={pending || !result.trim()} onClick={finishTask}>{t('finishTask')}</button></div>
+        <button className="button primary" disabled={pending || !result.trim() || sessionChanged} onClick={finishTask}>{t('finishTask')}</button></div>
     </Modal>}
   </div>;
 }

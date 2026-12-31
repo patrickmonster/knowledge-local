@@ -234,6 +234,7 @@ pub(super) fn todo_fields(
     }
     if status != "pending_release" {
         metadata.remove("release_task_id");
+        metadata.remove("release_session_id");
         metadata.remove("release_auto");
     } else if link(metadata, "branch").is_none()
         && let Some(entry) = previous
@@ -302,6 +303,7 @@ pub(super) fn move_todo(db: &mut Connection, input: MoveTodo) -> Result<Value> {
                 ("priority".into(), json!(priority)),
                 ("release_auto".into(), json!(false)),
                 ("release_task_id".into(), Value::Null),
+                ("release_session_id".into(), Value::Null),
             ]));
             for (key, value) in [
                 ("branch", input.branch.as_ref()),
@@ -596,6 +598,7 @@ pub(super) fn clear_release_owner(db: &Connection, todo: Entry, owner: Option<&s
             None,
             Map::from_iter([
                 ("release_task_id".into(), Value::Null),
+                ("release_session_id".into(), Value::Null),
                 ("release_auto".into(), json!(false)),
             ]),
         )?;
@@ -889,6 +892,9 @@ pub(super) fn save_todo(db: &mut Connection, mut args: Value) -> Result<Value> {
     if input.status.is_some() {
         input.metadata.insert("release_auto".into(), json!(false));
         input.metadata.insert("release_task_id".into(), Value::Null);
+        input
+            .metadata
+            .insert("release_session_id".into(), Value::Null);
     }
     let saved = entries::write(&tx, input)?;
     let value = todo_view(&tx, &saved, 14)?;

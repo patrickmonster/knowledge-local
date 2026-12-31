@@ -137,6 +137,15 @@ impl Client {
 }
 
 impl Host {
+    async fn reconcile_pr_releases(&self, project_id: &Value) -> Result<u64> {
+        self.0
+            .store
+            .call("reconcile_pr_releases", json!({"project_id":project_id}))
+            .await?
+            .as_u64()
+            .context("Release update count missing")
+    }
+
     pub(super) async fn github(&self, op: &str, args: Value) -> Result<Value> {
         let _guard = self
             .0
@@ -173,7 +182,11 @@ impl Host {
             }
         }
         if !import && pending.is_empty() {
-            return Ok(json!({"checked":0,"updated":0,"failed":0}));
+            let updated = self.reconcile_pr_releases(id).await?;
+            if updated > 0 {
+                self.0.changes.fetch_add(1, Ordering::Relaxed);
+            }
+            return Ok(json!({"checked":0,"updated":updated,"failed":0}));
         }
         // Rotate long queues so inactive merges do not monopolize API calls.
         if pending.len() > 20 {
@@ -233,11 +246,12 @@ impl Host {
                     .call(
                         "record_pr_status",
                         json!({"project_id":id,"task_id":record["task_id"],
-                    "url":record["url"],"state":item["state"]}),
+                    "session_id":record["session_id"],"url":record["url"],"state":item["state"]}),
                     )
                     .await?;
                 updated += 1;
             }
+            updated += self.reconcile_pr_releases(id).await?;
             json!({"checked":items.len(),"updated":updated,"failed":failed})
         };
         if result["updated"].as_u64().unwrap_or(0) + result["created"].as_u64().unwrap_or(0) > 0 {

@@ -180,6 +180,8 @@ export const copy = {
   entryDelete: ['이 항목을 삭제할까요?', 'Delete this entry?'],
   createTask: ['작업 시작', 'Start task'],
   finishTask: ['작업 완료', 'Finish task'],
+  taskSessionChanged: ['작업 세션이 변경되었습니다. 계속하려면 작업을 인계하세요.', 'The task session changed. Take over the task to continue.'],
+  takeoverTask: ['실행 중인 작업 인계', 'Take over active task'],
   resumeTask: ['작업 재개', 'Resume task'],
   finishBody: ['작업 결과', 'Task outcome'],
   context: ['작업 맥락', 'Task context'],

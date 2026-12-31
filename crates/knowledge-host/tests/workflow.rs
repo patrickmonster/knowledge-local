@@ -449,3 +449,81 @@ async fn knowledge_tools_enforce_target_project_scope_and_return_prompt_matches(
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn deployed_pr_reconciles_through_host_without_a_github_fetch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let h = new_host(root)?;
+    let path = root.join("project");
+    fs::create_dir(&path)?;
+    let project = h.register(path).await?;
+    let p = &project["id"];
+    h.dispatch(
+        "connect_github",
+        json!({"project_id":p,"repository":"org/repo"}),
+    )
+    .await?;
+    let todo = h
+        .tool("create_todo", json!({"project_id":p,"title":"Release"}))
+        .await?;
+    let task = h
+        .tool(
+            "start_task",
+            json!({
+                "project_id":p,"title":"Release","request_key":"release","todo_id":todo["id"]
+            }),
+        )
+        .await?;
+    let taken = h
+        .tool(
+            "resume_task",
+            json!({
+                "project_id":p,"id":task["id"],"takeover_session_id":task["session_id"]
+            }),
+        )
+        .await?;
+    for session in [json!(null), task["session_id"].clone()] {
+        let mut args = json!({"project_id":p,"id":task["id"]});
+        if !session.is_null() {
+            args["session_id"] = session;
+        }
+        assert!(h.tool("cancel_task", args).await.is_err());
+    }
+    h.tool(
+        "finish_task",
+        json!({
+            "project_id":p,"id":task["id"],"session_id":taken["session_id"],
+            "body":"Ready","pull_requests":["org/repo#1"]
+        }),
+    )
+    .await?;
+    let issue = h.tool("create_issue", json!({
+        "project_id":p,"title":"Sign-off","body":"Waiting","todo_id":todo["id"],"blocking":true
+    })).await?;
+    h.dispatch(
+        "record_pr_status",
+        json!({
+            "project_id":p,"task_id":task["id"],"session_id":taken["session_id"],
+            "url":"org/repo#1","state":"deployed"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        h.dispatch("check_task_deployments", json!({"project_id":p}))
+            .await?["updated"],
+        0
+    );
+    h.tool("resolve_issue", json!({"project_id":p,"id":issue["id"]}))
+        .await?;
+    let poll = h
+        .dispatch("check_task_deployments", json!({"project_id":p}))
+        .await?;
+    assert_eq!(poll, json!({"checked":0,"updated":1,"failed":0}));
+    assert_eq!(
+        h.tool("get_todo", json!({"project_id":p,"id":todo["id"]}))
+            .await?["status"],
+        "completed"
+    );
+    Ok(())
+}
