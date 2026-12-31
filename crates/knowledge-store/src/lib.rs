@@ -46,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/009_integrations.sql"),
     include_str!("../migrations/010_task_retrieval_feedback.sql"),
     include_str!("../migrations/011_chat_activity.sql"),
+    include_str!("../migrations/012_chat_follow_up.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.

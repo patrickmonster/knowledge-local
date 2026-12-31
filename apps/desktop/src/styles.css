@@ -492,6 +492,14 @@ button.stat-card:hover { border-color: var(--accent-line); }
 .ai-compose { padding: 10px 13px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); }
 .ai-compose:focus-within { border-color: var(--accent); }
 .ai-compose textarea { display: block; width: 100%; padding: 7px 4px; border: 0; outline: none; max-height: 25vh; resize: vertical; }
+.chat-prompt { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
+.chat-prompt textarea, .chat-completion { grid-area: 1 / 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-prompt:has(.chat-completion) textarea { padding-right: 50px; }
+.chat-completion { pointer-events: none; user-select: none; z-index: 1; padding: 7px 50px 7px 4px; color: var(--quiet); }
+.chat-completion span { visibility: hidden; }
+.chat-complete-key { position: absolute; top: 4px; right: 0; padding: 3px 4px; border: 0; background: transparent; }
+.chat-complete-key kbd { background: var(--soft); }
+.chat-complete-key:hover kbd { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent-line); }
 .ai-compose-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .ai-send-controls { min-width: 0; max-width: 100%; display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .ai-send.button { flex: none; padding: 0; width: 34px; height: 34px; justify-content: center; border-radius: 50%; }

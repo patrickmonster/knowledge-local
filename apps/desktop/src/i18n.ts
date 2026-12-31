@@ -67,6 +67,7 @@ export const copy = {
   aiStart: ['무엇을 도와드릴까요?', 'How can I help?'],
   aiAbout: ['바로 질문하거나 프로젝트에서 문서와 코드 일부를 찾아 첨부하세요.', 'Ask a question or attach excerpts from your project.'],
   aiNoProvider: ['설정에서 CLI 설치 및 로그인 상태를 확인하세요.', 'Check CLI installation and sign-in in Settings.'],
+  aiCompletePrompt: ['다음 질문 완성 (Tab)', 'Complete next question (Tab)'],
   aiPrompt: ['질문을 입력하세요', 'Ask a question'],
   aiAsk: ['보내기', 'Send'],
   aiSwitch: ['현재 대화를 남겨 두고 다른 AI로 시작할까요?', 'Keep this chat and start a new one with another AI?'],

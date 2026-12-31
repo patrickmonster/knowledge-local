@@ -1088,7 +1088,7 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     let mut turn = json!({
         "id":uuid::Uuid::new_v4().to_string(),"project_id":first,"provider":"claude",
         "request":uuid::Uuid::new_v4().to_string(), "question":"처음\n질문",
-        "excerpts":[{"title":"코드","text":"private-code"}],"answer":"private-answer",
+        "excerpts":[{"title":"코드","text":"private-code"}],"answer":"private-answer","follow_up":"private-follow-up",
         "activities":[{"index":0,"tool":"list_rules","reason":"context","status":"done","count":1}]
     });
     let summary = call(&mut store, "save_ai_turn", turn.clone());
@@ -1159,6 +1159,15 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
     let mut store = Store::open(root.path()).unwrap();
     let turns = call(&mut store, "get_ai_chat", turn.clone());
     assert_eq!(turns[0]["activities"], turn["activities"]);
+    assert_eq!(turns[0]["follow_up"], "private-follow-up");
+    assert_eq!(
+        call(
+            &mut store,
+            "search_ai_chats",
+            json!({"query":"private-follow-up","project_ids":[first]})
+        ),
+        json!([])
+    );
     assert_eq!(turns.as_array().unwrap().len(), 2);
     assert_eq!(turns[0]["excerpts"], turn["excerpts"]);
     assert_eq!(turns[1]["question"], "두 번째");

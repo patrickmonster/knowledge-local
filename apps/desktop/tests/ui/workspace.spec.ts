@@ -59,11 +59,11 @@ test.beforeEach(async ({ page }) => {
           case 'get_ai_chat': return chats.find((chat) => chat.id === args.id)?.turns;
           case 'save_ai_turn': {
             if (local.failSave) { local.failSave = false; throw new Error('save failed'); }
-            const { id, project_id, provider, question, excerpts, answer, activities } = args as SaveTurn;
+            const { id, project_id, provider, question, excerpts, answer, follow_up, activities } = args as SaveTurn;
             const index = chats.findIndex((chat) => chat.id === id);
             const previous = index >= 0 ? chats.splice(index, 1)[0] : undefined;
             const summary = { id, project_id, provider, title: previous?.title ?? question, updated_at: new Date().toISOString() };
-            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer, activities }] });
+            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer, follow_up, activities }] });
             sessionStorage.setItem('testChats', JSON.stringify(chats));
             return summary;
           }
@@ -121,7 +121,7 @@ test.beforeEach(async ({ page }) => {
               });
             }
             if (local.pauseAi) await new Promise<void>((resolve) => { local.releaseAi = resolve; });
-            return { answer: String(args.provider) + ' 답변', activities: [] };
+            return { answer: local.reply ?? String(args.provider) + ' 답변', activities: [] };
           }
           case 'list_projects': return projects;
           case 'get_activity': return { changes: 0, approvals: [] };
@@ -763,6 +763,123 @@ test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 �
   await expect(page.getByText('codex 답변')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '삭제 첫 대화' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '삭제 별도 질문' })).toBeVisible();
+});
+
+test('다음 질문은 Tab으로 채우고 사용자가 보낼 때까지 전송하지 않는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  const suggestion = 'Windows에서 재현하는 방법을 정리해 줘';
+  await page.evaluate(text => { Object.assign(window, { reply: '확인했습니다.\n<kl-next>' + text + '</kl-next>' }); }, suggestion);
+  await ask.fill('프로젝트 버그 확인');
+  await ask.press('Enter');
+  const hint = page.locator('.chat-completion');
+  await expect(hint).toHaveText(suggestion);
+  await expect(page.locator('.ai-log')).not.toContainText('kl-next');
+  await expect(ask).toHaveValue('');
+  const calls = () => page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string; suggest_follow_up: boolean } }[] })
+    .testRequests.filter(item => item.op === 'ai_ask').map(item => item.args));
+  await ask.fill('Win');
+  await expect(hint).toHaveText(suggestion);
+  await ask.press('Tab');
+  await expect(ask).toBeFocused();
+  await expect(ask).toHaveValue(suggestion);
+  await expect(hint).toHaveCount(0);
+  expect(await calls()).toHaveLength(1);
+  expect((await calls())[0].suggest_follow_up).toBe(true);
+  await ask.fill('다른 질문');
+  await ask.press('Enter');
+  await expect(page.getByText('확인했습니다.', { exact: true })).toHaveCount(2);
+  const prompt = JSON.parse((await calls())[1].prompt);
+  expect(prompt.history[0].answer).toBe('확인했습니다.');
+  expect(JSON.stringify(prompt)).not.toContain(suggestion);
+  await page.reload();
+  await expect(hint).toHaveText(suggestion);
+  await page.getByText('확인했습니다.', { exact: true }).last().click();
+  await page.keyboard.press('Tab');
+  await expect(ask).toHaveValue(suggestion);
+  await ask.fill('');
+  await ask.press('Escape');
+  await expect(hint).toHaveCount(0);
+  await ask.press('Tab');
+  await expect(ask).not.toBeFocused();
+  await expect(ask).toHaveValue('');
+});
+
+test('대화 본문에서 타이핑하면 첫 글자부터 입력하고 다른 입력 필드와 단축키는 그대로 둔다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await expect(ask).toBeVisible();
+  await page.keyboard.type('Check 1');
+  await expect(ask).toHaveValue('Check 1');
+  await ask.press('Enter');
+  await page.getByText('codex 답변', { exact: true }).click();
+  await page.keyboard.type('xyz');
+  await expect(ask).toHaveValue('xyz');
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  const search = page.getByRole('textbox', { name: '모델 검색' });
+  await search.pressSequentially('abc');
+  await expect(search).toHaveValue('abc');
+  await expect(ask).toHaveValue('xyz');
+  await search.press('Escape');
+  await page.getByText('codex 답변', { exact: true }).click();
+  await page.keyboard.press('Control+b');
+  await expect(ask).not.toBeFocused();
+  await page.keyboard.type('2');
+  await expect(ask).toHaveValue('xyz2');
+});
+
+test('키보드 포커스는 현재 채팅 탭만 따라가며 대화상자에서 빠져나오지 않는다', async ({ page }) => {
+  await page.goto('/');
+  const chat = page.getByRole('button', { name: 'AI 채팅' });
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await chat.click();
+  await ask.fill('첫 탭');
+  await chat.click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.getByRole('tab', { name: /AI 채팅/ })).toHaveCount(2);
+  await expect(ask).toHaveValue('');
+  await page.keyboard.type('second');
+  await expect(ask).toHaveValue('second');
+  await page.getByRole('tab').first().click();
+  await expect(ask).toHaveValue('첫 탭');
+  await page.keyboard.type('1');
+  await expect(ask).toHaveValue('첫 탭1');
+  await page.getByRole('button', { name: '새 대화', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.type('ignored');
+  await page.keyboard.press('Escape');
+  await expect(ask).toHaveValue('첫 탭1');
+  await page.getByRole('tab').last().click();
+  await expect(ask).toHaveValue('second');
+});
+
+test('한글 조합 중에는 추천을 수락하지 않고 선택 영역과 일반 Tab 이동을 유지한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('버그 분석');
+  await ask.press('Enter');
+  const hint = page.locator('.chat-completion');
+  await expect(hint).toContainText('재현 절차');
+  await ask.evaluate(input => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, isComposing: true }));
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  });
+  await expect(ask).toHaveValue('');
+  await ask.fill('아직');
+  await ask.press('ArrowLeft');
+  await expect(hint).toHaveCount(0);
+  await ask.press('Tab');
+  await expect(ask).toHaveValue('아직');
+  await ask.fill('');
+  await ask.press('Shift+Tab');
+  await expect(ask).not.toBeFocused();
+  await expect(ask).toHaveValue('');
+  await page.getByRole('button', { name: '다음 질문 완성 (Tab)' }).click();
+  await expect(ask).toHaveValue(/재현 절차/);
+  await expect(ask).toBeFocused();
 });
 
 test('Enter 전송, 한글 조합, 모델과 추론 선택, 파일 첨부를 지원한다', async ({ page }) => {
