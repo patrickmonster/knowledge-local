@@ -467,6 +467,7 @@ impl Host {
                             | "save_todo"
                             | "move_todo"
                             | "answer_issue"
+                            | "edit_issue_message"
                             | "publish_issue_answer"
                             | "record_pr_status"
                             | "finish_task"

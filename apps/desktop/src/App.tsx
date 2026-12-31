@@ -349,7 +349,7 @@ function Workspace({ dark, settings, setSettings }: {
                     : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project.id} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
                       : route === 'graph' ? <Suspense fallback={<Loading />}><GraphView key={`${liveKey}:${nodeId ?? ''}`} projectId={project.id} startNode={nodeId} indexProject={() => void indexProject()} isIndexing={isIndexing} dark={dark} indexRevision={currentIndex?.updated_at ?? currentIndex?.indexed_at} openDocument={(id) => void navigate('documents', id)} onImport={() => void trackIndex(project.id)} /></Suspense>
                         : (route === 'rule' || route === 'prompt') ? <LibraryEntries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />
-                        : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />}
+                        : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} openRelated={(target, id) => void navigate(target, id)} />}
         </div>
       </div>
       {updates.phase === 'installing' && <UpdateProgress />}

@@ -684,6 +684,8 @@ pub(super) struct IssueList {
     area_id: Option<String>,
     todo_id: Option<String>,
     task_id: Option<String>,
+    document_id: Option<String>,
+    tag: Option<String>,
     assignee_label: Option<String>,
     query: Option<String>,
     limit: Option<usize>,
@@ -717,6 +719,7 @@ pub(super) fn list_issues(db: &Connection, input: IssueList) -> Result<Value> {
                 ("area_id", &input.area_id),
                 ("todo_id", &input.todo_id),
                 ("task_id", &input.task_id),
+                ("document_id", &input.document_id),
                 ("assignee_label", &input.assignee_label),
             ]
             .into_iter()
@@ -724,6 +727,10 @@ pub(super) fn list_issues(db: &Connection, input: IssueList) -> Result<Value> {
                 value
                     .as_deref()
                     .is_some_and(|value| link(&issue.metadata, key) != Some(value))
+            })
+            || input.tag.as_deref().is_some_and(|tag| {
+                let tag = tag.trim().to_lowercase();
+                !ids(issue.metadata.get("tags")).any(|value| value.to_lowercase() == tag)
             })
             || !query.split_whitespace().all(|word| {
                 format!(
@@ -757,6 +764,7 @@ pub(super) struct IssueMessage {
     #[serde(alias = "answer")]
     body: String,
     assignee_label: Option<String>,
+    message_id: Option<String>,
 }
 
 pub(super) fn issue_message(
@@ -774,28 +782,62 @@ pub(super) fn issue_message(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let id = uuid::Uuid::new_v4().to_string();
     let now: String = tx.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| {
         r.get(0)
     })?;
-    let message = json!({"id": id, "kind": action, "body": nonempty(&input.body,"Message")?, "author_label": input.assignee_label, "created_at": now});
+    let body = nonempty(&input.body, "Message")?;
     let mut status = None;
-    if action == "answer" {
-        ensure!(
-            !matches!(issue.status.as_str(), "closed" | "resolved"),
-            "Reopen the issue before answering"
-        );
-        if let Some(previous) = issue.metadata.get("answer").filter(|a| a.is_object()) {
-            comments.push(previous.clone());
+    let mut created_comment_id = None;
+    if action == "edit" {
+        let id = input
+            .message_id
+            .as_deref()
+            .context("Message ID is required")?;
+        let mut answer = issue.metadata.get("answer").cloned().unwrap_or_default();
+        let is_answer = answer["id"].as_str() == Some(id);
+        let message = if is_answer {
+            &mut answer
+        } else {
+            comments
+                .iter_mut()
+                .find(|comment| comment["id"].as_str() == Some(id))
+                .context("Message not found")?
+        };
+        if message["body"].as_str() != Some(body) {
+            let mut history = message["history"].as_array().cloned().unwrap_or_default();
+            history.push(json!({"body": message["body"], "replaced_at": now}));
+            message["history"] = json!(history);
+            message["body"] = json!(body);
+            message["edited_at"] = json!(now);
         }
-        updates.insert("answer".into(), message);
-        status = Some("answered".into());
+        if is_answer {
+            updates.insert("answer".into(), answer);
+        }
     } else {
-        comments.push(message);
+        let id = uuid::Uuid::new_v4().to_string();
+        let message = json!({"id": id, "kind": action, "body": body, "author_label": input.assignee_label, "created_at": now});
+        if action == "answer" {
+            ensure!(
+                issue.status != "closed"
+                    && (issue.status != "resolved"
+                        || link(&issue.metadata, "issue_kind") == Some("question")),
+                "Reopen the issue before answering"
+            );
+            if let Some(previous) = issue.metadata.get("answer").filter(|a| a.is_object()) {
+                comments.push(previous.clone());
+            }
+            updates.insert("answer".into(), message);
+            if issue.status != "resolved" {
+                status = Some("answered".into());
+            }
+        } else {
+            comments.push(message);
+            created_comment_id = Some(id);
+        }
     }
     updates.insert("comments".into(), json!(comments));
     let mut result = issue_view(patch(&tx, issue, status, updates)?)?;
-    if action == "comment" {
+    if let Some(id) = created_comment_id {
         result["created_comment_id"] = json!(id);
     }
     tx.commit()?;
@@ -810,6 +852,18 @@ pub(super) fn publish_issue(db: &mut Connection, input: ResourceId) -> Result<Va
         issue.status == "resolved",
         "Resolve the question before publishing"
     );
+    let id = write_issue_document(&tx, &issue)?;
+    let result = issue_view(patch(
+        &tx,
+        issue,
+        None,
+        Map::from_iter([("knowledge_document_id".into(), json!(id))]),
+    )?)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(super) fn write_issue_document(db: &Connection, issue: &Entry) -> Result<String> {
     let answer = issue
         .metadata
         .get("answer")
@@ -821,25 +875,26 @@ pub(super) fn publish_issue(db: &mut Connection, input: ResourceId) -> Result<Va
         issue.body
     );
     let id = link(&issue.metadata, "knowledge_document_id").filter(|id| {
-        documents::read(&tx, &issue.project_id, id).is_ok_and(|doc| doc.deleted_at.is_none())
+        documents::read(db, &issue.project_id, id).is_ok_and(|doc| {
+            doc.deleted_at.is_none()
+                && doc.metadata.get("issue_id").and_then(Value::as_str) == Some(issue.id.as_str())
+        })
     });
+    let metadata = id
+        .map(|id| documents::read(db, &issue.project_id, id))
+        .transpose()?
+        .map(|doc| doc.metadata)
+        .unwrap_or_else(|| Map::from_iter([("issue_id".into(), json!(issue.id))]));
     let mut tags = vec!["Q&A".to_owned()];
     tags.extend(ids(issue.metadata.get("tags")).map(str::to_owned));
     let doc = documents::write(
-        &tx,
+        db,
         decode(
             json!({"project_id":issue.project_id,"id":id,"kind":"reference","status":"active",
-        "title":title,"body":body,"tags":tags,"metadata":{"issue_id":issue.id}}),
+        "title":title,"body":body,"tags":tags,"metadata":metadata}),
         )?,
     )?;
-    let result = issue_view(patch(
-        &tx,
-        issue,
-        None,
-        Map::from_iter([("knowledge_document_id".into(), json!(doc.id))]),
-    )?)?;
-    tx.commit()?;
-    Ok(result)
+    Ok(doc.id)
 }
 
 #[derive(Deserialize)]

@@ -125,6 +125,7 @@ impl Store {
             | "delete_attachment"
             | "reextract_attachment" => attachments::run(&self.connection, op, decode(args)?),
             "get_design_css" => attachments::css(&self.connection, decode(args)?),
+            "list_active_rules" => library::active_rules(&self.connection, decode(args)?),
             "list_callable_triggers" => library::callable(&self.connection, decode(args)?),
             "get_task_prompt" => library::prompt(&self.connection, decode(args)?),
             "copy_rules" => library::copy_rules(&mut self.connection, decode(args)?),
@@ -193,6 +194,12 @@ impl Store {
             }
             "answer_issue" => {
                 workflow::issue_message(&mut self.connection, decode(args)?, "answer")
+            }
+            "follow_up_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "follow_up")
+            }
+            "edit_issue_message" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "edit")
             }
             "publish_issue_answer" => workflow::publish_issue(&mut self.connection, decode(args)?),
             "link_issue_todo" => workflow::link_issue(&mut self.connection, decode(args)?),

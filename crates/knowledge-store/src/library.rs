@@ -172,6 +172,80 @@ pub(super) struct PromptInput {
     arguments: BTreeMap<String, String>,
 }
 
+fn terms(value: &str) -> Vec<String> {
+    value
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let stem = [
+                "해주세요",
+                "해줘",
+                "하기",
+                "에서",
+                "으로",
+                "를",
+                "을",
+                "이",
+                "가",
+                "는",
+                "은",
+                "의",
+                "로",
+            ]
+            .iter()
+            .find_map(|suffix| {
+                word.strip_suffix(suffix)
+                    .filter(|stem| stem.chars().count() >= 2)
+            })
+            .unwrap_or(word);
+            match stem {
+                "점검" | "검사" => "확인".into(),
+                _ => stem.to_lowercase(),
+            }
+        })
+        .collect()
+}
+
+fn match_score(request: &str, request_terms: &[String], alias: &str) -> u8 {
+    let alias_key = normalized(alias);
+    if alias_key.is_empty() {
+        return 0;
+    }
+    if request == alias_key {
+        return 3;
+    }
+    let alias_terms = terms(alias);
+    if request_terms
+        .windows(alias_terms.len())
+        .any(|words| words == alias_terms)
+    {
+        return 2;
+    }
+    // Reordered or separated keywords must each occur, including repeated words.
+    if alias_terms.len() >= 2
+        && alias_terms.iter().all(|word| {
+            request_terms
+                .iter()
+                .filter(|candidate| *candidate == word)
+                .count()
+                >= alias_terms
+                    .iter()
+                    .filter(|candidate| *candidate == word)
+                    .count()
+        })
+    {
+        return 1;
+    }
+    // Preserve Korean aliases typed without spaces inside a longer request.
+    if alias_key.chars().count() >= 4
+        && alias_key.chars().all(|c| ('가'..='힣').contains(&c))
+        && request.contains(&alias_key)
+    {
+        return 1;
+    }
+    0
+}
+
 pub(super) fn prompt(connection: &Connection, input: PromptInput) -> Result<Value> {
     ensure!(
         [
@@ -185,29 +259,44 @@ pub(super) fn prompt(connection: &Connection, input: PromptInput) -> Result<Valu
             == 1,
         "Choose a prompt ID, name or natural-language request"
     );
-    let request = normalized(input.request.as_deref().unwrap_or_default());
-    let mut candidates = active(connection, &input.project_id)?
+    let raw_request = input.request.as_deref().unwrap_or_default();
+    ensure!(
+        raw_request.chars().count() <= 1000,
+        "Use up to 1000 characters for the request"
+    );
+    let request = normalized(raw_request);
+    let request_terms = terms(raw_request);
+    let scored: Vec<_> = active(connection, &input.project_id)?
         .into_iter()
-        .filter(|entry| {
-            if let Some(id) = &input.id {
-                return &entry.id == id;
-            }
-            let info = summary(entry);
+        .filter_map(|entry| {
+            let info = summary(&entry);
             let name = info["name"].as_str().unwrap_or_default();
-            if let Some(wanted) = &input.name {
-                return name == wanted;
-            }
-            std::iter::once(name)
-                .chain(
-                    info["triggers"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str),
-                )
-                .map(normalized)
-                .any(|alias| !alias.is_empty() && request.contains(&alias))
-        });
+            let score = if let Some(id) = &input.id {
+                u8::from(&entry.id == id)
+            } else if let Some(wanted) = &input.name {
+                u8::from(name == wanted)
+            } else {
+                [name, &entry.title]
+                    .into_iter()
+                    .chain(
+                        info["triggers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str),
+                    )
+                    .map(|alias| match_score(&request, &request_terms, alias))
+                    .max()
+                    .unwrap_or(0)
+            };
+            (score > 0).then_some((score, entry))
+        })
+        .collect();
+    let best = scored.iter().map(|(score, _)| *score).max().unwrap_or(0);
+    let mut candidates = scored
+        .into_iter()
+        .filter(|(score, _)| *score == best)
+        .map(|(_, entry)| entry);
     let Some(entry) = candidates.next() else {
         ensure!(input.request.is_some(), "Active prompt not found");
         return Ok(json!({"matched": false}));
@@ -255,6 +344,19 @@ pub(super) fn prompt(connection: &Connection, input: PromptInput) -> Result<Valu
     Ok(response)
 }
 
+pub(super) fn active_rules(connection: &Connection, input: ProjectId) -> Result<Value> {
+    require_project(connection, &input.project_id)?;
+    let mut statement = connection.prepare(&format!(
+        "{} WHERE project_id = ?1 AND kind = 'rule' AND status = 'active'
+         AND json_extract(metadata, '$.enabled') IS NOT 0 ORDER BY updated_at DESC, id",
+        entries::SELECT_ENTRY
+    ))?;
+    let rules = statement
+        .query_map([input.project_id], entries::entry)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    super::encode(rules)
+}
+
 #[derive(Deserialize)]
 pub(super) struct CopyInput {
     project_id: String,
@@ -274,7 +376,7 @@ pub(super) fn copy_rules(connection: &mut Connection, input: CopyInput) -> Resul
     let rules = {
         let mut statement = tx.prepare(&format!(
             "{} WHERE project_id = ?1 AND kind = 'rule'
-            AND (?2 IS NULL OR metadata ->> '$.category' = ?2) ORDER BY id",
+            AND (?2 IS NULL OR COALESCE(NULLIF(metadata ->> '$.category', ''), 'other') = ?2) ORDER BY id",
             entries::SELECT_ENTRY
         ))?;
         statement
@@ -282,13 +384,21 @@ pub(super) fn copy_rules(connection: &mut Connection, input: CopyInput) -> Resul
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let mut copied = Vec::new();
-    for rule in rules {
+    for mut rule in rules {
         if input
             .ids
             .as_ref()
             .is_some_and(|ids| !ids.contains(&rule.id))
         {
             continue;
+        }
+        if rule.metadata.get("category").is_none_or(|category| {
+            category.is_null()
+                || category
+                    .as_str()
+                    .is_some_and(|value| value.trim().is_empty())
+        }) {
+            rule.metadata.insert("category".into(), json!("other"));
         }
         let duplicate: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM entries WHERE project_id = ?1
