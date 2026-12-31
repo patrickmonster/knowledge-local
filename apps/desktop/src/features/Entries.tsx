@@ -5,8 +5,10 @@ import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirt
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 import { useLanguage } from '../i18n';
 import { ProjectReferences, TaskProjects } from './TaskProjects';
+import { useTabSession } from '../tabSession';
+import { TodoBoard } from './workflow/TodoBoard';
 import { icons } from '../navigation';
-import { IssueConversation, TaskActions, TaskCleanup, TaskTodoSelect, TodoBoard, type TodoView, WorkflowFields, lines, todoStatuses, useWorkflowLanguage } from './workflow/Workflow';
+import { IssueConversation, TaskActions, TaskCleanup, TaskTodoSelect, type TodoView, WorkflowFields, lines, todoStatuses, useWorkflowLanguage } from './workflow/Workflow';
 
 type Draft = { title: string; body: string; status: string; branch: string; paths: string; todoId: string; related: string[]; metadata: Record<string, unknown> };
 const defaultStatus: Record<EntryKind, string> = {
@@ -18,13 +20,13 @@ const allowedStatuses: Record<EntryKind, string[]> = {
   issue: ['open', 'in_progress', 'blocked', 'resolved', 'closed'], decision: ['draft', 'active', 'deprecated', 'archived'], task: [],
 };
 
-function makeDraft(kind: EntryKind, value?: Entry): Draft {
+function makeDraft(kind: EntryKind, value?: Entry, initialStatus?: string): Draft {
   return {
-    title: value?.title ?? '', body: value?.body ?? '', status: value?.status ?? defaultStatus[kind], branch: '', paths: '', todoId: '', related: [], metadata: value?.metadata ?? (kind === 'issue' ? { issue_kind: 'question' } : {}),
+    title: value?.title ?? '', body: value?.body ?? '', status: value?.status ?? initialStatus ?? defaultStatus[kind], branch: '', paths: '', todoId: '', related: [], metadata: value?.metadata ?? (kind === 'issue' ? { issue_kind: 'question' } : {}),
   };
 }
 
-type OpenRelated = (target: 'documents' | 'task' | 'todo', id: string) => void;
+type OpenRelated = (target: 'documents' | 'task' | 'todo' | 'issue', id: string) => void;
 
 export function Entries({ projectId, kind, openId, openRelated }: { projectId: string; kind: EntryKind; openId?: string; openRelated?: OpenRelated }) {
   const { t, date } = useLanguage();
@@ -32,28 +34,29 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
   const w = useWorkflowLanguage();
   const [selection, setSelection] = useState(openId);
   const [filter, setFilter] = useState('');
-  const [todoView, setTodoView] = useState<TodoView>('list');
-  const [resolution, setResolution] = useState('');
+  const session = useTabSession();
+  const todo = kind === 'todo';
+  const [todoView, setTodoView] = useState<TodoView>(session?.snapshot.todoView ?? 'list');
+  const [newStatus, setNewStatus] = useState(defaultStatus.todo);
+  useEffect(() => {
+    session?.remember({ record: selection === 'new' ? undefined : selection, todoView: todo ? todoView : undefined });
+  }, [session, selection, todo, todoView]);
   const [issueKind, setIssueKind] = useState('');
   const [changes, setChanges] = useState(false);
   const [mobileEditor, setMobileEditor] = useState(Boolean(openId));
   const read = useCallback(() => {
-    if (kind === 'todo') return dispatch('list_todos', {
-      project_id: projectId,
-      status: todoView === 'completed' ? 'completed' : todoView === 'board' ? 'all' : 'active',
-      resolution: todoView === 'completed' ? resolution || undefined : undefined,
-    });
+    if (kind === 'todo') return Promise.all(['active', 'completed'].map(status =>
+      dispatch('list_todos', { project_id: projectId, status, limit: 1000 }))).then(groups => groups.flat());
     if (kind === 'issue') return dispatch('list_issues', { project_id: projectId, status: 'all' });
     // Generic task entries remain visible alongside runs.
     return dispatch('list_entries', { project_id: projectId, kind });
-  }, [projectId, kind, todoView, resolution]);
+  }, [projectId, kind]);
   const entries = useResource(read);
-  const shown = (entries.value ?? []).filter((item) =>
+  const shown = todo ? [] : (entries.value ?? []).filter((item) =>
     (kind !== 'issue' || !issueKind || (item.metadata?.issue_kind ?? 'issue') === issueKind) &&
-    (kind !== 'todo' || todoView === 'board' || (item.status === 'completed') === (todoView === 'completed')) &&
     [item.title, item.body, w(item.status), String(item.metadata?.category ?? ''), String(item.metadata?.tags ?? ''), String(item.metadata?.resolution_note ?? '')]
       .some((text) => text?.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())));
-  const selected = selection ?? shown[0]?.id;
+  const selected = selection ?? (todo ? undefined : shown[0]?.id);
   const listed = entries.value?.find((item) => item.id === selected);
   // 품질 보고서에서 목록 범위 밖의 기술 결정을 열 수 있다.
   const needsDirect = Boolean(selected && selected !== 'new' && !listed && (kind === 'todo' || selected === openId));
@@ -64,8 +67,10 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
   const Icon = icons[kind];
   useDirty(changes);
 
-  const choose = async (id: string) => {
+  const choose = async (id: string, status = defaultStatus.todo) => {
     if (id !== selected && changes && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
+    if (id === 'new' && selected === 'new') return;
+    setNewStatus(status);
     setSelection(id);
     setMobileEditor(true);
   };
@@ -75,16 +80,19 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
     setChanges(false);
     change();
   };
+  const back = () => {
+    if (!todo) { setMobileEditor(false); return; }
+    void changeListScope(() => setMobileEditor(false));
+  };
   useWorkspaceKey('n', () => void choose('new'));
   return <section className={`records entry-records ${kind === 'todo' ? 'workflow-records' : ''} ${mobileEditor ? 'mobile-editor' : ''}`}>
-    <div className="record-list">
+    <div className="record-list" inert={todo && mobileEditor}>
       {kind === 'todo' ? <>
         {entries.error && <ErrorText error={entries.error} onRetry={entries.refresh} />}
         {entries.loading && <Loading />}
-        <TodoBoard projectId={projectId} items={shown} selected={selected} choose={choose} refresh={entries.refresh}
-          view={todoView} setView={(view) => { if (view !== todoView) void changeListScope(() => setTodoView(view)); }}
-          resolution={resolution} setResolution={(value) => { if (value !== resolution) void changeListScope(() => setResolution(value)); }}
-          filter={filter} setFilter={setFilter} create={() => void choose('new')} />
+        <TodoBoard projectId={projectId} items={entries.value ?? []} choose={choose} refresh={entries.refresh}
+          view={todoView} setView={setTodoView} create={status => void choose('new', status)}
+          openIssue={id => openRelated?.('issue', id)} />
       </> : <>
       <div className="list-head">
         <div className="list-heading"><h1>{t(kind)}</h1>
@@ -108,8 +116,9 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
         </button>)}
       </div></>}
     </div>
-    {selected === 'new' || current ? <EntryEditor key={kind === 'todo' ? `${todoView}:${resolution}:${selected}` : selected} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
-      onDirty={setChanges} back={() => setMobileEditor(false)} onChange={(item) => {
+    {todo && mobileEditor && <button className="todo-scrim" aria-label={t('close')} onClick={back} />}
+    {selected === 'new' || current ? <EntryEditor key={selected} initialStatus={todo ? newStatus : undefined} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
+      onDirty={setChanges} back={back} onChange={(item) => {
         entries.setValue((previous) => [item, ...(previous ?? []).filter((entry) => entry.id !== item.id)]);
         setSelection(item.id);
         if (kind === "todo") entries.refresh();
@@ -119,22 +128,26 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
         setSelection(undefined);
         setMobileEditor(false);
         notice(t('deleted'));
-      }} /> : needsDirect && (direct.loading || direct.error) ? <div className="record-loading">
-        <button className="text-button mobile-back" onClick={() => setMobileEditor(false)}>‹ {t('back')}</button>
-        {direct.loading ? <Loading /> : <ErrorText error={direct.error} onRetry={direct.refresh} />}
-      </div> : <Empty icon={Icon} title={t('selectEntry')} action={<button className="button secondary" onClick={() => void choose('new')}><Plus size={16} />{t(kind === 'task' ? 'createTask' : 'newEntry')}</button>} />}
+      }} /> : needsDirect ? <div className="record-loading">
+        <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
+        {direct.loading ? <Loading /> : <ErrorText error={direct.error || t('noResults')} onRetry={direct.refresh} />}
+      </div> : todo ? null : <Empty icon={Icon} title={t('selectEntry')} action={<button className="button secondary" onClick={() => void choose('new')}><Plus size={16} />{t(kind === 'task' ? 'createTask' : 'newEntry')}</button>} />}
   </section>;
 }
 
-function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete, openRelated }: {
-  projectId: string; kind: EntryKind; entry?: TaskEntry; openRelated?: OpenRelated; onDirty: (dirty: boolean) => void; back: () => void;
+function EntryEditor({ projectId, kind, initialStatus, entry, onDirty, back, onChange, onDelete, openRelated }: {
+  projectId: string; kind: EntryKind; initialStatus?: string; entry?: TaskEntry; openRelated?: OpenRelated; onDirty: (dirty: boolean) => void; back: () => void;
   onChange: (entry: TaskEntry) => void; onDelete: (id: string) => void;
 }) {
   const { t, date } = useLanguage();
   const { confirm } = useActions();
   const text = useKnowledgeLanguage();
   const w = useWorkflowLanguage();
-  const [draft, setDraft] = useState(() => makeDraft(kind, entry));
+  const [draft, setDraft] = useState(() => makeDraft(kind, entry, initialStatus));
+  const backButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (kind === 'todo' && entry?.id) backButton.current?.focus();
+  }, [kind, entry?.id]);
   const [preview, setPreview] = useState(Boolean(entry));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -162,7 +175,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
   const task = kind === 'task';
   const taskOpen = entry && !context?.finished_at && ['active', 'open', 'in_progress', 'running', 'blocked'].includes(context?.status ?? entry.status);
   const sessionChanged = Boolean(context?.session_id && session !== context.session_id);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(makeDraft(kind, base));
+  const dirty = JSON.stringify(draft) !== JSON.stringify(makeDraft(kind, base, initialStatus));
   // 편집하지 않은 화면은 에이전트의 수정을 바로 보여준다. 편집 중이면 저장할 때 충돌을 알린다.
   useEffect(() => {
     if (!entry || !base || entry.revision === base.revision || dirty) return;
@@ -249,9 +262,11 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
     });
   };
 
-  return <div className="document-editor entry-editor">
+  return <div className="document-editor entry-editor" onKeyDown={event => {
+    if (kind === 'todo' && event.key === 'Escape' && !pending && !document.querySelector('dialog[open]')) back();
+  }}>
     <header className="editor-toolbar">
-      <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
+      <button ref={backButton} className="text-button mobile-back" onClick={back} disabled={pending}>‹ {t('back')}</button>
       <div className="segmented">
         <button aria-pressed={!preview} onClick={() => setPreview(false)}>{t('edit')}</button>
         <button aria-pressed={preview} onClick={() => setPreview(true)}>{t('preview')}</button>

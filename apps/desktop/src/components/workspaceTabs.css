@@ -1,0 +1,23 @@
+.workspace-tabs {
+  display: flex; align-items: center; flex: none; gap: 6px; padding: 4px 12px 0 8px;
+  border-bottom: 1px solid var(--border); background: var(--sidebar);
+}
+.workspace-tab-list { display: flex; min-width: 0; gap: 3px; overflow-x: auto; scrollbar-width: thin; }
+.workspace-tab {
+  display: flex; align-items: center; min-width: 108px; max-width: 208px; padding-right: 4px;
+  border: 1px solid transparent; border-bottom: 0; border-radius: 7px 7px 0 0; color: var(--muted);
+}
+.workspace-tab:hover { background: var(--soft); }
+.workspace-tab[data-active="true"] { background: var(--surface); border-color: var(--border); color: var(--accent-strong); box-shadow: inset 0 2px var(--accent); }
+.workspace-tab [role="tab"] {
+  display: flex; align-items: center; flex: 1; gap: 6px; min-width: 0; padding: 0 7px 0 10px;
+  height: 33px; font-size: 12px; font-weight: 550; border: 0; background: transparent; outline-offset: -3px;
+}
+.workspace-tab [role="tab"] span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-tab i { flex: none; width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
+.workspace-tabs > .icon-button { margin-bottom: 4px; flex: none; }
+.workspace-tab-count { margin: 0 0 4px auto; font-size: 11px; color: var(--quiet); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.workspace-panels { position: relative; flex: 1; min-height: 0; display: flex; }
+.view-root[hidden] { display: none; }
+/* 숨긴 그래프도 같은 크기를 유지해 캔버스가 0으로 리사이즈되지 않도록 한다. */
+.view-root[aria-hidden="true"]:not([hidden]) { position: absolute; inset: 0; visibility: hidden; }

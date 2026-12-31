@@ -64,6 +64,7 @@ export type StructuredTaskDocument = { kind: string; title: string; body: string
 export type Settings = {
   language?: Language;
   theme?: Theme;
+  tab_limit?: number;
   custom_menus?: CustomMenu[];
   search_log_queries?: boolean;
   backup_interval_hours?: number;

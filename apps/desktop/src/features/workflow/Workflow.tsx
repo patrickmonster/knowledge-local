@@ -1,5 +1,5 @@
 import { Attachments } from '../Attachments';
-import { useCallback, useState, type DragEvent } from 'react';
+import { useCallback, useState } from 'react';
 import { dispatch, errorMessage, type Entry, type TaskEntry } from '../../api';
 import { ErrorText, Markdown, useActions, useResource } from '../../components/ui';
 import { useLanguage } from '../../i18n';
@@ -9,14 +9,14 @@ export const todoStatuses = ['not_started', 'in_progress', 'in_review', 'checkli
 type RecordArg = { project_id: string; id: string; revision?: number };
 type WorkArea = { id: string; name: string; description: string; assignee_label: string };
 export type TodoView = 'list' | 'board' | 'timeline' | 'completed';
-type WorkflowEntry = Entry & {
+export type WorkflowEntry = Entry & {
   session_id?: string | null; stale?: boolean; idle_days?: number; issue_count?: number; blocking_issues?: number;
   parent_title?: string; subtask_count?: number; subtasks_completed?: number; open_blocker_count?: number;
 };
 type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment' | 'follow_up'; author_label?: string; created_at: string; edited_at?: string; history?: { body: string; replaced_at: string }[] };
 declare module '../../api' {
   interface Operations {
-    list_todos: [{ project_id: string; status?: string; resolution?: string }, WorkflowEntry[]];
+    list_todos: [{ project_id: string; status?: string; resolution?: string; limit?: number }, WorkflowEntry[]];
     list_issues: [{ project_id: string; status?: string }, Entry[]];
     list_task_runs: [{ project_id: string; status?: string }, TaskEntry[]];
     move_todo: [RecordArg & { status?: string; priority?: string; before_id?: string }, WorkflowEntry];
@@ -120,101 +120,6 @@ type Label = keyof typeof labels;
 export function useWorkflowLanguage() {
   const { language, known } = useLanguage();
   return (key: string) => Object.hasOwn(labels, key) ? labels[key as Label][language === 'ko' ? 0 : 1] : known(key);
-}
-
-export function TodoBoard({ projectId, items, selected, choose, refresh, filter, setFilter, create, view, setView, resolution, setResolution }: {
-  projectId: string; items: WorkflowEntry[]; selected?: string; choose: (id: string) => Promise<void>;
-  refresh: () => void; filter: string; setFilter: (s: string) => void; create: () => void;
-  view: TodoView; setView: (view: TodoView) => void; resolution: string; setResolution: (resolution: string) => void;
-}) {
-  const w = useWorkflowLanguage();
-  const { t, date } = useLanguage();
-  const [dragging, setDragging] = useState<string>();
-  const [error, setError] = useState('');
-  const [stale, setStale] = useState(false);
-  const completed = view === 'completed';
-  const lanes = completed ? ['completed']
-    : view === 'board' ? todoStatuses
-    : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea'];
-  const displayed = completed ? items.filter((item) => !resolution || (item.metadata?.resolution ?? 'done') === resolution)
-    : stale ? items.filter((item) => item.stale) : items;
-  const today = new Date().toISOString().slice(0, 10);
-  const day = 86400000;
-  const dateNumber = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
-  const [weekOffset, setWeekOffset] = useState(0);
-  const timelineStart = Date.parse(today) + (weekOffset * 7 - 7) * day;
-  const days = 56;
-  const stop = (event: DragEvent) => { if (dragging) event.preventDefault(); };
-  const drop = async (event: DragEvent, status: string, before?: WorkflowEntry) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const item = items.find(({ id }) => id === dragging);
-    setDragging(undefined);
-    if (!item || item.id === before?.id) return;
-    setError('');
-    try {
-      await dispatch('move_todo', { project_id: projectId, id: item.id, revision: item.revision, status: item.status === status ? undefined : status,
-        before_id: before?.id, priority: typeof before?.metadata?.priority === 'string' ? before.metadata.priority : before ? 'medium' : undefined });
-      refresh();
-    } catch (reason) { setError(errorMessage(reason)); }
-  };
-
-  return <div className={`workflow-todos workflow-${view}`}>
-    <div className="workflow-board-controls">
-      <div className="list-heading"><h1>{t('todo')}</h1><button className="button primary compact" onClick={create}>{t('newEntry')}</button></div>
-      <div className="segmented">{(['list', 'board', 'timeline', 'completed'] as const).map((mode) => <button key={mode} aria-pressed={view === mode} onClick={() => setView(mode)}>{w(mode)}</button>)}</div>
-      <input aria-label={t('filterEntries')} placeholder={t('filterEntries')} value={filter} onChange={(event) => setFilter(event.target.value)} />
-      {completed ? <select aria-label={w('resolution')} value={resolution} onChange={(event) => setResolution(event.target.value)}>
-        <option value="">{w('allResolutions')}</option>
-        <option value="done">{w('done')}</option>
-        <option value="dropped">{w('dropped')}</option>
-      </select> : <label><input type="checkbox" checked={stale} onChange={(event) => setStale(event.target.checked)} /> {w('staleOnly')}</label>}
-      {view === 'timeline' && <div className="workflow-timeline-controls">
-        <button className="text-button" aria-label="− 4 weeks" onClick={() => setWeekOffset(weekOffset - 4)}>‹</button>
-        <button className="text-button" onClick={() => setWeekOffset(0)}>{date(new Date(timelineStart).toISOString().slice(0, 10))}</button>
-        <button className="text-button" aria-label="+ 4 weeks" onClick={() => setWeekOffset(weekOffset + 4)}>›</button>
-      </div>}
-      <ErrorText error={error} />
-    </div>
-    <div className="workflow-lanes">
-      {lanes.map((status) => {
-        const lane = displayed.filter((item) => item.status === status);
-        return <section className="workflow-lane" key={status} onDragOver={completed ? undefined : stop} onDrop={completed ? undefined : (event) => void drop(event, status)}>
-          <h2>{w(status)} <small>{lane.length}</small></h2>
-          {completed && !lane.length && <p className="list-empty">{w('noCompleted')}</p>}
-          {lane.map((item) => {
-            const metadata = item.metadata ?? {};
-            const start = dateNumber(metadata.start_date);
-            const end = dateNumber(metadata.due_date);
-            const from = Number.isFinite(start) ? start : end;
-            const to = Number.isFinite(end) ? end : start;
-            const left = Math.max(0, (from - timelineStart) / day);
-            const right = Math.min(days, (to - timelineStart) / day + 1);
-            return <button type="button" className="workflow-card" key={item.id} aria-current={item.id === selected} draggable={!completed}
-              onDragStart={(event) => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; setDragging(item.id); }}
-              onDragEnd={() => setDragging(undefined)} onDragOver={stop} onDrop={(event) => void drop(event, status, item)} onClick={() => void choose(item.id)}>
-              {item.parent_title && <small>↳ {item.parent_title}</small>}
-              <strong className={metadata.resolution === 'dropped' ? 'workflow-discarded' : ''}>{item.title}</strong>
-              <small>{[w(String(metadata.priority ?? 'medium')), metadata.category, metadata.branch,
-                item.stale ? `${w('stale')} · ${item.idle_days}d` : '',
-                item.issue_count ? `${w('issue')} ${item.issue_count}` : '',
-                item.blocking_issues ? `${w('blocking')} ${item.blocking_issues}` : '',
-                item.subtask_count ? `${w('subtask')} ${item.subtasks_completed}/${item.subtask_count}` : '',
-                item.open_blocker_count ? `${w('blocked_by')} ${item.open_blocker_count}` : '',
-                item.status === 'completed' ? w(String(metadata.resolution ?? 'done')) : '',
-                item.status === 'completed' ? metadata.resolution_note : '',
-                completed && typeof metadata.completed_at === 'string' ? date(metadata.completed_at) : ''].filter(Boolean).join(' · ')}</small>
-              {typeof metadata.progress === 'number' && <progress max={100} value={metadata.progress} aria-label={w('progress')} />}
-              {view === 'timeline' && <div className="workflow-timeline-track">
-                {right > left ? <span className="workflow-timeline-bar" style={{ left: `${left / days * 100}%`, width: `${(right - left) / days * 100}%` }} />
-                  : <small>{Number.isFinite(from) ? String(metadata.start_date || metadata.due_date) : w('unscheduled')}</small>}
-              </div>}
-            </button>;
-          })}
-        </section>;
-      })}
-    </div>
-  </div>;
 }
 
 type Metadata = Record<string, unknown>;

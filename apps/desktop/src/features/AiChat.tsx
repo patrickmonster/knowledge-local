@@ -1,3 +1,4 @@
+import { useTabSession } from '../tabSession';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit } from '../api';
@@ -139,6 +140,8 @@ function Conversation({ initial, project, available, settings }: {
   const { t, known, date } = useLanguage();
   const [chats, setChats] = useState(initial.chats);
   const [active, setActive] = useState(initial.recent);
+  const session = useTabSession();
+  useEffect(() => { session?.remember({ chatId: active?.id }); }, [session, active?.id]);
   const [selected, setSelected] = useState<AiId>();
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
@@ -421,15 +424,18 @@ function Conversation({ initial, project, available, settings }: {
 
 export function AiChat({ project, settings, target }: { project?: Project; target?: ChatHit; settings: () => void }) {
   const status = useResource(readProviders);
+  const session = useTabSession();
+  const [restored] = useState(session?.snapshot.chatId);
   const readHistory = useCallback(async () => {
     const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
     if (project?.id) chats.push(...await dispatch('list_ai_chats', { project_id: null }));
     const scope = project?.id ?? null;
-    const live = currentJobs().find(item => target ? item.chat.id === target.id : item.chat.project_id === scope);
-    const recent = live?.chat ?? chats.find(chat => target ? chat.id === target.id : chat.project_id === scope);
+    const preferred = target?.id ?? restored;
+    const live = currentJobs().find(item => preferred ? item.chat.id === preferred : item.chat.project_id === scope);
+    const recent = live?.chat ?? chats.find(chat => chat.id === preferred) ?? chats.find(chat => chat.project_id === scope);
     const turns = live?.turns ?? (recent ? await dispatch('get_ai_chat', recent) : []);
     return { chats, recent, turns, target };
-  }, [project?.id, target]);
+  }, [project?.id, restored, target]);
   const records = useResource(readHistory);
   const available = status.value?.filter(usable).sort((a, b) => Number(b.state === 'aiReady') - Number(a.state === 'aiReady')) ?? [];
   return <main className="ai-page content-container">

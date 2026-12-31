@@ -6,6 +6,7 @@ import { ErrorText, Loading, useActions, useResource } from '../components/ui';
 import { Updates, type useUpdates } from './Updates';
 import { AiConnections } from './AiConnections';
 import { OAuthSettings } from './OAuth';
+import { tabLimit, workspaceShortcuts } from '../workspaceTabs';
 import { useLanguage } from '../i18n';
 import { clientFiles, mcpConfig, type Client, type Transport } from './mcp-config';
 
@@ -33,14 +34,19 @@ async function copyText(value: string) {
   }
 }
 
-export function Settings({ settings, onSettings, onRestore, updates }: {
+export function Settings({ settings, onSettings, onRestore, guardRestore, updates }: {
   updates: ReturnType<typeof useUpdates>;
+  guardRestore: () => Promise<boolean>;
   settings: UserSettings; onSettings: (settings: UserSettings) => void; onRestore: () => Promise<void>;
 }) {
   const { t, date, language } = useLanguage();
   const { confirm, notice } = useActions();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const limit = tabLimit(settings.tab_limit);
+  const [tabs, setTabs] = useState(String(limit));
+  useEffect(() => setTabs(String(limit)), [limit]);
+  const validTabs = Number.isSafeInteger(Number(tabs)) && Number(tabs) >= 1;
   const [retention, setRetention] = useState(settings.backup_retention?.toString() ?? '');
   useEffect(() => setRetention(settings.backup_retention?.toString() ?? ''), [settings.backup_retention]);
   const intervals = [...new Set([0, 6, 12, 24, 48, 168, settings.backup_interval_hours ?? 0])].sort((first, second) => first - second);
@@ -87,6 +93,7 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
   };
   const restore = async (name: string) => {
     if (!await confirm({ title: t('backupConfirm'), description: name, action: t('restore'), danger: true })) return;
+    if (!await guardRestore()) return;
     void run('restore', async () => {
       clearChatJobs();
       await dispatch('restore_backup', { name });
@@ -126,6 +133,17 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
           {(['system', 'light', 'dark'] as const).map((theme) => <button key={theme} disabled={Boolean(busy)} aria-pressed={(settings.theme ?? 'system') === theme} onClick={() => update({ theme: theme as Theme })}>{t(theme)}</button>)}
         </div>
       </div>
+      <form className="setting-row wrap" onSubmit={event => {
+        event.preventDefault();
+        if (validTabs) update({ tab_limit: Number(tabs) }, true);
+      }}>
+        <label className="setting-row-text" htmlFor="tab-limit"><strong>{t('tabLimit')}</strong><small>{t('tabLimitHint')}</small></label>
+        <div className="button-row">
+          <input id="tab-limit" aria-label={t('tabLimit')} className="number-input" type="number" required min={1} step={1}
+            value={tabs} onChange={event => setTabs(event.target.value)} />
+          <button className="button secondary compact" disabled={Boolean(busy) || !validTabs || Number(tabs) === limit}>{t('save')}</button>
+        </div>
+      </form>
       <div className="setting-row"><span>{t('autostart')}</span>
         {autostart.loading && <Loading />}
         <ErrorText error={autostart.error} onRetry={autostart.refresh} />
@@ -190,7 +208,7 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
     </section>
     <section className="settings-card">
       <h2><Keyboard size={18} />{t('shortcuts')}</h2>
-      {([['K', 'keyboardSearch'], ['N', 'keyboardNew'], ['S', 'keyboardSave']] as const).map(([letter, label]) =>
+      {workspaceShortcuts.map(([letter, label]) =>
         <div className="setting-row" key={letter}><span>{t(label)}</span><span className="key-combo"><kbd>{key}</kbd><kbd>{letter}</kbd></span></div>)}
     </section>
   </main></div>;
