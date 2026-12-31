@@ -49,6 +49,7 @@ jobs:
           persist-credentials: false
       - run: npm ci --ignore-scripts
       - run: bash scripts/test-release.sh
+      - run: bash scripts/test-package-dmg.sh
 
   desktop:
     needs: merge
