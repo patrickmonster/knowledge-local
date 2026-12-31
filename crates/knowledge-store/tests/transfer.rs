@@ -77,3 +77,20 @@ fn github_import_skips_pulls_and_duplicates() -> Result<()> {
     assert_eq!(db.call("ingest_github_issues", input)?["skipped"], 1);
     Ok(())
 }
+
+#[test]
+fn early_document_only_exports_are_repeatable() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut db = Store::open(root.path())?;
+    let project = db.call("register_project", json!({"name":"Legacy","path":"/test"}))?;
+    let input = json!({"project_id":project["id"],"merge":true,"data":{
+        "format":"knowledge-document-export-v1","captured_date":"2026-11-14",
+        "documents":[{"kind":"brief","status":"active","title":"최초 기획","tags":["초기"],"content":"이전 자료"}]
+    }});
+    assert_eq!(
+        db.call("import_project", input.clone())?["document_count"],
+        1
+    );
+    assert_eq!(db.call("import_project", input)?["skipped"], 1);
+    Ok(())
+}

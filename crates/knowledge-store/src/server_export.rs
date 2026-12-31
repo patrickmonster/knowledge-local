@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 fn date(v: &Value) -> Result<String> {
     let raw = v.as_str().context("내보낸 기록의 날짜가 없습니다")?;
@@ -94,7 +96,34 @@ fn entry(row: &Value, kind: &str) -> Result<Value> {
     }]}))
 }
 
+// Early document-only exports have neither source IDs nor revision timestamps.
+// Use the captured calendar day and a stable content ID so a retry maps to the same document.
+fn legacy(mut data: Value) -> Result<Value> {
+    let day = data["captured_date"]
+        .as_str()
+        .context("문서 내보내기 날짜 누락")?;
+    let date = format!("{day}T00:00:00Z");
+    let project = data["target_project_slug"].clone();
+    let docs = data["documents"].as_array_mut().context("문서 목록 누락")?;
+    for (index, doc) in docs.iter_mut().enumerate() {
+        ensure!(doc.is_object(), "문서 형식 오류");
+        let digest = Sha256::digest(serde_json::to_vec(&(&project, index, &doc))?);
+        doc["id"] = json!(Uuid::from_slice(&digest[..16])?.to_string());
+        doc["created_at"] = json!(date);
+        doc["updated_at"] = json!(date);
+        doc["revision"] = json!(1);
+    }
+    data["format"] = json!("knowledge-base-export");
+    data["version"] = json!(1);
+    Ok(data)
+}
+
 pub(super) fn convert(data: Value) -> Result<Value> {
+    let data = if data["format"] == "knowledge-document-export-v1" {
+        legacy(data)?
+    } else {
+        data
+    };
     if data["format"] != "knowledge-base-export" {
         return Ok(data);
     }
