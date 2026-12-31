@@ -544,6 +544,9 @@ button.stat-card:hover { border-color: var(--accent-line); }
 .ai-question details { font-size: 12px; margin-top: 6px; }
 .ai-question summary { cursor: pointer; font-weight: 600; }
 .ai-question details p { max-height: 180px; overflow: auto; }
+.ai-question > .button, .ai-compose > .button { margin-top: 8px; }
+.skill-import.modal { width: min(600px, calc(100vw - 24px)); }
+.skill-import .modal-actions { flex-wrap: wrap; }
 
 @media (max-width: 820px) {
   .ai-page { grid-template-columns: minmax(0, 1fr); padding: 12px 11px; }

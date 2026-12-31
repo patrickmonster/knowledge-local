@@ -8,6 +8,7 @@ import { ProjectReferences, TaskProjects } from './TaskProjects';
 import { useTabSession } from '../tabSession';
 import { TodoBoard } from './workflow/TodoBoard';
 import { RequestSuggestions } from './RequestSuggestions';
+import { ImportSkillButton } from './SkillImport';
 import { icons } from '../navigation';
 import { IssueConversation, TaskActions, TaskCleanup, TaskTodoSelect, type TodoView, WorkflowFields, lines, todoStatuses, useWorkflowLanguage } from './workflow/Workflow';
 
@@ -105,6 +106,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
           <button className="icon-button accent-button" title={t(kind === 'task' ? 'createTask' : 'newEntry')} aria-label={t(kind === 'task' ? 'createTask' : 'newEntry')}
             onClick={() => void choose('new')}><Plus size={19} /></button></div>
         <Filter value={filter} onChange={setFilter} label={t('filterEntries')} icon={ListFilter} />
+        {kind === 'skill' && <ImportSkillButton projectId={projectId} />}
         {kind === 'issue' && <select aria-label={w('issue_kind')} value={issueKind} onChange={(event) => { const next = event.target.value; void changeListScope(() => setIssueKind(next)); }}>
           <option value="">{w('allIssueKinds')}</option>
           <option value="question">{w('question')}</option>

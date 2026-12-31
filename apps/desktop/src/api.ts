@@ -127,7 +127,7 @@ export type Approval = { id: string; name: string; code: string; redirect_uri: s
 type ProjectArg = { project_id: string };
 type RecordArg = ProjectArg & { id: string; revision?: number };
 type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status' | 'metadata'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
-type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision' | 'metadata'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
+type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision' | 'metadata'>> & Pick<Entry, 'kind' | 'title' | 'body'> & { require_unique_title?: boolean };
 type Empty = Record<string, never>;
 
 // 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.

@@ -102,6 +102,67 @@ async fn skill_packages_are_chat_data_and_do_not_register_skills() -> Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn explicit_skill_import_survives_chat_deletion_and_stays_in_its_project() -> Result<()> {
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+    let path = root.join("project");
+    let other = root.join("other");
+    std::fs::create_dir(&path)?;
+    std::fs::create_dir(&other)?;
+    let id = host.register(path).await?["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other_id = host.register(other).await?["id"].clone();
+    let package = root.join("bug-bash.zip");
+    let body = "---\nname: bug-bash\ndescription: 전체 점검\ntrigger: 버그 점검\n---\n# Bug Bash\n문제를 재현하세요.";
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&package)?);
+    archive.start_file(
+        "bug-bash/SKILL.md",
+        zip::write::SimpleFileOptions::default(),
+    )?;
+    archive.write_all(body.as_bytes())?;
+    archive.finish()?;
+    let files = knowledge_host::chat::attachments(&package)?;
+    let chat = json!({"id":uuid::Uuid::new_v4().to_string(),"request":uuid::Uuid::new_v4().to_string(),"project_id":id,
+        "provider":"codex","question":"이거 스킬로 적용해줘","answer":"등록 권한 없음","excerpts":files});
+    host.dispatch("save_ai_turn", chat.clone()).await?;
+    let turns = host.dispatch("get_ai_chat", chat.clone()).await?;
+    let file = &turns[0]["excerpts"][0];
+    assert_eq!(file["title"], "bug-bash.zip · bug-bash/SKILL.md");
+    assert_eq!(file["file"], true);
+    let import = json!({
+        "project_id":id,"kind":"skill","title":"bug-bash","status":"active",
+        "body":file["text"],"require_unique_title":true,
+        "metadata":{"description":"전체 점검","trigger":"버그 점검"}
+    });
+    assert!(host.chat_tool(&id, "save_entry", &import).await.is_err());
+    let saved = host.dispatch("save_entry", import.clone()).await?;
+    assert!(saved["metadata"].get("require_unique_title").is_none());
+    assert!(host.dispatch("save_entry", import).await.is_err());
+    host.dispatch("delete_ai_chat", chat).await?;
+    assert_eq!(
+        host.chat_tool(other_id.as_str().unwrap(), "list_skills", &json!({}))
+            .await?,
+        json!([])
+    );
+    let library = host
+        .dispatch("list_entries", json!({"project_id":id,"kind":"skill"}))
+        .await?;
+    assert_eq!(library, json!([saved]));
+    let catalog = host.chat_tool(&id, "list_skills", &json!({})).await?;
+    assert_eq!(catalog[0]["trigger"], "버그 점검");
+    assert_eq!(catalog[0]["body"], "전체 점검");
+    let guide = host
+        .chat_tool(&id, "get_skill", &json!({"id":saved["id"]}))
+        .await?;
+    assert_eq!(guide[0]["body"], body);
+    Ok(())
+}
+
 #[test]
 fn selected_text_is_not_clipped_or_rejected_over_eight_mib() -> Result<()> {
     let dir = tempfile::tempdir()?;

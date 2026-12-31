@@ -15,7 +15,11 @@ declare module '../api' {
   }
 }
 
-const savedEvent = 'knowledge:recommendation-saved';
+const savedEvent = 'knowledge:library-entry-saved';
+
+export function notifyLibraryEntrySaved(entry: Entry) {
+  window.dispatchEvent(new CustomEvent(savedEvent, { detail: entry }));
+}
 type Props = { projectId: string } & (
   | { chatId: string; kind?: never; entries?: never; added?: never }
   | { chatId?: never; kind: Kind; entries?: Entry[]; added: (entry: Entry) => void }
@@ -79,7 +83,7 @@ export function RequestSuggestions({ projectId, chatId, kind, entries, added }: 
     </div>}
     {selected && <Review projectId={projectId} item={selected} close={() => setSelected(undefined)} saved={entry => {
       hide(selected);
-      window.dispatchEvent(new CustomEvent(savedEvent, { detail: entry }));
+      notifyLibraryEntrySaved(entry);
       notice(text(`Saved to ${t(entry.kind)}`, `${t(entry.kind)}에 저장했습니다.`));
     }} />}
   </>;

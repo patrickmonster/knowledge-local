@@ -130,6 +130,19 @@ fn default_status(kind: &str) -> &str {
 
 pub(super) fn save(connection: &mut Connection, mut input: SaveInput) -> Result<Value> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A file can be imported again from chat history or another open tab.
+    if input.details.remove("require_unique_title") == Some(Value::Bool(true))
+        && input.kind == "skill"
+        && input.id.is_none()
+    {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE project_id = ?1 AND kind = 'skill'
+             AND title = ?2 COLLATE NOCASE)",
+            params![input.project_id, input.title.trim()],
+            |row| row.get(0),
+        )?;
+        ensure!(!exists, "skillTitleExists");
+    }
     if input.kind == "task"
         && let Some(id) = input.id.as_deref()
         && is_run(&tx, id)?
