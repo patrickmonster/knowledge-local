@@ -190,6 +190,76 @@ async fn probe(id: &str) -> Value {
     json!({"id":id, "state":state, "version":version})
 }
 
+static LOGIN: Mutex<Option<(String, oneshot::Sender<()>)>> = Mutex::new(None);
+
+/// Only the installed CLI handles browser callbacks and writes credentials.
+/// Keep its pipes private: stdout and stderr can contain one-time sign-in links.
+async fn browser_login(provider: &str, path: &Path) -> Result<(), &'static str> {
+    let flags: &[&str] = match provider {
+        "codex" => &["login"],
+        "claude" => &["auth", "login"],
+        _ => return Err("aiMissing"),
+    };
+    let dir = tempfile::tempdir().map_err(|_| "aiLoginFailed")?;
+    let mut child = command(path, dir.path())
+        .args(flags)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "aiLoginFailed")?;
+    let _keep_open = child.stdin.take();
+    let exit = child.wait().await.map_err(|_| "aiLoginFailed")?;
+    if !exit.success() {
+        return Err("aiLoginFailed");
+    }
+    Ok(())
+}
+
+pub async fn login(args: &Value) -> Result<Value, String> {
+    let (provider, path) = resolve(args)?;
+    let request = args["request"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .ok_or("aiInvalid")?;
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut active = LOGIN.lock().unwrap();
+        if active.is_some() {
+            return Err("aiBusy".into());
+        }
+        *active = Some((request.to_owned(), tx));
+    }
+    let result = tokio::select! {
+        _=rx=>Err("aiCancelled"),
+        _=tokio::time::sleep(Duration::from_secs(300))=>Err("aiLoginTimeout"),
+        result=browser_login(provider,&path)=>result,
+    };
+    {
+        let mut active = LOGIN.lock().unwrap();
+        if active.as_ref().is_some_and(|(key, _)| key == request) {
+            active.take();
+        }
+    }
+    result?;
+    let status = probe(provider).await;
+    if status["state"] != "aiReady" {
+        return Err("aiLoginFailed".into());
+    }
+    Ok(status)
+}
+
+pub fn cancel_login(args: &Value) -> Value {
+    let mut active = LOGIN.lock().unwrap();
+    if active
+        .as_ref()
+        .is_some_and(|(key, _)| args["request"] == *key)
+        && let Some((_, tx)) = active.take()
+    {
+        let _ = tx.send(());
+    }
+    Value::Null
+}
+
 pub async fn status() -> Value {
     let (codex, claude, agy, gemini) = tokio::join!(
         probe("codex"),
@@ -582,6 +652,31 @@ esac
             run(&path, &["auth", "status", "--json"], "", 3).await,
             Err("aiSignIn")
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_signin_only_starts_fixed_provider_commands() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth cli");
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+case "$*" in
+  'auth login'|'login') echo 'private browser URL' >&2; exit 0 ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for provider in ["codex", "claude"] {
+            browser_login(provider, &path).await.unwrap();
+        }
+        assert_eq!(browser_login("custom", &path).await, Err("aiMissing"));
+        std::fs::write(&path, "#!/bin/sh\necho secret >&2\nexit 1\n").unwrap();
+        assert_eq!(browser_login("claude", &path).await, Err("aiLoginFailed"));
     }
 
     #[test]

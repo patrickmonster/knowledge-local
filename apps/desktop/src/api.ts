@@ -151,6 +151,8 @@ export interface Operations {
   save_ai_turn: [SaveTurn, ChatSummary];
   delete_ai_chat: [ChatKey, null];
   ai_status: [Empty, AiStatus[]];
+  ai_login: [{ provider: AiId; request: string }, AiStatus];
+  ai_cancel_login: [{ request: string }, null];
   ai_limits: [{ provider: AiId }, AiLimits];
   ai_models: [{ provider: AiId }, AiModel[]];
   ai_attach_file: [{ provider: AiId }, (AiExcerpt & { image_base64?: string; truncated?: boolean }) | null];

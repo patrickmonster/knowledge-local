@@ -52,9 +52,18 @@ test.beforeEach(async ({ page }) => {
             sessionStorage.setItem('testChats', JSON.stringify(chats));
             return null;
           }
+          case 'ai_login':
+            if (args.provider !== 'claude') throw new Error('wrong provider');
+            await new Promise<void>((resolve, reject) => {
+              local.finishLogin = resolve;
+              local.cancelLogin = () => reject('aiCancelled');
+            });
+            local.claudeSignedOut = false;
+            return { id: 'claude', state: 'aiReady', version: '2.1.358' };
+          case 'ai_cancel_login': (local.cancelLogin as () => void)(); return null;
           case 'ai_status': return sessionStorage.getItem('noCli') ? [] : [
             { id: 'codex', state: 'aiReady', version: '0.180.0' },
-            { id: 'claude', state: 'aiReady', version: '2.1.358' },
+            { id: 'claude', state: local.claudeSignedOut ? 'aiSignIn' : 'aiReady', version: '2.1.358' },
             { id: 'agy', state: 'aiMissing' },
           ];
           case 'ai_limits': return { windows: args.provider === 'codex' ? [
@@ -586,4 +595,38 @@ test('대시보드에서 사용 통계와 추가 저장소를 확인하고 Markd
   await expect(page.getByText('github.com/org/repo', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Markdown ZIP' }).click();
   await expect(page.getByText('knowledge.zip')).toBeVisible();
+});
+
+test('입력창에서 시간대별·주간 사용량을 한 번에 확인한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const toggle = page.getByRole('button', { name: '플랜 사용량 한도' });
+  await toggle.click();
+  const popup = page.getByRole('dialog', { name: '플랜 사용량 한도' });
+  await expect(popup.getByRole('progressbar', { name: '5시간 제한 사용량' })).toHaveAttribute('value', '100');
+  await expect(popup.getByRole('progressbar', { name: '주간 사용량' })).toHaveAttribute('value', '58');
+  await expect(popup.getByText(/초기화/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await toggle.click();
+  await popup.getByRole('button', { name: '모두 보기' }).click();
+  await expect(page.getByRole('heading', { name: 'AI 연결' })).toBeVisible();
+});
+
+test('AI 연결에서 Claude 로그인을 취소하거나 완료하고 자동으로 상태를 갱신한다', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { claudeSignedOut: true }); });
+  await page.goto('/');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const row = page.locator('.ai-provider').filter({ hasText: 'Claude Code' });
+  const signIn = row.getByRole('button', { name: '로그인', exact: true });
+  await signIn.click();
+  await expect(row.getByRole('status')).toContainText('자동으로 연결');
+  await row.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(signIn).toBeEnabled();
+  await signIn.click();
+  await expect(row.getByRole('status')).toBeVisible();
+  await page.evaluate(() => (window as unknown as { finishLogin: () => void }).finishLogin());
+  await expect(row.getByText('로그인됨')).toBeVisible();
+  await expect(row.getByRole('button', { name: '남은 한도 확인' })).toBeEnabled();
+  await expect(signIn).toHaveCount(0);
 });

@@ -28,6 +28,8 @@ async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     match op.as_str() {
+        "ai_login" => ai::login(&args).await,
+        "ai_cancel_login" => Ok(ai::cancel_login(&args)),
         "ai_status" => Ok(ai::status().await),
         "ai_limits" => ai::limits(&args).await,
         "ai_models" => ai::models(&args).await,
