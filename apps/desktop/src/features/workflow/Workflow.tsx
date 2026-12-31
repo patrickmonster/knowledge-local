@@ -13,7 +13,7 @@ type WorkflowEntry = Entry & {
   session_id?: string | null; stale?: boolean; idle_days?: number; issue_count?: number; blocking_issues?: number;
   parent_title?: string; subtask_count?: number; subtasks_completed?: number; open_blocker_count?: number;
 };
-type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment'; author_label?: string; created_at: string };
+type IssueMessage = { id: string; body: string; kind: 'answer' | 'comment' | 'follow_up'; author_label?: string; created_at: string; edited_at?: string; history?: { body: string; replaced_at: string }[] };
 declare module '../../api' {
   interface Operations {
     list_todos: [{ project_id: string; status?: string; resolution?: string }, WorkflowEntry[]];
@@ -23,6 +23,8 @@ declare module '../../api' {
     get_issue: [RecordArg, WorkflowEntry];
     answer_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
     comment_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
+    follow_up_issue: [RecordArg & { body: string; assignee_label?: string }, Entry];
+    edit_issue_message: [RecordArg & { message_id: string; body: string }, Entry];
     publish_issue_answer: [RecordArg, Entry];
     list_work_areas: [{ project_id: string }, WorkArea[]];
     set_work_area: [{ project_id: string; id?: string; name: string; description?: string; assignee_label?: string }, WorkArea];
@@ -73,6 +75,7 @@ const labels = {
   question: ['질의', 'Question'],
   blocking: ['작업 보류', 'Blocking'],
   subtask: ['하위', 'Subtasks'],
+  allIssueKinds: ['모든 유형', 'All types'],
   issue_kind: ['유형', 'Type'],
   area_id: ['작업 영역', 'Work area'],
   manageAreas: ['작업 영역 관리', 'Manage work areas'],
@@ -86,6 +89,9 @@ const labels = {
   document_id: ['관련 문서', 'Related document'],
   answer: ['답변', 'Answer'],
   comment: ['댓글', 'Comment'],
+  followUp: ['후속 질문', 'Follow-up question'],
+  editMessage: ['메시지 수정', 'Edit message'],
+  messageHistory: ['수정 이력', 'Edit history'],
   answerHistory: ['이전 답변', 'Previous answer'],
   publish: ['질의응답 문서로 저장', 'Publish Q&A as a document'],
   published: ['연결된 지식 문서', 'Published document'],
@@ -232,7 +238,13 @@ export function WorkflowFields({ projectId, entry, kind, values, status, setValu
   const tasks = useResource(readTasks, !todo);
   const docs = useResource(readDocs, !todo);
   const [manage, setManage] = useState(false);
-  const change = (key: string, value: unknown) => setValues({ ...values, [key]: value });
+  const change = (key: string, value: unknown) => {
+    const next = { ...values, [key]: value };
+    if (key === 'area_id' && !text(values.assignee_label).trim()) {
+      next.assignee_label = areas.value?.find(({ id }) => id === value)?.assignee_label ?? '';
+    }
+    setValues(next);
+  };
   const input = (key: string, type = 'text') => <label className="field"><span>{w(key)}</span><input type={type} min={type === 'number' ? 0 : undefined} max={type === 'number' ? 100 : undefined}
     value={text(values[key])} onChange={(event) => change(key, type === 'number' ? event.target.value === '' ? null : Number(event.target.value) : event.target.value)} /></label>;
   const select = (key: string, list: { id: string; name: string }[], blank = true, fallback = '') => {
@@ -313,40 +325,70 @@ function AreaManager({ projectId, areas, refresh }: { projectId: string; areas: 
   </div>;
 }
 
-export function IssueConversation({ entry, disabled, update }: { entry: Entry; disabled: boolean; update: (entry: Entry) => void }) {
+export function IssueConversation({ entry, disabled, update, openRelated }: {
+  entry: Entry; disabled: boolean; update: (entry: Entry) => void;
+  openRelated?: (target: 'documents' | 'task' | 'todo', id: string) => void;
+}) {
   const w = useWorkflowLanguage();
-  const { date } = useLanguage();
+  const { date, t } = useLanguage();
   const [body, setBody] = useState('');
   const [author, setAuthor] = useState('');
+  const [editing, setEditing] = useState<{ id: string; body: string; revision?: number }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const record = { project_id: entry.project_id, id: entry.id, revision: entry.revision };
   const metadata = entry.metadata ?? {};
+  const question = metadata.issue_kind === 'question';
   const answer = metadata.answer as IssueMessage | undefined;
   const comments = Array.isArray(metadata.comments) ? metadata.comments as IssueMessage[] : [];
-  const send = async (op: 'answer_issue' | 'comment_issue' | 'publish_issue_answer') => {
+  const run = async (operation: () => Promise<Entry>, after?: () => void) => {
     setPending(true);
     setError('');
-    try {
-      update(op === 'publish_issue_answer' ? await dispatch(op, record) : await dispatch(op, { ...record, body, assignee_label: author || undefined }));
-      if (op !== 'publish_issue_answer') setBody('');
-    } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
+    try { update(await operation()); after?.(); }
+    catch (reason) { setError(errorMessage(reason)); }
+    finally { setPending(false); }
   };
+  const send = (op: 'answer_issue' | 'comment_issue' | 'follow_up_issue') =>
+    run(() => dispatch(op, { ...record, body, assignee_label: author || undefined }), () => setBody(''));
   const message = (value: IssueMessage, label: string) => <article className="workflow-message" key={value.id}>
-    <small>{[label, value.author_label, date(value.created_at)].filter(Boolean).join(' · ')}</small><Markdown body={value.body} />
+    <small>{[label, value.author_label, date(value.created_at), value.edited_at && date(value.edited_at)].filter(Boolean).join(' · ')}</small>
+    <Markdown body={value.body} />
+    {value.history?.length ? <details><summary>{w('messageHistory')}</summary>
+      {value.history.map((version, index) => <div key={index}><small>{date(version.replaced_at)}</small><Markdown body={version.body} /></div>)}
+    </details> : null}
+    {editing?.id === value.id ? <form onSubmit={(event) => {
+      event.preventDefault();
+      void run(() => dispatch('edit_issue_message', { ...record, revision: editing.revision, message_id: editing.id, body: editing.body }), () => setEditing(undefined));
+    }}>
+      <textarea aria-label={w('editMessage')} rows={3} value={editing.body} disabled={pending}
+        onChange={(event) => setEditing({ ...editing, body: event.target.value })} />
+      <div className="workflow-actions">
+        <button className="button secondary compact" disabled={disabled || pending || !editing.body.trim()}>{t('save')}</button>
+        <button type="button" className="text-button" disabled={pending} onClick={() => setEditing(undefined)}>{t('cancel')}</button>
+      </div>
+    </form> : value.id && <button className="text-button" disabled={disabled || pending || Boolean(editing)}
+      onClick={() => setEditing({ id: value.id, body: value.body, revision: entry.revision })}>{w('editMessage')}</button>}
   </article>;
   return <div className="workflow-panel workflow-conversation">
     <Attachments projectId={entry.project_id} ownerId={entry.id} ownerKind="issue" />
     {answer && message(answer, w('answer'))}
-    {comments.map((value) => message(value, w(value.kind === 'answer' ? 'answerHistory' : 'comment')))}
-    {metadata.knowledge_document_id ? <small>{w('published')} · {text(metadata.knowledge_document_id)}</small> : null}
+    {comments.map((value) => message(value, w(value.kind === 'answer' ? 'answerHistory' : value.kind === 'follow_up' ? 'followUp' : 'comment')))}
+    <div className="workflow-actions">
+      {([['knowledge_document_id', 'published', 'documents'], ['document_id', 'document_id', 'documents'],
+        ['task_id', 'task_id', 'task'], ['todo_id', 'todo_id', 'todo']] as const).map(([key, label, target]) => {
+        const id = text(metadata[key]);
+        return id && (openRelated ? <button type="button" className="text-button" key={key}
+          onClick={() => openRelated(target, id)}>{w(label)}</button> : <small key={key}>{w(label)} · {id}</small>);
+      })}
+    </div>
     <label className="field"><span>{w('author')}</span><input value={author} onChange={(event) => setAuthor(event.target.value)} /></label>
-    <label className="field"><span>{w('comment')} / {w('answer')}</span><textarea value={body} onChange={(event) => setBody(event.target.value)} rows={3} /></label>
+    <label className="field"><span>{w('comment')} / {w('followUp')} / {w('answer')}</span><textarea value={body} onChange={(event) => setBody(event.target.value)} rows={3} /></label>
     <ErrorText error={error} />
     <div className="workflow-actions">
-      <button className="button secondary compact" disabled={disabled || pending || !body.trim()} onClick={() => void send('comment_issue')}>{w('comment')}</button>
-      {!['closed', 'resolved'].includes(entry.status) && <button className="button secondary compact" disabled={disabled || pending || !body.trim()} onClick={() => void send('answer_issue')}>{w('answer')}</button>}
-      {entry.status === 'resolved' && answer && <button className="button secondary compact" disabled={disabled || pending} onClick={() => void send('publish_issue_answer')}>{w('publish')}</button>}
+      <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('comment_issue')}>{w('comment')}</button>
+      <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('follow_up_issue')}>{w('followUp')}</button>
+      {entry.status !== 'closed' && (entry.status !== 'resolved' || question) && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('answer_issue')}>{w('answer')}</button>}
+      {entry.status === 'resolved' && answer && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing)} onClick={() => void run(() => dispatch('publish_issue_answer', record))}>{w('publish')}</button>}
     </div>
   </div>;
 }

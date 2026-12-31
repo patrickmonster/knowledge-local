@@ -657,7 +657,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_issues",
         "이슈 목록",
-        "project_id* status query issue_kind area_id assignee_label todo_id task_id limit",
+        "project_id* status query issue_kind area_id assignee_label todo_id task_id tag document_id limit",
         false,
     ),
     (
@@ -672,7 +672,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "project_id* id* body* assignee_label revision",
         true,
     ),
-    ("resolve_issue", "이슈 해결", "project_id* id* body", true),
+    (
+        "resolve_issue",
+        "이슈 해결",
+        "project_id* id* body revision",
+        true,
+    ),
     (
         "save_todo",
         "할 일 저장",
@@ -695,6 +700,18 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "comment_issue",
         "이슈 댓글 추가",
         "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "follow_up_issue",
+        "이슈 후속 질문 추가",
+        "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "edit_issue_message",
+        "댓글, 후속 질문 또는 답변 수정 및 이전 본문 보존",
+        "project_id* id* message_id* body* revision",
         true,
     ),
     (
@@ -993,6 +1010,12 @@ impl Host {
             let repo = args["repository"]
                 .as_str()
                 .and_then(knowledge_store::repository_key);
+            let path = args["path"].as_str().map(Path::new).filter(|path| {
+                !path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+            });
+            let canonical_path = path.and_then(|path| path.canonicalize().ok());
             projects.retain(|p| {
                 repo.as_ref().is_some_and(|key| {
                     p["repositories"]
@@ -1001,15 +1024,12 @@ impl Host {
                 }) || (args["project_id"].is_string() && p["id"] == args["project_id"])
                     || p["paths"].as_array().is_some_and(|paths| {
                         paths.iter().any(|item| {
-                            let by_path = args["path"]
-                                .as_str()
-                                .zip(item["path"].as_str())
-                                .is_some_and(|(a, b)| {
-                                    Path::new(a).starts_with(b)
-                                        && !Path::new(a)
-                                            .components()
-                                            .any(|c| c == std::path::Component::ParentDir)
-                                });
+                            let by_path = item["path"].as_str().is_some_and(|registered| {
+                                path.is_some_and(|path| path.starts_with(registered))
+                                    || canonical_path
+                                        .as_ref()
+                                        .is_some_and(|path| path.starts_with(registered))
+                            });
                             by_path
                                 || (args["repository"].is_string()
                                     && (item["git_remote"] == args["repository"]
@@ -1025,18 +1045,11 @@ impl Host {
                 {
                     let id = &projects[0]["id"];
                     let mut result = json!({"matched":true,"project":projects[0]});
-                    let mut rules = self
+                    result["rules"] = self
                         .0
                         .store
-                        .call(
-                            "list_entries",
-                            json!({"project_id":id,"kind":"rule","status":"active"}),
-                        )
+                        .call("list_active_rules", json!({"project_id": id}))
                         .await?;
-                    if let Some(items) = rules.as_array_mut() {
-                        items.retain(|row| row["metadata"]["enabled"] != false);
-                    }
-                    result["rules"] = rules;
                     result["task_prompts"] = self
                         .0
                         .store
@@ -1136,7 +1149,9 @@ impl Host {
                         }
                         _ => {
                             args["title"] = item["title"].clone();
-                            args["revision"] = item["revision"].clone();
+                            if args["revision"].is_null() {
+                                args["revision"] = item["revision"].clone();
+                            }
                             args["status"] = json!("resolved");
                             if let Some(note) = args["body"].as_str() {
                                 args["resolution_note"] = json!(note);

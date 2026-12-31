@@ -24,7 +24,9 @@ function makeDraft(kind: EntryKind, value?: Entry): Draft {
   };
 }
 
-export function Entries({ projectId, kind, openId }: { projectId: string; kind: EntryKind; openId?: string }) {
+type OpenRelated = (target: 'documents' | 'task' | 'todo', id: string) => void;
+
+export function Entries({ projectId, kind, openId, openRelated }: { projectId: string; kind: EntryKind; openId?: string; openRelated?: OpenRelated }) {
   const { t, date } = useLanguage();
   const { confirm, notice } = useActions();
   const w = useWorkflowLanguage();
@@ -32,6 +34,7 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
   const [filter, setFilter] = useState('');
   const [todoView, setTodoView] = useState<TodoView>('list');
   const [resolution, setResolution] = useState('');
+  const [issueKind, setIssueKind] = useState('');
   const [changes, setChanges] = useState(false);
   const [mobileEditor, setMobileEditor] = useState(Boolean(openId));
   const read = useCallback(() => {
@@ -46,8 +49,9 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
   }, [projectId, kind, todoView, resolution]);
   const entries = useResource(read);
   const shown = (entries.value ?? []).filter((item) =>
+    (kind !== 'issue' || !issueKind || (item.metadata?.issue_kind ?? 'issue') === issueKind) &&
     (kind !== 'todo' || todoView === 'board' || (item.status === 'completed') === (todoView === 'completed')) &&
-    [item.title, item.body, w(item.status), String(item.metadata?.category ?? ''), String(item.metadata?.resolution_note ?? '')]
+    [item.title, item.body, w(item.status), String(item.metadata?.category ?? ''), String(item.metadata?.tags ?? ''), String(item.metadata?.resolution_note ?? '')]
       .some((text) => text?.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())));
   const selected = selection ?? shown[0]?.id;
   const listed = entries.value?.find((item) => item.id === selected);
@@ -87,6 +91,11 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
           <button className="icon-button accent-button" title={t(kind === 'task' ? 'createTask' : 'newEntry')} aria-label={t(kind === 'task' ? 'createTask' : 'newEntry')}
             onClick={() => void choose('new')}><Plus size={19} /></button></div>
         <Filter value={filter} onChange={setFilter} label={t('filterEntries')} icon={ListFilter} />
+        {kind === 'issue' && <select aria-label={w('issue_kind')} value={issueKind} onChange={(event) => setIssueKind(event.target.value)}>
+          <option value="">{w('allIssueKinds')}</option>
+          <option value="question">{w('question')}</option>
+          <option value="issue">{w('issue')}</option>
+        </select>}
         {kind === 'task' && <TaskCleanup projectId={projectId} refresh={entries.refresh} />}
       </div>
       <div className="list-body">
@@ -99,7 +108,7 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
         </button>)}
       </div></>}
     </div>
-    {selected === 'new' || current ? <EntryEditor key={kind === 'todo' ? `${todoView}:${resolution}:${selected}` : selected} projectId={projectId} kind={kind} entry={current}
+    {selected === 'new' || current ? <EntryEditor key={kind === 'todo' ? `${todoView}:${resolution}:${selected}` : selected} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
       onDirty={setChanges} back={() => setMobileEditor(false)} onChange={(item) => {
         entries.setValue((previous) => [item, ...(previous ?? []).filter((entry) => entry.id !== item.id)]);
         setSelection(item.id);
@@ -117,8 +126,8 @@ export function Entries({ projectId, kind, openId }: { projectId: string; kind: 
   </section>;
 }
 
-function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete }: {
-  projectId: string; kind: EntryKind; entry?: TaskEntry; onDirty: (dirty: boolean) => void; back: () => void;
+function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete, openRelated }: {
+  projectId: string; kind: EntryKind; entry?: TaskEntry; openRelated?: OpenRelated; onDirty: (dirty: boolean) => void; back: () => void;
   onChange: (entry: TaskEntry) => void; onDelete: (id: string) => void;
 }) {
   const { t, date } = useLanguage();
@@ -280,7 +289,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
           onChange={(event) => setDraft({ ...draft, body: event.target.value })} />}
       {(kind === 'issue' || kind === 'todo') && <WorkflowFields projectId={projectId} entry={entry} kind={kind} values={draft.metadata}
         status={draft.status} setValues={(metadata) => setDraft({ ...draft, metadata })} disabled={pending || preview} />}
-      {kind === 'issue' && entry && <IssueConversation entry={entry} disabled={pending || dirty || sessionChanged} update={update} />}
+      {kind === 'issue' && entry && <IssueConversation entry={entry} openRelated={openRelated} disabled={pending || dirty || sessionChanged} update={update} />}
       {task && !entry && <div className="entry-metadata">
         <TaskProjects projectId={projectId} selected={draft.related} onChange={related => setDraft({ ...draft, related })} disabled={pending} />
         <TaskTodoSelect projectId={projectId} value={draft.todoId} setValue={(todoId) => setDraft({ ...draft, todoId })} disabled={pending} />

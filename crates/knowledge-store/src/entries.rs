@@ -68,7 +68,7 @@ pub(super) fn list(connection: &Connection, input: ListInput) -> Result<Value> {
     let mut statement = connection.prepare(&format!(
         "{SELECT_ENTRY} WHERE project_id = ?1 AND kind = ?2 AND (?3 IS NULL OR status = ?3)
          AND (?4 = '' OR instr(lower(title), lower(?4)) > 0 OR instr(lower(body), lower(?4)) > 0)
-         AND (?7 IS NULL OR metadata ->> '$.category' = ?7)
+         AND (?7 IS NULL OR CASE WHEN kind = 'rule' THEN COALESCE(NULLIF(metadata ->> '$.category', ''), 'other') ELSE metadata ->> '$.category' END = ?7)
          ORDER BY updated_at DESC, id LIMIT ?5 OFFSET ?6"
     ))?;
     let rows = statement
@@ -258,6 +258,16 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
             &mut metadata,
         )?;
     }
+    if kind == "rule"
+        && metadata.get("category").is_none_or(|category| {
+            category.is_null()
+                || category
+                    .as_str()
+                    .is_some_and(|value| value.trim().is_empty())
+        })
+    {
+        metadata.insert("category".into(), Value::String("other".into()));
+    }
     if kind == "memory" {
         ensure!(
             ![title, &input.body, &serde_json::to_string(&metadata)?]
@@ -267,8 +277,25 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
         );
     }
 
+    let sync_question = kind == "issue"
+        && status == "resolved"
+        && metadata.get("issue_kind").and_then(Value::as_str) == Some("question")
+        && metadata
+            .get("answer")
+            .and_then(|answer| answer["body"].as_str())
+            .is_some()
+        && existing.as_ref().is_none_or(|entry| {
+            entry.status != status
+                || entry.title != title
+                || entry.body != input.body
+                || ["answer", "tags", "issue_kind"]
+                    .iter()
+                    .any(|key| entry.metadata.get(*key) != metadata.get(*key))
+                || !metadata.contains_key("knowledge_document_id")
+        });
     if let Some(ref entry) = existing {
-        if entry.title == title
+        if !sync_question
+            && entry.title == title
             && entry.body == input.body
             && entry.status == status
             && entry.metadata == metadata
@@ -287,7 +314,7 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
                 serde_json::to_string(&metadata)?
             ],
         )?;
-        return save_snapshot(connection, &input.project_id, &entry.id);
+        return finish_write(connection, &input.project_id, &entry.id, sync_question);
     }
     let id = Uuid::new_v4().to_string();
     connection.execute(
@@ -303,7 +330,24 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
             serde_json::to_string(&metadata)?
         ],
     )?;
-    save_snapshot(connection, &input.project_id, &id)
+    finish_write(connection, &input.project_id, &id, sync_question)
+}
+
+fn finish_write(
+    connection: &Connection,
+    project_id: &str,
+    id: &str,
+    sync_question: bool,
+) -> Result<Entry> {
+    if sync_question {
+        let issue = read(connection, project_id, id)?;
+        let document_id = workflow::write_issue_document(connection, &issue)?;
+        connection.execute(
+            "UPDATE entries SET metadata = json_set(metadata, '$.knowledge_document_id', ?2) WHERE id = ?1",
+            params![id, document_id],
+        )?;
+    }
+    save_snapshot(connection, project_id, id)
 }
 
 fn save_snapshot(connection: &Connection, project_id: &str, id: &str) -> Result<Entry> {

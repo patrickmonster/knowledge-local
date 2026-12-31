@@ -6,12 +6,23 @@ import { useKnowledgeLanguage } from './knowledgeLanguage';
 import type { PromptArgument, PromptSummary } from './knowledgeApi';
 
 type Props = { projectId: string; kind: EntryKind; openId?: string };
+const ruleCategories = ['commit', 'work', 'other'] as const;
+
+function useRuleCategoryLabel() {
+  const text = useKnowledgeLanguage();
+  return (category: string) => ({
+    commit: text('Commit', '커밋'),
+    work: text('Work', '작업'),
+    other: text('Other', '기타'),
+  })[category as typeof ruleCategories[number]] ?? category;
+}
+
 type Draft = { title: string; body: string; status: string; category: string; name: string; description: string; aliases: string; arguments: PromptArgument[] };
 function draftFor(entry?: Entry): Draft {
   const metadata = entry?.metadata;
   return {
     title: entry?.title ?? '', body: entry?.body ?? '', status: entry?.status ?? 'active',
-    category: String(metadata?.category ?? ''), name: String(metadata?.name ?? ''),
+    category: String(metadata?.category || 'other'), name: String(metadata?.name ?? ''),
     description: String(metadata?.description ?? ''), aliases: Array.isArray(metadata?.triggers) ? metadata.triggers.join('\n') : '',
     arguments: Array.isArray(metadata?.arguments) ? metadata.arguments : [],
   };
@@ -26,6 +37,7 @@ function Library({ projectId, kind, openId }: Props) {
   const text = useKnowledgeLanguage();
   const { confirm, notice } = useActions();
   const prompt = kind === 'prompt';
+  const categoryLabel = useRuleCategoryLabel();
   const [selected, setSelected] = useState(openId ?? '');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
@@ -40,10 +52,10 @@ function Library({ projectId, kind, openId }: Props) {
   useDirty(dirty);
   useExternalChanges(entries.refresh);
   const current = entries.value?.find((entry) => entry.id === selected);
-  const shown = (entries.value ?? []).filter((entry) => (!category || entry.metadata?.category === category) &&
+  const shown = (entries.value ?? []).filter((entry) => (!category || (entry.metadata?.category || 'other') === category) &&
     [entry.title, entry.body, entry.metadata?.name, entry.metadata?.category].some((value) =>
       typeof value === 'string' && value.toLowerCase().includes(query.trim().toLowerCase())));
-  const categories = [...new Set((entries.value ?? []).map((entry) => String(entry.metadata?.category ?? '')).filter(Boolean))].sort();
+  const categories = [...new Set([...ruleCategories, ...(entries.value ?? []).map((entry) => draftFor(entry).category)])];
   const choose = async (id: string) => {
     if (dirty && !await confirm({ title: text('Discard unsaved changes?', '저장하지 않은 변경을 취소할까요?'), action: text('Discard', '취소'), danger: true })) return;
     setDirty(false);
@@ -60,7 +72,7 @@ function Library({ projectId, kind, openId }: Props) {
       <div>
         <label className="field"><span>{text('Search', '검색')}</span><input value={query} onChange={(event) => setQuery(event.target.value)} /></label>
         {!prompt && <label className="field"><span>{text('Category', '분류')}</span><select value={category} onChange={(event) => setCategory(event.target.value)}>
-          <option value="">{text('All categories', '모든 분류')}</option>{categories.map((item) => <option key={item}>{item}</option>)}</select></label>}
+          <option value="">{text('All categories', '모든 분류')}</option>{categories.map((item) => <option key={item} value={item}>{categoryLabel(item)}</option>)}</select></label>}
         {shown.map((entry) => <button className="record-row" aria-current={entry.id === selected} key={entry.id} onClick={() => void choose(entry.id)}>{entry.title}</button>)}
         {!prompt && <details className="knowledge-panel"><summary>{text('Copy rules to another project', '다른 프로젝트로 규칙 복사')}</summary>
           <ErrorText error={copyError || projects.error} onRetry={projects.error ? projects.refresh : undefined} />
@@ -92,6 +104,7 @@ function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
   projectId: string; prompt: boolean; entry?: Entry; onDirty: (value: boolean) => void; save: (entry: Entry) => void; remove: () => void;
 }) {
   const text = useKnowledgeLanguage();
+  const categoryLabel = useRuleCategoryLabel();
   const { confirm } = useActions();
   const [base, setBase] = useState(entry);
   const [draft, setDraft] = useState(() => draftFor(entry));
@@ -119,7 +132,9 @@ function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
       <label className="field"><span>{text('Callable name', '호출 이름')}</span><input placeholder="deploy-check" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
       <label className="field"><span>{text('Description', '설명')}</span><input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
       <label className="field"><span>{text('Trigger aliases, one per line', '호출 문구(줄마다 하나)')}</span><textarea value={draft.aliases} onChange={(event) => setDraft({ ...draft, aliases: event.target.value })} /></label>
-    </> : <label className="field"><span>{text('Category', '분류')}</span><input value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })} /></label>}
+    </> : <label className="field"><span>{text('Category', '분류')}</span><select value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })}>
+      {[...new Set([...ruleCategories, draftFor(base).category])].map((category) => <option value={category} key={category}>{categoryLabel(category)}</option>)}
+    </select></label>}
     <label className="field"><span>{text('Body', '본문')}</span><textarea className="markdown-input" value={draft.body} onChange={(event) => setDraft({ ...draft, body: event.target.value })} /></label>
     {prompt && <div>
       <strong>{text('Variables', '변수')}</strong>
