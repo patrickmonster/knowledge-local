@@ -232,7 +232,7 @@ async fn run(directory: &Path, script: &str) -> Result<Value> {
         cmd.env("PATH", path);
     }
     let mut child = cmd
-        .current_dir(directory)
+        .current_dir(dunce::simplified(directory))
         .kill_on_drop(true)
         .env("NO_COLOR", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -260,6 +260,94 @@ mod tests {
     use super::*;
     use knowledge_host::chat_tools::TERMINAL;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn approved_terminal_git_log_supplies_work_history() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let repo = root.join("한글 프로젝트");
+        std::fs::create_dir(&repo)?;
+        for args in [
+            &["init", "-b", "develop"][..],
+            &[
+                "-c",
+                "user.name=Sample",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-m",
+                "Terminal fixture",
+            ],
+        ] {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()?;
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+        let project = host.register(repo).await?;
+        let request = "terminal-git-history";
+        let (_guard, _cancel) = register(request).unwrap();
+        let command = "git --no-pager log develop -1 --format='%H|%aI|%s' --";
+        let approvals = AtomicUsize::new(0);
+        let session = Session {
+            host: Some(&host),
+            project: project["id"].as_str(),
+            chat: Some("git-history"),
+            request,
+            searches: Default::default(),
+            activities: Mutex::new(Vec::new()),
+            send: &|event| {
+                if event["status"] == "confirm" {
+                    assert_eq!(event["preview"]["command"], command);
+                    assert_eq!(event["preview"]["directory"], project["path"]);
+                    approvals.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(
+                        confirm(&json!({"request":request,"index":event["index"],"approve":true})),
+                        true
+                    );
+                }
+            },
+        };
+        async fn call(session: &Session<'_>, tool: &str, args: &Value) -> Result<Value> {
+            let (ok, reply) = session.call(tool, args).await;
+            assert!(ok, "{tool}: {reply}");
+            Ok(serde_json::from_str(&reply)?)
+        }
+        let result = call(&session, TERMINAL, &json!({"command":command})).await?;
+        assert_eq!(approvals.load(Ordering::Relaxed), 1);
+        assert_eq!(result["exit_code"], 0);
+        assert_eq!(result["truncated"], false);
+        let output = result["stdout"].as_str().unwrap().trim_end();
+        let (sha, rest) = output.split_once('|').context("missing commit hash")?;
+        let (date, title) = rest.split_once('|').context("missing commit date")?;
+        assert!(matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(date.contains('T'));
+        assert_eq!(title, "Terminal fixture");
+
+        let start = json!({"request_key":format!("git-{sha}"),"title":title,"branch":"develop"});
+        let task = call(&session, "start_task", &start).await?;
+        let done = call(
+            &session,
+            "finish_task",
+            &json!({"id":task["id"],"body":format!("{date} {sha}")}),
+        )
+        .await?;
+        assert_eq!(done["status"], "completed");
+        call(&session, "start_task", &start).await?;
+        let tasks = call(&session, "list_task_runs", &json!({})).await?;
+        assert_eq!(tasks["items"].as_array().unwrap().len(), 1);
+        assert!(tasks.to_string().contains(sha));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn approval_is_bound_to_chat_and_project_across_requests() -> Result<()> {

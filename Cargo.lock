@@ -2621,6 +2621,7 @@ dependencies = [
  "axum",
  "base64 0.21.7",
  "directories",
+ "dunce",
  "knowledge-embedding",
  "knowledge-engine",
  "knowledge-store",
@@ -2647,6 +2648,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.21.7",
+ "dunce",
  "knowledge-host",
  "libc",
  "serde_json",

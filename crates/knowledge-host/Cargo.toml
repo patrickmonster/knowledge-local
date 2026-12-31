@@ -20,6 +20,7 @@ sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 sha2 = "0.10"
 base64 = "0.21"
 directories = "6"
+dunce = "1"
 tempfile = "3"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ureq = { version = "3", default-features = false, features=["native-tls"] }
