@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Code2, FileText, Search as SearchIcon, ThumbsDown, ThumbsUp, Waypoints } from 'lucide-react';
-import { dispatch, errorMessage, type SearchMode, type SearchResult } from '../api';
+import { dispatch, errorMessage, type SearchMode } from '../api';
 import { Empty, ErrorText, Loading, Markdown, SearchForm, useActions, useResource } from '../components/ui';
 import { SourcePreview } from './SourcePreview';
 import { useLanguage } from '../i18n';
+import { useRetrievalLanguage, type RetrievalHit } from './retrievalApi';
+import { RetrievalSettings } from './RetrievalSettings';
+import './retrieval.css';
 
 const modes = ['keyword', 'semantic', 'hybrid', 'graph'] as const;
 
@@ -17,21 +20,43 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
   projectId: string; focusKey: number; openDocument: (id: string) => void; openGraph: (id?: string) => void; openSettings: () => void;
 }) {
   const { t } = useLanguage();
+  const l = useRetrievalLanguage();
+  const [selectedProjects, setSelectedProjects] = useState<string[]>([projectId]);
+  const [exact, setExact] = useState(false);
+  const [regex, setRegex] = useState(false);
+  const [matchCase, setMatchCase] = useState(false);
+  const [context, setContext] = useState(2);
+  const [synonyms, setSynonyms] = useState(true);
+  const [graph, setGraph] = useState(false);
+  const listProjects = useCallback(() => dispatch('list_projects', {}), []);
+  const projects = useResource(listProjects);
+  const multiProject = selectedProjects.length !== 1 || selectedProjects[0] !== projectId;
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<SearchMode>('keyword');
   const [selection, setSelection] = useState('');
   const [mobileDetail, setMobileDetail] = useState(false);
-  const search = useCallback(() => dispatch('search', { project_id: projectId, query, mode }), [projectId, query, mode]);
+  const search = useCallback(async () => {
+    if (exact) {
+      const hits = (await Promise.all(selectedProjects.map((id) => dispatch('grep_documents', {
+        project_id: id, query, regex, case_sensitive: matchCase, context,
+      })))).flat();
+      return { hits, requested_mode: 'grep', actual_mode: 'grep' };
+    }
+    const options = { query, mode, no_synonyms: !synonyms };
+    return multiProject
+      ? dispatch('search_across_projects', { ...options, project_ids: selectedProjects })
+      : dispatch('search_report', { ...options, project_id: projectId, graph });
+  }, [context, exact, graph, matchCase, mode, multiProject, projectId, query, regex, selectedProjects, synonyms]);
   const results = useResource(search, Boolean(query));
   const readEmbedding = useCallback(() => dispatch('get_embedding_status', {}), []);
   const embedding = useResource(readEmbedding);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { inputRef.current?.focus(); }, [focusKey]);
-  const rows = results.value ?? [];
+  const rows = results.value?.hits ?? [];
   const searchId = rows.find((row) => row.search_id)?.search_id;
-  const current = rows.find((row) => row.id === selection) ?? rows[0];
-  const missingModel = embedding.value?.ready === false && mode === 'semantic';
+  const current = rows.find((row) => keyFor(row) === selection) ?? rows[0];
+  const missingModel = !exact && embedding.value?.ready === false && mode === 'semantic';
 
   const begin = () => {
     if (!input.trim()) return;
@@ -51,12 +76,36 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
   return <div className="search-page">
     <header className="page-heading"><h1>{t('search')}</h1></header>
     <div className="search-controls">
+      <details className="retrieval-options">
+        <summary>{l('검색 범위 및 옵션', 'Search scope and options')}</summary>
+        <fieldset><legend>{l('프로젝트', 'Projects')}</legend>
+          {(projects.value ?? [{ id: projectId, name: l('현재 프로젝트', 'Current project') }]).map((project) =>
+            <label key={project.id}><input type="checkbox" checked={selectedProjects.includes(project.id)}
+              disabled={selectedProjects.length === 1 && selectedProjects.includes(project.id)}
+              onChange={(event) => { setSelection(''); setSelectedProjects((ids) => event.target.checked ? [...ids, project.id] : ids.filter((id) => id !== project.id)); }} /> {project.name}</label>)}
+        </fieldset>
+        <label><input type="checkbox" checked={exact} onChange={(event) => { setSelection(''); setExact(event.target.checked); }} /> {l('줄 단위 검색', 'Line search')}</label>
+        {exact ? <>
+          <label><input type="checkbox" checked={regex} onChange={(event) => setRegex(event.target.checked)} /> {l('정규식', 'Regular expression')}</label>
+          <label><input type="checkbox" checked={matchCase} onChange={(event) => setMatchCase(event.target.checked)} /> {l('대소문자 구분', 'Match case')}</label>
+          <label>{l('앞뒤 문맥', 'Context lines')} <input type="number" min={0} max={10} value={context} onChange={(event) => setContext(Math.max(0, Math.min(10, Number(event.target.value))))} /></label>
+        </> : <>
+          <label><input type="checkbox" checked={synonyms} onChange={(event) => setSynonyms(event.target.checked)} /> {l('용어집 동의어', 'Glossary synonyms')}</label>
+          {!multiProject && <label><input type="checkbox" checked={graph} onChange={(event) => setGraph(event.target.checked)} /> {l('관계와 개념으로 확장', 'Expand through links and concepts')}</label>}
+        </>}
+      </details>
       <SearchForm value={input} onChange={setInput} onSubmit={begin} label={t('searchInput')} button={t('runSearch')} inputRef={inputRef} icon={SearchIcon} />
-      <div className="segmented search-modes" role="group" aria-label={t('search')}>
-        {modes.map((item) => <button aria-pressed={mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
-      </div>
+      {!exact && <div className="segmented search-modes" role="group" aria-label={t('search')}>
+        {modes.filter((item) => !multiProject || item !== 'graph').map((item) => <button aria-pressed={mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
+      </div>}
       {missingModel && <p className="search-notice">{t('modelNeeded')} <button className="text-button" onClick={openSettings}>{t('settings')}</button></p>}
     </div>
+    {results.value && !results.loading && !exact && <div className="retrieval-diagnostics" aria-live="polite">
+      {results.value.actual_mode && <DiagnosticsRow report={results.value} />}
+      {results.value.projects?.map((report) => <DiagnosticsRow key={report.project_id}
+        name={projects.value?.find((project) => project.id === report.project_id)?.name}
+        report={{ ...report, requested_mode: results.value!.requested_mode }} />)}
+    </div>}
     {!query ? <Empty icon={SearchIcon} title={t('searchPrompt')} description={t('searchHint')} />
       : <section className={`search-result-grid ${mobileDetail ? 'mobile-result' : ''}`}>
         <div className="search-results">
@@ -64,45 +113,81 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
           {results.loading && <Loading />}
           <ErrorText error={results.error} onRetry={results.refresh} />
           {!results.loading && !results.error && !rows.length && <p className="list-empty">{t('noResults')}</p>}
-          {searchId && <SearchFeedback key={searchId} projectId={projectId} searchId={searchId} />}
-          {rows.map((row) => <button key={row.id} className="record-row search-row" aria-current={row.id === current?.id ? 'true' : undefined}
-            onClick={() => { setSelection(row.id); setMobileDetail(true); }}>
+          {searchId && <SearchFeedback key={searchId} projectId={projectId} searchId={searchId} current={current} />}
+          {rows.map((row) => <button key={keyFor(row)} className="record-row search-row" aria-current={current && keyFor(row) === keyFor(current) ? 'true' : undefined}
+            onClick={() => { setSelection(keyFor(row)); setMobileDetail(true); }}>
             {row.path ? <Code2 size={18} className="record-icon" /> : <FileText size={18} className="record-icon" />}
             <span className="record-row-content"><strong><Highlight value={row.title} query={query} /></strong>
-              <small><Highlight value={(row.path ? `${row.path}${row.line ? `:${row.line}` : ''}` : row.body ?? '').replace(/\s+/g, ' ')} query={query} /></small>
+              <small>{(row.project_name || (multiProject && projects.value?.find((p) => p.id === row.project_id)?.name)) && <>{row.project_name ?? projects.value?.find((p) => p.id === row.project_id)?.name} · </>}<Highlight value={(row.path ? `${row.path}${row.line ? `:${row.line}` : ''}` : row.body ?? '').replace(/\s+/g, ' ')} query={query} /></small>
             </span>
           </button>)}
         </div>
-        {current ? <ResultDetail key={current.id} projectId={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
+        {current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
           : <Empty icon={FileText} title={t('searchDetail')} />}
       </section>}
+    {!!results.value?.graph?.related.length && <section className="retrieval-section">
+      <h2>{l('그래프로 이어진 문서', 'Related documents')}</h2>
+      {results.value.graph.related.map((doc) => <article key={doc.id}>
+        <button className="text-button" onClick={() => openDocument(doc.id)}>{doc.title}</button>
+        <ul>{doc.via.map((path, index) => <li key={index}>{path.kind === 'concept'
+          ? <>{path.name}{path.evidence && <> · {path.evidence}</>}{path.stale && <> · {l('이전 버전의 근거', 'Stale evidence')}</>}</>
+          : <>{path.relation} · {path.direction === 'outgoing' ? '→' : '←'} <button className="text-button" onClick={() => path.document_id && openDocument(path.document_id)}>
+            {rows.find((hit) => hit.document_id === path.document_id)?.title ?? path.document_id}
+          </button></>}</li>)}</ul>
+      </article>)}
+    </section>}
+    <RetrievalSettings projectId={projectId} onEmbeddingChange={embedding.refresh} />
   </div>;
 }
 
-function ResultDetail({ projectId, row, query, openDocument, openGraph, back }: {
-  projectId: string; row: SearchResult; query: string; openDocument: (id: string) => void; openGraph: (id?: string) => void; back: () => void;
+const keyFor = (hit: RetrievalHit) => `${hit.project_id}:${hit.id}:${hit.field ? hit.line : ''}`;
+
+function DiagnosticsRow({ report, name }: { report: { requested_mode: string; actual_mode?: string; diagnostics?: { elapsed_ms: number; vector_review: boolean; fallback?: string; scanned_chunks?: number }; expanded_terms?: string[] }; name?: string }) {
+  const l = useRetrievalLanguage();
+  const { known } = useLanguage();
+  const mode = report.actual_mode === 'keyword_fallback' ? l('키워드 대체', 'Keyword fallback') : known(report.actual_mode ?? '');
+  const fallback = report.diagnostics?.fallback;
+  return <p>{name && <strong>{name} · </strong>}{l('요청', 'Requested')} {known(report.requested_mode)} · {l('실행', 'Used')} {mode}
+    {fallback && <> · {fallback === 'no_vectors' ? l('색인된 벡터 없음', 'No indexed vectors') : fallback === 'model_unavailable' ? l('모델 사용 불가', 'Model unavailable') : l('임베딩 오류', 'Embedding failed')}</>}
+    {report.diagnostics && <> · {report.diagnostics.elapsed_ms.toFixed(1)} ms</>}
+    {report.diagnostics?.scanned_chunks != null && <> · {report.diagnostics.scanned_chunks} {l('청크 비교', 'chunks compared')}</>}
+    {report.diagnostics?.vector_review && <> · {l('벡터 검색 기준 도달', 'Vector review threshold reached')}</>}
+    {!!report.expanded_terms?.length && <> · {l('확장', 'Expanded')} {report.expanded_terms.join(', ')}</>}</p>;
+}
+
+function ResultDetail({ projectId, activeProject, row, query, openDocument, openGraph, back }: {
+  projectId: string; activeProject: string; row: RetrievalHit; query: string; openDocument: (id: string) => void; openGraph: (id?: string) => void; back: () => void;
 }) {
   const { t, known } = useLanguage();
+  const l = useRetrievalLanguage();
   const [source, setSource] = useState(false);
+  const [fullDocument, setFullDocument] = useState(false);
   const path = row.path ?? row.source?.path;
   const sourceKind = row.source_type ?? row.kind;
   const documentId = row.document_id ?? row.source?.document_id ?? (!row.path && !row.node_id && sourceKind === 'document' ? row.id : undefined);
+  const readDocument = useCallback(() => dispatch('inspect_retrieval_document', { project_id: projectId, id: documentId! }), [documentId, projectId]);
+  const document = useResource(readDocument, fullDocument && !!documentId);
   return <article className="result-detail">
     <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
     <div className="document-kicker">{row.path ? <Code2 size={16} /> : <FileText size={16} />}{sourceKind && known(sourceKind)}</div>
     <h2><Highlight value={row.title} query={query} /></h2>
     {row.path && <p className="code-path">{row.path}{row.line ? `:${row.line}` : ''}</p>}
     <div className="button-row">
-      {documentId && <button className="button secondary" onClick={() => openDocument(documentId)}>{t('openDocument')}</button>}
+      {documentId && <button className="button secondary" onClick={() => projectId === activeProject ? openDocument(documentId) : setFullDocument(true)}>{t('openDocument')}</button>}
       {path && <button className="button secondary" onClick={() => setSource(true)}><Code2 size={16} />{t('sourceView')}</button>}
-      {row.node_id && <button className="button secondary" onClick={() => openGraph(row.node_id)}><Waypoints size={16} />{t('openGraph')}</button>}
+      {row.node_id && projectId === activeProject && <button className="button secondary" onClick={() => openGraph(row.node_id)}><Waypoints size={16} />{t('openGraph')}</button>}
     </div>
     {source && path && <SourcePreview projectId={projectId} path={path} line={row.line ?? row.source?.line} close={() => setSource(false)} />}
-    {row.path ? <pre className="source-snippet"><Highlight value={row.body ?? ''} query={query} /></pre> : <Markdown body={row.body ?? ''} />}
+    {row.field && <p>{row.field === 'title' ? l('제목 일치', 'Title match') : `${l('줄', 'Line')} ${row.line}`}</p>}
+    {document.loading && fullDocument && <Loading />}
+    <ErrorText error={document.error} onRetry={document.refresh} />
+    {document.value ? <Markdown body={document.value.body} /> : row.field ? <pre className="source-snippet">
+      {row.before?.join('\n')}{!!row.before?.length && '\n'}<mark>{row.body}</mark>{!!row.after?.length && '\n'}{row.after?.join('\n')}
+    </pre> : row.path ? <pre className="source-snippet"><Highlight value={row.body ?? ''} query={query} /></pre> : <Markdown body={row.body ?? ''} />}
   </article>;
 }
 
-function SearchFeedback({ projectId, searchId }: { projectId: string; searchId: string }) {
+function SearchFeedback({ projectId, searchId, current }: { projectId: string; searchId: string; current?: RetrievalHit }) {
   const { t } = useLanguage();
   const { notice } = useActions();
   const [choice, setChoice] = useState<boolean>();
@@ -110,7 +195,10 @@ function SearchFeedback({ projectId, searchId }: { projectId: string; searchId: 
   const vote = async (helpful: boolean) => {
     setPending(true);
     try {
-      await dispatch('submit_feedback', { project_id: projectId, search_id: searchId, helpful });
+      await dispatch('rate_retrieval_result', { project_id: projectId, search_id: searchId, helpful,
+        document_id: helpful && current?.revision ? current.document_id : undefined,
+        revision: helpful ? current?.revision : undefined,
+      });
       setChoice(helpful);
     } catch (reason) { notice(errorMessage(reason), true); } finally { setPending(false); }
   };

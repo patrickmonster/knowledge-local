@@ -13,6 +13,7 @@ mod library;
 mod portable;
 mod projects;
 mod quality;
+mod retrieval;
 mod server_export;
 mod similarity;
 mod tasks;
@@ -39,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_ai_chats.sql"),
     include_str!("../migrations/006_workflow.sql"),
     include_str!("../migrations/007_knowledge.sql"),
+    include_str!("../migrations/008_retrieval.sql"),
     include_str!("../migrations/009_integrations.sql"),
 ];
 
@@ -126,11 +128,22 @@ impl Store {
             "get_task_prompt" => library::prompt(&self.connection, decode(args)?),
             "copy_rules" => library::copy_rules(&mut self.connection, decode(args)?),
             "list_documents" => documents::list(&self.connection, decode(args)?),
-            "search_documents" | "grep_documents" => {
-                let mut input: documents::ListInput = decode(args)?;
-                input.literal |= op == "grep_documents";
-                documents::list(&self.connection, input)
-            }
+            "search_documents" => documents::list(&self.connection, decode(args)?),
+            "grep_documents"
+            | "retrieval_glossary"
+            | "retrieval_graph_data"
+            | "retrieval_revisions"
+            | "retrieval_superseded"
+            | "list_concept_queue"
+            | "save_document_concepts"
+            | "retrieval_dataset"
+            | "list_benchmark_runs"
+            | "retrieval_save_run"
+            | "get_search_thresholds"
+            | "set_search_thresholds"
+            | "get_benchmark_monitor"
+            | "retrieval_save_monitor"
+            | "retrieval_monitor_state" => retrieval::call(&mut self.connection, op, args),
             "save_document" | "create_document" | "update_document" => {
                 documents::save(&mut self.connection, decode(args)?)
             }
@@ -434,6 +447,16 @@ fn validate_schema(
         )
         .chain(
             [
+                "retrieval_concepts",
+                "retrieval_runs",
+                "retrieval_settings",
+                "retrieval_feedback_documents",
+            ]
+            .into_iter()
+            .filter(|_| version >= 8),
+        )
+        .chain(
+            [
                 "project_repositories",
                 "upstreams",
                 "activity",
@@ -441,7 +464,7 @@ fn validate_schema(
                 "github_issues",
             ]
             .into_iter()
-            .filter(|_| version >= 8),
+            .filter(|_| version >= 9),
         )
     {
         let exists: bool = connection.query_row(
