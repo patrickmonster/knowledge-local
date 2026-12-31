@@ -145,6 +145,9 @@ pub(super) fn save(connection: &mut Connection, mut input: SaveInput) -> Result<
             .metadata
             .insert("release_auto".into(), Value::Bool(false));
         input.metadata.insert("release_task_id".into(), Value::Null);
+        input
+            .metadata
+            .insert("release_session_id".into(), Value::Null);
     }
     let saved = write(&tx, input)?;
     tx.commit()?;

@@ -713,24 +713,28 @@ pub(super) fn write_task_history(
     connection: &Connection,
     project_id: &str,
     task_id: &str,
+    session_id: &str,
     title: &str,
     body: &str,
     previous_id: Option<&str>,
 ) -> Result<String> {
     let previous = previous_id
-        .map(|id| read(connection, project_id, id))
-        .transpose()?;
-    // 사용자가 휴지통으로 옮긴 작업 이력은 그대로 보존한다.
-    let reusable_id = previous
-        .filter(|doc| doc.deleted_at.is_none())
-        .map(|doc| doc.id);
-    let mut metadata = Map::new();
+        .and_then(|id| read(connection, project_id, id).ok())
+        .filter(|doc| {
+            doc.deleted_at.is_none()
+                && doc.metadata.get("task_id").and_then(Value::as_str) == Some(task_id)
+        });
+    let mut metadata = previous
+        .as_ref()
+        .map(|doc| doc.metadata.clone())
+        .unwrap_or_default();
     metadata.insert("task_id".into(), json!(task_id));
+    metadata.insert("task_session_id".into(), json!(session_id));
     let saved = write(
         connection,
         SaveInput {
             project_id: project_id.into(),
-            id: reusable_id,
+            id: previous.as_ref().map(|doc| doc.id.clone()),
             title: title.into(),
             body: body.into(),
             kind: Some("history".into()),
@@ -739,7 +743,7 @@ pub(super) fn write_task_history(
             metadata: Some(metadata),
             reason: None,
             tags: None,
-            revision: None,
+            revision: previous.map(|doc| doc.revision),
         },
     )?;
     Ok(saved.id)

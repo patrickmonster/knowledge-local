@@ -202,6 +202,9 @@ impl Store {
             "cleanup_stale_task_runs" => tasks::cleanup(&mut self.connection, decode(args)?),
             "record_context_feedback" => tasks::feedback(&mut self.connection, decode(args)?),
             "list_tracked_prs" => tasks::list_prs(&self.connection, decode(args)?),
+            "reconcile_pr_releases" => {
+                tasks::reconcile_releases(&mut self.connection, decode(args)?)
+            }
             "record_pr_status" => tasks::record_pr(&mut self.connection, decode(args)?),
             "record_search" => quality::record(&self.connection, &self.dir, decode(args)?),
             "submit_feedback" => quality::feedback(&self.connection, &self.dir, decode(args)?),

@@ -55,7 +55,7 @@ export type Entry = {
 export type TaskEntry = Entry & {
   warnings?: unknown[]; blockers?: unknown[]; context?: unknown; start_snapshot?: unknown;
   todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
-  pull_requests?: { task_id: string; url: string; state: string }[];
+  pull_requests?: { task_id: string; session_id: string; url: string; state: string }[];
   decision_candidates?: unknown[];
 };
 export type StructuredTaskDocument = { kind: string; title: string; body: string; status?: string };
@@ -183,7 +183,7 @@ export interface Operations {
   start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string }, TaskEntry];
   finish_task: [RecordArg & { body: string; status?: string; session_id?: string; documents?: StructuredTaskDocument[];
     pull_requests?: string[]; decisions?: string; used_sources?: string[]; misleading_sources?: string[]; missing_knowledge?: string[] }, TaskEntry];
-  resume_task: [RecordArg, TaskEntry];
+  resume_task: [RecordArg & { takeover_session_id?: string }, TaskEntry];
   get_task_run: [RecordArg, TaskEntry];
   get_settings: [Empty, Settings];
   save_settings: [Settings, Settings];

@@ -305,7 +305,7 @@ fn task_retries_conflicts_blockers_and_handoff_are_persisted() {
             .call(
                 "finish_task",
                 json!({
-                    "project_id": project_id, "id": id(&second), "body": "결과"
+                    "project_id": project_id, "id": id(&second), "body": "결과", "session_id": second["session_id"]
                 })
             )
             .is_err()
@@ -324,12 +324,12 @@ fn task_retries_conflicts_blockers_and_handoff_are_persisted() {
     let resumed = call(
         &mut store,
         "resume_task",
-        json!({"project_id": project_id, "id": id(&second)}),
+        json!({"project_id": project_id, "id": id(&second), "takeover_session_id": second["session_id"]}),
     );
     assert_eq!(resumed["status"], "in_progress");
     assert_ne!(resumed["session_id"], second["session_id"]);
     assert_eq!(resumed["blockers"], json!([]));
-    let finish = json!({"project_id": project_id, "id": id(&second), "body": "완료 및 확인"});
+    let finish = json!({"project_id": project_id, "id": id(&second), "body": "완료 및 확인", "session_id": resumed["session_id"]});
     let completed = call(&mut store, "finish_task", finish.clone());
     assert_eq!(completed["status"], "completed");
     assert_eq!(call(&mut store, "finish_task", finish), completed);
@@ -603,10 +603,15 @@ fn portable_project_restores_versions_links_and_entries_atomically() {
         "list_entries",
         json!({"project_id": target, "kind": "task"}),
     );
+    let imported_run = call(
+        &mut store,
+        "get_task_run",
+        json!({"project_id": target, "id": id(&tasks[0])}),
+    );
     let resumed = call(
         &mut store,
         "resume_task",
-        json!({"project_id": target, "id": id(&tasks[0])}),
+        json!({"project_id": target, "id": id(&tasks[0]), "takeover_session_id": imported_run["session_id"]}),
     );
     assert_eq!(resumed["status"], "in_progress");
     assert_ne!(resumed["todo_id"], id(&todo));
@@ -1329,7 +1334,7 @@ fn workflow_lease_expiry_and_context_refresh_preserve_start_snapshot() {
     let refreshed = call(
         &mut store,
         "refresh_task_context",
-        json!({"project_id":p,"id":id(&a)}),
+        json!({"project_id":p,"id":id(&a),"session_id":"one"}),
     );
     assert_ne!(refreshed["context"], a["context"]);
     let retrieved = call(
@@ -1370,7 +1375,7 @@ fn workflow_lease_expiry_and_context_refresh_preserve_start_snapshot() {
     call(
         &mut store,
         "link_task_todo",
-        json!({"project_id":p,"id":id(&b),"todo_id":""}),
+        json!({"project_id":p,"id":id(&b),"todo_id":"","session_id":"two"}),
     );
     assert!(
         call(
@@ -1398,13 +1403,13 @@ fn workflow_finish_is_atomic_and_tracks_pull_requests_until_terminal() {
         json!({"project_id":p,"title":"Release","todo_id":id(&todo),"branch":"release"}),
     );
     let task_id = id(&task);
-    let broken = json!({"project_id":p,"task_id":task_id,"body":"Ready","documents":[{"title":"Valid","body":"First"},{"title":"","body":"Invalid"}]});
+    let broken = json!({"project_id":p,"task_id":task_id,"session_id":task["session_id"],"body":"Ready","documents":[{"title":"Valid","body":"First"},{"title":"","body":"Invalid"}]});
     assert!(store.call("finish_task", broken).is_err());
     assert_eq!(
         call(&mut store, "list_documents", json!({"project_id":p})),
         json!([])
     );
-    let finish = json!({"project_id":p,"task_id":task_id,"body":"Ready","documents":[{"title":"Plan","kind":"brief","sections":{"Scope":"Release"}}],
+    let finish = json!({"project_id":p,"task_id":task_id,"session_id":task["session_id"],"body":"Ready","documents":[{"title":"Plan","kind":"brief","sections":{"Scope":"Release"}}],
         "pull_requests":["org/repo#1","https://github.com/org/repo/pull/2"],"decisions":"We decided to retain the schedule because it is predictable.",
         "used_sources":[p],"missing_knowledge":["Deployment timing"]});
     let saved = call(&mut store, "finish_task", finish.clone());
@@ -1424,7 +1429,7 @@ fn workflow_finish_is_atomic_and_tracks_pull_requests_until_terminal() {
     );
     let tracked = call(&mut store, "list_tracked_prs", json!({"project_id":p}));
     assert_eq!(tracked.as_array().unwrap().len(), 2);
-    let merged = json!({"project_id":p,"task_id":task_id,"url":"org/repo#1","state":"merged"});
+    let merged = json!({"project_id":p,"task_id":task_id,"session_id":task["session_id"],"url":"org/repo#1","state":"merged"});
     call(&mut store, "record_pr_status", merged.clone());
     assert_eq!(
         call(
@@ -1437,7 +1442,7 @@ fn workflow_finish_is_atomic_and_tracks_pull_requests_until_terminal() {
     call(
         &mut store,
         "record_pr_status",
-        json!({"project_id":p,"task_id":task_id,"url":"org/repo#2","state":"closed"}),
+        json!({"project_id":p,"task_id":task_id,"session_id":task["session_id"],"url":"org/repo#2","state":"closed"}),
     );
     let after = call(
         &mut store,
@@ -1476,7 +1481,7 @@ fn workflow_pr_updates_respect_manual_release_and_newer_owners() {
         call(
             &mut store,
             "finish_task",
-            json!({"project_id":p,"id":id(&task),"body":"Submitted","pull_requests":["org/repo#3"]}),
+            json!({"project_id":p,"id":id(&task),"session_id":task["session_id"],"body":"Submitted","pull_requests":["org/repo#3"]}),
         );
         if guard == "newer" {
             let next = call(
@@ -1487,7 +1492,7 @@ fn workflow_pr_updates_respect_manual_release_and_newer_owners() {
             call(
                 &mut store,
                 "link_task_todo",
-                json!({"project_id":p,"id":id(&next),"todo_id":""}),
+                json!({"project_id":p,"id":id(&next),"todo_id":"","session_id":next["session_id"]}),
             );
         } else if guard == "manual" {
             call(
@@ -1504,7 +1509,7 @@ fn workflow_pr_updates_respect_manual_release_and_newer_owners() {
         call(
             &mut store,
             "record_pr_status",
-            json!({"project_id":p,"task_id":id(&task),"url":"org/repo#3","state":state}),
+            json!({"project_id":p,"task_id":id(&task),"session_id":task["session_id"],"url":"org/repo#3","state":state}),
         );
         assert_eq!(
             call(
@@ -1748,4 +1753,215 @@ fn knowledge_wiki_attachments_and_prompt_resolution_are_scoped() {
         "Quality"
     );
     assert_eq!(call(&mut store, "copy_rules", args)["copied"], json!([]));
+}
+
+#[test]
+fn workflow_takeover_fences_legacy_and_stale_mutations() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let p = project(&mut store, "/work");
+    let todo = call(
+        &mut store,
+        "save_todo",
+        json!({"project_id":p,"title":"Release"}),
+    );
+    let start =
+        json!({"project_id":p,"todo_id":id(&todo),"title":"Release","request_key":"release"});
+    let run = call(&mut store, "start_task", start.clone());
+    let key = json!({"project_id":p,"id":id(&run)});
+    assert!(store.call("resume_task", key.clone()).is_err());
+    let mut takeover = key.clone();
+    takeover["takeover_session_id"] = run["session_id"].clone();
+    let resumed = call(&mut store, "resume_task", takeover.clone());
+    assert_ne!(run["session_id"], resumed["session_id"]);
+    assert!(store.call("resume_task", takeover).is_err());
+    assert!(store.call("start_task", start).is_err());
+
+    for (op, fields) in [
+        ("finish_task", json!({"body":"Stale result"})),
+        (
+            "finish_task",
+            json!({"body":"Stale cancellation","status":"cancelled"}),
+        ),
+        ("close_task_run", json!({"reason":"Stale close"})),
+        ("heartbeat_task", json!({})),
+        ("refresh_task_context", json!({})),
+        ("link_task_todo", json!({"todo_id":""})),
+    ] {
+        let mut args = key.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        assert!(
+            store.call(op, args.clone()).is_err(),
+            "{op} without session"
+        );
+        args["session_id"] = run["session_id"].clone();
+        assert!(store.call(op, args).is_err(), "{op} with stale session");
+    }
+    let saved = call(
+        &mut store,
+        "finish_task",
+        json!({
+            "project_id":p,"id":id(&run),"session_id":resumed["session_id"],"body":"Current result"
+        }),
+    );
+    assert_eq!(saved["status"], "completed");
+}
+
+#[test]
+fn workflow_resumed_release_uses_only_the_replacement_sessions_prs() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let p = project(&mut store, "/work");
+    let todo = call(
+        &mut store,
+        "save_todo",
+        json!({"project_id":p,"title":"Release"}),
+    );
+    let run = call(
+        &mut store,
+        "start_task",
+        json!({"project_id":p,"todo_id":id(&todo),"title":"Release"}),
+    );
+    call(
+        &mut store,
+        "finish_task",
+        json!({
+            "project_id":p,"id":id(&run),"session_id":run["session_id"],"body":"First attempt",
+            "pull_requests":["org/repo#1","org/repo#2"]
+        }),
+    );
+    let resumed = call(
+        &mut store,
+        "resume_task",
+        json!({"project_id":p,"id":id(&run)}),
+    );
+    let saved = call(
+        &mut store,
+        "finish_task",
+        json!({
+            "project_id":p,"id":id(&run),"session_id":resumed["session_id"],"body":"Retry",
+            "pull_requests":["org/repo#1"]
+        }),
+    );
+    assert_eq!(saved["pull_requests"].as_array().unwrap().len(), 1);
+    let todo_args = json!({"project_id":p,"id":id(&todo)});
+    let pending = call(&mut store, "get_todo", todo_args.clone());
+    assert_eq!(
+        pending["metadata"]["release_session_id"],
+        resumed["session_id"]
+    );
+    let update = |store: &mut Store, session: &Value| {
+        call(
+            store,
+            "record_pr_status",
+            json!({
+                "project_id":p,"task_id":id(&run),"session_id":session,"url":"org/repo#1","state":"merged"
+            }),
+        )
+    };
+    let history = json!({"project_id":p,"id":saved["metadata"]["history_document_id"]});
+    let before = call(&mut store, "get_document", history.clone());
+    update(&mut store, &run["session_id"]);
+    assert_eq!(
+        call(&mut store, "get_todo", todo_args.clone())["status"],
+        "pending_release"
+    );
+    assert_eq!(call(&mut store, "get_document", history), before);
+    update(&mut store, &resumed["session_id"]);
+    assert_eq!(
+        call(&mut store, "get_todo", todo_args)["status"],
+        "completed"
+    );
+}
+
+#[test]
+fn workflow_reconciles_deployed_pr_after_blocker_resolution_and_preserves_history_edits() {
+    let data = tempdir().unwrap();
+    let mut store = Store::open(data.path()).unwrap();
+    let p = project(&mut store, "/work");
+    let todo = call(
+        &mut store,
+        "save_todo",
+        json!({"project_id":p,"title":"Release"}),
+    );
+    let run = call(
+        &mut store,
+        "start_task",
+        json!({"project_id":p,"todo_id":id(&todo),"title":"Release"}),
+    );
+    let saved = call(
+        &mut store,
+        "finish_task",
+        json!({
+            "project_id":p,"id":id(&run),"session_id":run["session_id"],"body":"Original summary",
+            "pull_requests":["org/repo#1"]
+        }),
+    );
+    let blocker = call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id":p,"kind":"issue","todo_id":id(&todo),"blocking":true,"title":"Release sign-off","body":"Waiting"
+        }),
+    );
+    let history = &saved["metadata"]["history_document_id"];
+    let doc_args = json!({"project_id":p,"id":history});
+    let doc = call(&mut store, "get_document", doc_args.clone());
+    let edited_body = doc["body"]
+        .as_str()
+        .unwrap()
+        .replace("Original summary", "Edited summary")
+        + "\n\nMy follow-up notes";
+    let edited = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id":p,"id":history,"revision":doc["revision"],"title":"Edited title",
+            "body":edited_body,"status":"archived","favorite":true,"tags":["release"],
+            "metadata":{"task_id":id(&run),"task_session_id":run["session_id"],"custom":"keep"}
+        }),
+    );
+    call(
+        &mut store,
+        "record_pr_status",
+        json!({
+            "project_id":p,"task_id":id(&run),"session_id":run["session_id"],"url":"org/repo#1","state":"deployed"
+        }),
+    );
+    let updated = call(&mut store, "get_document", doc_args);
+    assert_eq!(updated["body"], edited_body.replace("· open", "· deployed"));
+    for field in ["title", "status", "favorite", "tags", "metadata"] {
+        assert_eq!(updated[field], edited[field], "{field}");
+    }
+    assert_eq!(
+        updated["revision"].as_i64(),
+        edited["revision"].as_i64().map(|r| r + 1)
+    );
+    assert_eq!(
+        call(&mut store, "reconcile_pr_releases", json!({"project_id":p})),
+        0
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({"project_id":p,"id":id(&blocker),"kind":"issue","title":"Release sign-off","body":"Approved","status":"resolved"}),
+    );
+    assert_eq!(
+        call(&mut store, "reconcile_pr_releases", json!({"project_id":p})),
+        1
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "get_todo",
+            json!({"project_id":p,"id":id(&todo)})
+        )["status"],
+        "completed"
+    );
+    assert_eq!(
+        call(&mut store, "reconcile_pr_releases", json!({"project_id":p})),
+        0
+    );
 }

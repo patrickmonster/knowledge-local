@@ -44,6 +44,8 @@ struct Run {
     started_at: String,
     finished_at: Option<String>,
     heartbeat_at: Option<String>,
+    #[serde(skip)]
+    session_required: bool,
 }
 
 fn run(row: &Row<'_>) -> rusqlite::Result<Run> {
@@ -58,12 +60,13 @@ fn run(row: &Row<'_>) -> rusqlite::Result<Run> {
         started_at: row.get(7)?,
         finished_at: row.get(8)?,
         heartbeat_at: row.get(9)?,
+        session_required: row.get(10)?,
     })
 }
 
 fn read_run(connection: &Connection, project_id: &str, id: &str) -> Result<Run> {
     connection.query_row(
-        "SELECT request_key, branch, worktree, session_id, paths, graph_nodes, todo_id, started_at, finished_at, heartbeat_at
+        "SELECT request_key, branch, worktree, session_id, paths, graph_nodes, todo_id, started_at, finished_at, heartbeat_at, session_required
          FROM task_runs WHERE project_id = ?1 AND id = ?2",
         params![project_id, id], run,
     ).optional()?.context("실행한 작업을 찾을 수 없습니다")
@@ -112,11 +115,16 @@ fn task_response(
     let run = read_run(connection, project_id, id)?;
     let context = snapshot(connection, id, true)?;
     let mut result: Map<String, Value> = decode(encode(entry)?)?;
-    result.extend(decode::<Map<String, Value>>(encode(run)?)?);
+    result.extend(decode::<Map<String, Value>>(encode(&run)?)?);
     result.extend(decode::<Map<String, Value>>(encode(context)?)?);
     result.insert(
         "pull_requests".into(),
-        json!(read_prs(connection, project_id, Some(id))?),
+        json!(read_prs(
+            connection,
+            project_id,
+            Some(id),
+            Some(&run.session_id)
+        )?),
     );
     if let Some(feedback) = latest_feedback(connection, id)? {
         result.insert("context_feedback".into(), feedback);
@@ -164,12 +172,15 @@ pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Va
                 "request_key already used with different input"
             );
             let mut result = task_response(&tx, &id, &input.project_id, false)?;
+            let initial = snapshot(&tx, &id, false)?;
+            ensure!(
+                initial.context["session_id"] == result["session_id"],
+                "The original task session has been replaced"
+            );
             result
                 .as_object_mut()
                 .unwrap()
-                .extend(decode::<Map<String, Value>>(encode(snapshot(
-                    &tx, &id, false,
-                )?)?)?);
+                .extend(decode::<Map<String, Value>>(encode(initial)?)?);
             return Ok(result);
         }
     }
@@ -251,7 +262,15 @@ fn set_run_status(
     Ok(())
 }
 
-pub(super) fn resume(connection: &mut Connection, input: ResourceId) -> Result<Value> {
+#[derive(Deserialize)]
+pub(super) struct ResumeInput {
+    #[serde(flatten)]
+    resource: ResourceId,
+    takeover_session_id: Option<String>,
+}
+
+pub(super) fn resume(connection: &mut Connection, request: ResumeInput) -> Result<Value> {
+    let input = request.resource;
     expire(connection, &input.project_id)?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let entry = entries::read(&tx, &input.project_id, &input.id)?;
@@ -261,11 +280,23 @@ pub(super) fn resume(connection: &mut Connection, input: ResourceId) -> Result<V
         entry.status != "abandoned",
         "Start a new run after abandonment"
     );
+    if info.finished_at.is_none() {
+        ensure!(
+            request.takeover_session_id.as_deref() == Some(info.session_id.as_str()),
+            "Active task takeover requires its current session ID"
+        );
+        info.session_required = true;
+    } else {
+        ensure!(
+            request.takeover_session_id.is_none(),
+            "Task is no longer active"
+        );
+    }
     tx.execute("DELETE FROM todo_leases WHERE task_id=?1", [&entry.id])?;
     info.session_id = Uuid::new_v4().to_string();
     tx.execute(
-        "UPDATE task_runs SET session_id = ?2, finished_at = NULL WHERE id = ?1",
-        params![input.id, info.session_id],
+        "UPDATE task_runs SET session_id = ?2, finished_at = NULL, finish_input = NULL, session_required = ?3 WHERE id = ?1",
+        params![input.id, info.session_id, info.session_required],
     )?;
     acquire(&tx, &entry, &info)?;
     let mode = entry
@@ -322,7 +353,7 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         entry.status != "abandoned",
         "Abandoned tasks cannot be finished"
     );
-    verify_session(&info, input.session_id.as_deref())?;
+    verify_session(&tx, &entry.id, &info, input.session_id.as_deref())?;
     ensure!(
         matches!(
             status.as_str(),
@@ -400,8 +431,8 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
     }
     for url in &prs {
         tx.execute(
-            "INSERT INTO task_pull_requests(task_id,url) VALUES (?1,?2) ON CONFLICT DO NOTHING",
-            params![entry.id, url],
+            "INSERT INTO task_pull_requests(task_id,session_id,url) VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
+            params![entry.id, info.session_id, url],
         )?;
     }
     input
@@ -418,9 +449,19 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         &tx,
         &entry.project_id,
         &entry.id,
+        &info.session_id,
         &entry.title,
-        &history_body(&tx, &entry.project_id, &entry.id, &input.body)?,
-        reusable_history(&tx, &entry.project_id, previous_history_id).as_deref(),
+        &format!(
+            "{}{}",
+            input.body,
+            pr_section(&read_prs(
+                &tx,
+                &entry.project_id,
+                Some(&entry.id),
+                Some(&info.session_id)
+            )?)?
+        ),
+        previous_history_id,
     )?;
     input
         .metadata
@@ -444,13 +485,16 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         params![entry.id, fingerprint],
     )?;
     if let Some(todo) = &info.todo_id {
-        let owns = owns_todo(&tx, &info, &entry.id)?;
-        if owns && (status == "completed" || (status == "partial" && !prs.is_empty())) {
+        if status == "completed" || (status == "partial" && !prs.is_empty()) {
             let todo = entries::read(&tx, &entry.project_id, todo)?;
-            if !matches!(
-                todo.status.as_str(),
-                "checklist" | "completed" | "pending_release"
-            ) {
+            if !matches!(todo.status.as_str(), "checklist" | "completed")
+                && (todo.status != "pending_release"
+                    || (todo.metadata.get("release_auto") == Some(&Value::Bool(true))
+                        && todo
+                            .metadata
+                            .get("release_task_id")
+                            .is_none_or(Value::is_null)))
+            {
                 let next = if prs.is_empty() {
                     "completed"
                 } else {
@@ -460,6 +504,7 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
                 if !prs.is_empty() {
                     changes.insert("release_task_id".into(), json!(entry.id));
                     changes.insert("release_auto".into(), json!(true));
+                    changes.insert("release_session_id".into(), json!(info.session_id));
                     if todo
                         .metadata
                         .get("branch")
@@ -837,18 +882,21 @@ mod tests {
     }
 }
 
-fn verify_session(run: &Run, session: Option<&str>) -> Result<()> {
+fn verify_session(db: &Connection, task: &str, run: &Run, session: Option<&str>) -> Result<()> {
     ensure!(
-        session.is_none_or(|id| id == run.session_id),
-        "Task session has changed"
+        session.map_or(!run.session_required, |id| id == run.session_id),
+        "The current task session ID is required"
     );
+    if run.finished_at.is_none() && run.todo_id.is_some() {
+        ensure!(owns_todo(db, run, task)?, "Task no longer owns the todo");
+    }
     Ok(())
 }
 
 fn owns_todo(db: &Connection, run: &Run, task: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM todo_leases WHERE task_id=?1 AND session_id=?2 AND expires_at>unixepoch())",
-        params![task,run.session_id], |r| r.get(0),
+        "SELECT EXISTS(SELECT 1 FROM todo_leases WHERE task_id=?1 AND session_id=?2 AND todo_id=?3 AND expires_at>unixepoch())",
+        params![task, run.session_id, run.todo_id], |r| r.get(0),
     )?)
 }
 
@@ -868,10 +916,27 @@ fn acquire(db: &Connection, task: &Entry, run: &Run) -> Result<()> {
         "Todo is already leased by another task session"
     );
     db.execute(
-        "UPDATE task_runs SET heartbeat_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
+        "UPDATE task_runs SET session_required=1, heartbeat_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1",
         [&task.id],
     )?;
-    workflow::clear_release_owner(db, todo, None)
+    // Leave an automatic release eligible for reassignment when the new session finishes.
+    if todo.metadata.get("release_auto") == Some(&Value::Bool(true))
+        && todo
+            .metadata
+            .get("release_task_id")
+            .is_some_and(Value::is_string)
+    {
+        workflow::patch(
+            db,
+            todo,
+            None,
+            Map::from_iter([
+                ("release_task_id".into(), Value::Null),
+                ("release_session_id".into(), Value::Null),
+            ]),
+        )?;
+    }
+    Ok(())
 }
 
 fn abandon(db: &Connection, project: &str, task: &str, reason: &str) -> Result<()> {
@@ -930,10 +995,9 @@ pub(super) fn heartbeat(db: &mut Connection, input: SessionInput) -> Result<Valu
     expire(db, project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let run = read_run(&tx, project, id)?;
-    verify_session(&run, input.session_id.as_deref())?;
+    verify_session(&tx, id, &run, input.session_id.as_deref())?;
     ensure!(run.finished_at.is_none(), "Task is closed");
     if run.todo_id.is_some() {
-        ensure!(owns_todo(&tx, &run, id)?, "Task no longer owns the todo");
         tx.execute(
             "UPDATE todo_leases SET expires_at=unixepoch()+3600 WHERE task_id=?1",
             [id],
@@ -975,7 +1039,7 @@ pub(super) fn link_todo(db: &mut Connection, input: LinkInput) -> Result<Value> 
     expire(db, project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut info = read_run(&tx, project, id)?;
-    verify_session(&info, input.task.session_id.as_deref())?;
+    verify_session(&tx, id, &info, input.task.session_id.as_deref())?;
     let task = entries::read(&tx, project, id)?;
     check_revision(input.task.resource.revision, task.revision)?;
     let todo = input.todo_id.filter(|id| !id.is_empty());
@@ -1011,7 +1075,7 @@ pub(super) fn refresh(db: &mut Connection, input: SessionInput) -> Result<Value>
     expire(db, project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let info = read_run(&tx, project, id)?;
-    verify_session(&info, input.session_id.as_deref())?;
+    verify_session(&tx, id, &info, input.session_id.as_deref())?;
     ensure!(info.finished_at.is_none(), "Task is closed");
     let task = entries::read(&tx, project, id)?;
     check_revision(input.resource.revision, task.revision)?;
@@ -1036,7 +1100,7 @@ pub(super) fn close(db: &mut Connection, input: CloseInput) -> Result<Value> {
     expire(db, project)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let info = read_run(&tx, project, id)?;
-    verify_session(&info, input.task.session_id.as_deref())?;
+    verify_session(&tx, id, &info, input.task.session_id.as_deref())?;
     ensure!(info.finished_at.is_none(), "Task is closed");
     check_revision(
         input.task.resource.revision,
@@ -1198,7 +1262,7 @@ pub(super) fn feedback(db: &mut Connection, input: FeedbackInput) -> Result<Valu
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let id = &input.task.resource.id;
     let info = read_run(&tx, &input.task.resource.project_id, id)?;
-    verify_session(&info, input.task.session_id.as_deref())?;
+    verify_session(&tx, id, &info, input.task.session_id.as_deref())?;
     let result = save_feedback(&tx, id, input.feedback)?;
     tx.commit()?;
     Ok(result)
@@ -1292,45 +1356,108 @@ fn normalize_prs(values: &[String]) -> Result<Vec<String>> {
     Ok(urls)
 }
 
-fn read_prs(db: &Connection, project: &str, task: Option<&str>) -> Result<Vec<Value>> {
-    let mut stmt = db.prepare("SELECT p.task_id,p.url,p.state FROM task_pull_requests p
-        JOIN task_runs r ON r.id=p.task_id WHERE r.project_id=?1 AND (?2 IS NULL OR r.id=?2) ORDER BY p.task_id,p.url")?;
+fn read_prs(
+    db: &Connection,
+    project: &str,
+    task: Option<&str>,
+    session: Option<&str>,
+) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare(
+        "SELECT p.task_id,p.session_id,p.url,p.state FROM task_pull_requests p
+        JOIN task_runs r ON r.id=p.task_id
+        WHERE r.project_id=?1 AND (?2 IS NULL OR r.id=?2) AND (?3 IS NULL OR p.session_id=?3)
+        ORDER BY p.task_id,p.session_id,p.url",
+    )?;
     Ok(stmt
-        .query_map(params![project, task], |r| {
-            Ok(json!({"task_id":r.get::<_,String>(0)?,
-        "url":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?}))
+        .query_map(params![project, task, session], |r| {
+            Ok(
+                json!({"task_id":r.get::<_,String>(0)?, "session_id":r.get::<_,String>(1)?,
+        "url":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?}),
+            )
         })?
         .collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn list_prs(db: &Connection, input: workflow::ProjectInput) -> Result<Value> {
     require_project(db, &input.project_id)?;
-    encode(read_prs(db, &input.project_id, None)?)
+    encode(read_prs(db, &input.project_id, None, None)?)
 }
 
-fn history_body(db: &Connection, project: &str, id: &str, summary: &str) -> Result<String> {
-    let prs = read_prs(db, project, Some(id))?;
+fn pr_section(prs: &[Value]) -> Result<String> {
     if prs.is_empty() {
-        return Ok(summary.to_owned());
+        return Ok(String::new());
     }
-    let mut body = format!("{summary}\n\n## Pull requests\n");
+    let mut section = "\n\n<!-- task-prs:start -->\n## Pull requests\n".to_owned();
     for pr in prs {
         let url = pr["url"].as_str().context("PR URL missing")?;
         let state = pr["state"].as_str().context("PR state missing")?;
-        body.push_str(&format!("\n- [{url}]({url}) · {state}"));
+        section.push_str(&format!("\n- [{url}]({url}) · {state}"));
     }
-    Ok(body)
+    section.push_str("\n<!-- task-prs:end -->");
+    Ok(section)
 }
 
-fn reusable_history(db: &Connection, project: &str, id: Option<&str>) -> Option<String> {
-    id.filter(|id| documents::read(db, project, id).is_ok_and(|doc| doc.deleted_at.is_none()))
-        .map(str::to_owned)
+fn complete_release(db: &Connection, project: &str, task: &str, run: &Run) -> Result<bool> {
+    let Some(id) = &run.todo_id else {
+        return Ok(false);
+    };
+    let todo = entries::read(db, project, id)?;
+    if run.finished_at.is_none()
+        || todo.status != "pending_release"
+        || todo.metadata.get("release_auto") != Some(&Value::Bool(true))
+        || todo.metadata.get("release_task_id").and_then(Value::as_str) != Some(task)
+        || todo
+            .metadata
+            .get("release_session_id")
+            .and_then(Value::as_str)
+            != Some(run.session_id.as_str())
+    {
+        return Ok(false);
+    }
+    let prs = read_prs(db, project, Some(task), Some(&run.session_id))?;
+    if prs.iter().all(|pr| pr["state"] != "open")
+        && prs
+            .iter()
+            .any(|pr| pr["state"] == "merged" || pr["state"] == "deployed")
+        && blockers(db, project, Some(id))?.is_empty()
+    {
+        workflow::patch(db, todo, Some("completed".into()), Map::new())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn reconcile_releases(
+    db: &mut Connection,
+    input: workflow::ProjectInput,
+) -> Result<Value> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_project(&tx, &input.project_id)?;
+    let tasks = {
+        let mut stmt = tx.prepare(
+            "SELECT r.id FROM task_runs r JOIN entries t ON t.id=r.todo_id
+             WHERE r.project_id=?1 AND r.finished_at IS NOT NULL AND t.status='pending_release'
+             AND json_extract(t.metadata,'$.release_auto')=1
+             AND json_extract(t.metadata,'$.release_task_id')=r.id
+             AND json_extract(t.metadata,'$.release_session_id')=r.session_id",
+        )?;
+        stmt.query_map([&input.project_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut completed = 0;
+    for task in tasks {
+        let run = read_run(&tx, &input.project_id, &task)?;
+        completed += usize::from(complete_release(&tx, &input.project_id, &task, &run)?);
+    }
+    tx.commit()?;
+    encode(completed)
 }
 
 #[derive(Deserialize)]
 pub(super) struct PrInput {
     project_id: String,
     task_id: String,
+    session_id: String,
     url: String,
     state: String,
 }
@@ -1344,77 +1471,67 @@ pub(super) fn record_pr(db: &mut Connection, input: PrInput) -> Result<Value> {
         "Invalid PR state"
     );
     let url = normalize_prs(&[input.url])?.remove(0);
-    expire(db, &input.project_id)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let task = entries::read(&tx, &input.project_id, &input.task_id)?;
     let run = read_run(&tx, &input.project_id, &input.task_id)?;
-    let previous: String = tx
-        .query_row(
-            "SELECT state FROM task_pull_requests WHERE task_id=?1 AND url=?2",
-            params![task.id, url],
-            |r| r.get(0),
-        )
-        .optional()?
-        .context("Pull request is not tracked by this task")?;
-    let state = match (previous.as_str(), input.state.as_str()) {
-        ("deployed", _) | ("merged", "open" | "closed") => previous.as_str(),
+    let mut prs = read_prs(
+        &tx,
+        &task.project_id,
+        Some(&task.id),
+        Some(&input.session_id),
+    )?;
+    let index = prs
+        .iter()
+        .position(|pr| pr["url"] == url)
+        .context("Pull request is not tracked by this task session")?;
+    let previous = prs[index]["state"].as_str().context("PR state missing")?;
+    let state = match (previous, input.state.as_str()) {
+        ("deployed", _) | ("merged", "open" | "closed") => previous,
         (_, state) => state,
     };
+    let current = input.session_id == run.session_id && run.finished_at.is_some();
     if state != previous {
         tx.execute(
-            "UPDATE task_pull_requests SET state=?3 WHERE task_id=?1 AND url=?2",
-            params![task.id, url, state],
+            "UPDATE task_pull_requests SET state=?4 WHERE task_id=?1 AND session_id=?2 AND url=?3",
+            params![task.id, input.session_id, url, state],
         )?;
         append_event(
             &tx,
             &task.id,
             "pr_status",
-            &json!({"url":url,"state":state}),
+            &json!({"session_id":input.session_id,"url":url,"state":state}),
         )?;
-        let previous_history = task
-            .metadata
-            .get("history_document_id")
-            .and_then(Value::as_str);
-        if run.finished_at.is_some()
-            && let Some(history) = reusable_history(&tx, &task.project_id, previous_history)
+        if current
+            && let Some(history) = task
+                .metadata
+                .get("history_document_id")
+                .and_then(Value::as_str)
+            && let Ok(document) = documents::read(&tx, &task.project_id, history)
+            && document.deleted_at.is_none()
+            && document.metadata.get("task_id").and_then(Value::as_str) == Some(task.id.as_str())
+            && document
+                .metadata
+                .get("task_session_id")
+                .and_then(Value::as_str)
+                == Some(input.session_id.as_str())
         {
-            let document = documents::read(&tx, &task.project_id, &history)?;
-            let finish: Option<String> = tx.query_row(
-                "SELECT finish_input FROM task_runs WHERE id=?1",
-                [&task.id],
-                |r| r.get(0),
-            )?;
-            let finish = finish
-                .as_deref()
-                .map(serde_json::from_str::<Value>)
-                .transpose()?
-                .unwrap_or_default();
-            let summary = finish["body"].as_str().unwrap_or(&task.body);
-            documents::write_task_history(
-                &tx,
-                &task.project_id,
-                &task.id,
-                &document.title,
-                &history_body(&tx, &task.project_id, &task.id, summary)?,
-                Some(&history),
-            )?;
+            // Replace only the exact generated section. A manual edit to it takes precedence.
+            let old = pr_section(&prs)?;
+            if document.body.match_indices(&old).count() == 1 {
+                prs[index]["state"] = json!(state);
+                let body = document.body.replacen(&old, &pr_section(&prs)?, 1);
+                documents::write(
+                    &tx,
+                    decode(json!({
+                        "project_id": task.project_id, "id": document.id, "title": document.title,
+                        "body": body, "revision": document.revision,
+                    }))?,
+                )?;
+            }
         }
     }
-    if let Some(todo) = run.todo_id.as_ref() {
-        let todo = entries::read(&tx, &task.project_id, todo)?;
-        let prs = read_prs(&tx, &task.project_id, Some(&task.id))?;
-        if todo.status == "pending_release"
-            && todo.metadata.get("release_auto") == Some(&Value::Bool(true))
-            && todo.metadata.get("release_task_id").and_then(Value::as_str)
-                == Some(task.id.as_str())
-            && prs.iter().all(|pr| pr["state"] != "open")
-            && prs
-                .iter()
-                .any(|pr| pr["state"] == "merged" || pr["state"] == "deployed")
-            && blockers(&tx, &task.project_id, Some(&todo.id))?.is_empty()
-        {
-            workflow::patch(&tx, todo, Some("completed".into()), Map::new())?;
-        }
+    if current {
+        complete_release(&tx, &task.project_id, &task.id, &run)?;
     }
     let result = task_response(&tx, &task.id, &task.project_id, false)?;
     tx.commit()?;
