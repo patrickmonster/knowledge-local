@@ -45,7 +45,7 @@ test.beforeEach(async ({ page }) => {
           case 'get_graph': return { nodes: [graphNode, graphFile], edges: [{ source: graphFile.id, target: graphNode.id, kind: 'contains' }] };
           case 'analyze_impact': return { impacted: [graphFile] };
           case 'get_file_context': return { path: graphNode.path, nodes: [graphNode], chunks: [{ id: 'code', title: 'greet', body: 'fn greet() {}', line: 8 }] };
-          case 'get_mcp_status': return { enabled: true, token: 'fixture-token', bridge: 'knowledge-mcp.exe', url: 'http://127.0.0.1:8765/mcp', read_only: true };
+          case 'get_mcp_status': return { enabled: true, token: 'fixture-token', bridge: 'knowledge-mcp.exe', url: 'http://127.0.0.1:8765/mcp' };
           case 'get_settings': return settings;
           case 'save_settings': settings = { ...settings, ...args }; return settings;
           case 'get_embedding_status': return { ready: false, message: '모델 준비 필요', model_dir: 'C:\\모델' };

@@ -77,14 +77,9 @@ async fn transports() -> Result<()> {
     let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}});
     let read = http(&list, &token, "").await?;
     assert!(
-        read.contains("list_projects") && !read.contains("start_task"),
+        read.contains("list_projects") && read.contains("start_task"),
         "{read}"
     );
-    host.dispatch(
-        "set_mcp_access",
-        json!({"read_only":false,"project_id":null}),
-    )
-    .await?;
     let p = home.join("테스트");
     std::fs::create_dir_all(&p)?;
     let project = host.register(p).await?;

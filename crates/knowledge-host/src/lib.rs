@@ -112,13 +112,15 @@ impl Host {
         let access = if root.join("access.json").is_file() {
             serde_json::from_slice(&fs::read(root.join("access.json"))?)?
         } else {
-            json!({"read_only":true,"project_id":null})
+            json!({"project_id":null})
         };
         ensure!(
-            access["read_only"].is_boolean()
+            access.is_object()
                 && (access["project_id"].is_null() || access["project_id"].is_string()),
             "권한 파일 형식 오류"
         );
+        // 이전 버전이 저장한 read_only 값은 버린다. MCP는 항상 읽기와 쓰기가 가능하다.
+        let access = json!({"project_id":access["project_id"]});
         let inner = Inner {
             token: secret(&root)?,
             oauth: Mutex::new(oauth::OAuth::open(&root)?),
@@ -275,11 +277,10 @@ impl Host {
                 Ok(v)
             }
             "set_mcp_access" => {
-                let read_only = args["read_only"].as_bool().context("읽기 권한 누락")?;
                 if !args["project_id"].is_null() {
                     self.0.store.call("get_project", args.clone()).await?;
                 }
-                let access = json!({"read_only":read_only,"project_id":args["project_id"]});
+                let access = json!({"project_id":args["project_id"]});
                 let mut guard = self.0.access.write().await;
                 let tmp = self.0.root.join("access.tmp");
                 fs::write(&tmp, serde_json::to_vec(&access)?)?;
