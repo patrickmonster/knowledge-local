@@ -257,7 +257,7 @@ export const copy = {
   exportProject: ['프로젝트 내보내기', 'Export project'],
   importProject: ['프로젝트 가져오기', 'Import project'],
   projectTransfer: ['프로젝트 데이터', 'Project data'],
-  importProjectHint: ['프로젝트 데이터 가져오기는 비어 있는 프로젝트에서만 지원됩니다.', 'Project data can only be imported into an empty project.'],
+  importProjectHint: ['JSON 또는 Markdown ZIP을 선택하면 추가할 기록과 건너뛸 중복 건수를 확인할 수 있습니다.', 'Choose JSON or Markdown ZIP to preview additions and skipped duplicates.'],
   guideSync: ['에이전트 가이드 동기화', 'Sync agent guides'],
   guideSyncHint: ['프로젝트 루트의 AGENTS.md와 CLAUDE.md에서 앱이 관리하는 내용을 업데이트합니다.', 'Update the app-managed content in AGENTS.md and CLAUDE.md at the project root.'],
   autoBackup: ['자동 백업', 'Automatic backup'],

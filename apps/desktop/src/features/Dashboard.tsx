@@ -3,13 +3,14 @@ import { Database, Download, FileCode2, FileText, FolderOpen, GitBranch, Pause, 
 import { dispatch, errorMessage, type IndexStatus, type Project } from '../api';
 import { ErrorText, Loading, useActions, useExternalChanges, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
+import { ProjectTools, Usage } from './ProjectTools';
 import { QualityReportCard } from './QualityReport';
 
 export function Dashboard({ project, index, indexing, indexError, runIndex, openDocument, openDecision, openGraph, openDocuments, onImport, controlIndex }: {
   project: Project; index?: IndexStatus | null; indexing: boolean; indexError: string; runIndex: () => void;
   openDocument: (id: string) => void; openDecision: (id: string) => void; openGraph: () => void; openDocuments: () => void; onImport: () => void; controlIndex: (op: 'pause_index' | 'cancel_index' | 'resume_index') => Promise<void>;
 }) {
-  const { t, date } = useLanguage();
+  const { t, date, language } = useLanguage();
   const { confirm, notice } = useActions();
   const [indexPending, setIndexPending] = useState(false);
   const [pending, setPending] = useState(false);
@@ -42,19 +43,18 @@ export function Dashboard({ project, index, indexing, indexError, runIndex, open
     { icon: GitBranch, label: 'edges', value: index?.edges, action: openGraph },
   ];
 
-  const projectAction = async (action: 'export_project' | 'import_project' | 'sync_guides') => {
+  const projectAction = async (action: 'export_project' | 'import_project' | 'sync_guides', markdown = false) => {
     if (pending) return;
-    if (action === 'import_project' && !await confirm({ title: t('importProject'), description: t('importProjectHint'), action: t('importProject') })) return;
     if (action === 'sync_guides' && !await confirm({ title: t('guideSync'), description: t('guideSyncHint'), action: t('guideSync') })) return;
     setPending(true);
     setProjectError('');
     try {
       const args = { project_id: project.id };
       if (action === 'export_project') {
-        const path = await dispatch(action, args);
+        const path = await dispatch(action, { ...args, markdown });
         if (path) notice(path);
       } else if (action === 'import_project') {
-        if (await dispatch(action, args)) {
+        if (await dispatch(action, { ...args, language })) {
           onImport();
           notice(t('saved'));
         }
@@ -113,6 +113,8 @@ export function Dashboard({ project, index, indexing, indexError, runIndex, open
         <div><dt>{t('searchP95Ms')}</dt><dd>{stats.value.p95_ms?.toLocaleString(undefined, { maximumFractionDigits: 1 }) ?? '—'} ms</dd></div>
       </dl>
     </section>}
+    <Usage projectId={project.id} />
+    <ProjectTools project={data} refresh={details.refresh} />
     <QualityReportCard projectId={project.id} openDocument={openDocument} openDecision={openDecision} />
     <section className="settings-card">
       <h2>{t('projectTransfer')}</h2>
@@ -120,7 +122,8 @@ export function Dashboard({ project, index, indexing, indexError, runIndex, open
       <div className="setting-row wrap">
         <p>{t('importProjectHint')}</p><div className="button-row">
           <button className="button secondary" disabled={pending} onClick={() => void projectAction('export_project')}><Download size={16} />{t('exportProject')}</button>
-          <button className="button secondary" disabled={pending || Boolean(data.document_count)} onClick={() => void projectAction('import_project')}><Upload size={16} />{t('importProject')}</button>
+          <button className="button secondary" disabled={pending} onClick={() => void projectAction('export_project', true)}><Download size={16} />Markdown ZIP</button>
+          <button className="button secondary" disabled={pending} onClick={() => void projectAction('import_project')}><Upload size={16} />{t('importProject')}</button>
         </div>
       </div>
       <div className="setting-row wrap"><p>{t('guideSyncHint')}</p>

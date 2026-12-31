@@ -2633,8 +2633,10 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "ureq",
  "uuid",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -2668,12 +2670,14 @@ name = "knowledge-store"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
  "similar",
  "tempfile",
+ "url",
  "uuid",
 ]
 

@@ -1,0 +1,20 @@
+.project-tools summary { cursor: pointer; font-size: 15px; font-weight: 650; }
+.project-tools summary svg { color: var(--accent); vertical-align: middle; margin: 0 7px; }
+.project-tools fieldset { border: 0; margin: 15px 0 0; padding: 0; min-width: 0; }
+.project-tools legend { padding: 0; font-weight: 600; }
+.project-tools p, .usage-dates { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.project-tools form { display: flex; gap: 8px; margin-top: 8px; }
+.project-tools form :is(input, select) { flex: 1; }
+.project-tools input[type=number] { width: 70px; }
+.project-tools code { overflow-wrap: anywhere; }
+.usage-chart { display: flex; height: 108px; gap: 2px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.usage-chart div { flex: 1; display: flex; align-items: end; justify-content: center; }
+.usage-chart i { width: min(100%, 42px); background: var(--accent); border-radius: 3px 3px 0 0; }
+.usage-chart div:hover { background: var(--accent-soft); }
+.usage-dates { display: flex; justify-content: space-between; }
+.usage-ranking { min-width: 0; max-height: 190px; overflow: auto; font-size: 12px; }
+.usage-ranking h3 { font-size: 13px; margin: 8px 0; }
+.usage-ranking div { display: grid; grid-template-columns: 1fr 25% 35px; gap: 6px; align-items: center; margin-bottom: 5px; }
+.usage-ranking span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.usage-ranking meter { width: 100%; }
+.usage-ranking strong { text-align: right; }

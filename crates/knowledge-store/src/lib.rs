@@ -1,5 +1,8 @@
 //! 로컬 지식베이스의 SQLite 저장소.
 
+mod activity;
+mod connections;
+pub use connections::repository_key;
 mod backup;
 mod chats;
 mod documents;
@@ -7,6 +10,7 @@ mod entries;
 mod portable;
 mod projects;
 mod quality;
+mod server_export;
 mod similarity;
 mod tasks;
 mod wiki;
@@ -29,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/003_search_quality.sql"),
     include_str!("../migrations/004_wiki_mentions.sql"),
     include_str!("../migrations/005_ai_chats.sql"),
+    include_str!("../migrations/009_integrations.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -63,11 +68,27 @@ impl Store {
 
     pub fn call(&mut self, op: &str, args: Value) -> Result<Value> {
         ensure!(args.is_object(), "연산 인자는 JSON 객체여야 합니다");
+        if matches!(
+            op,
+            "start_task" | "get_task_run" | "get_task_context" | "resume_task" | "finish_task"
+        ) {
+            return self.task_call(op, args);
+        }
         match op {
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),
             "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),
             "delete_ai_chat" => chats::delete(&self.connection, decode(args)?),
+            "record_activity" => activity::record(&self.connection, args),
+            "get_usage_stats" => activity::stats(&self.connection, args),
+            "add_project_repository"
+            | "remove_project_repository"
+            | "list_project_upstreams"
+            | "request_project_upstream"
+            | "remove_project_upstream"
+            | "create_upstream_issue" => connections::manage(&mut self.connection, op, args),
+            "task_project_sources" => connections::task_sources(&self.connection, args),
+            "ingest_github_issues" => connections::import_issues(&mut self.connection, args),
             "list_projects" => projects::list(&self.connection),
             "register_project" => projects::register(&mut self.connection, decode(args)?),
             "update_project" => projects::update(&mut self.connection, decode(args)?),
@@ -114,11 +135,6 @@ impl Store {
             "get_entry" => entries::get(&self.connection, decode(args)?),
             "delete_entry" => entries::delete(&mut self.connection, decode(args)?),
             "entry_history" => entries::history(&self.connection, decode(args)?),
-            "start_task" => tasks::start(&mut self.connection, decode(args)?),
-            "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
-            "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
-            "get_task_run" => tasks::get(&self.connection, decode(args)?),
-            "get_task_context" => tasks::get_context(&self.connection, decode(args)?),
             "record_search" => quality::record(&self.connection, &self.dir, decode(args)?),
             "submit_feedback" => quality::feedback(&self.connection, &self.dir, decode(args)?),
             "get_search_stats" => quality::stats(&self.connection, decode(args)?),
@@ -146,6 +162,40 @@ impl Store {
             "restore_backup" => backup::restore(&mut self.connection, &self.dir, decode(args)?),
             _ => bail!("지원하지 않는 저장소 연산입니다: {op}"),
         }
+    }
+    fn task_call(&mut self, op: &str, mut args: Value) -> Result<Value> {
+        let object = args.as_object_mut().context("작업 인자 누락")?;
+        let scoped = object.remove("_scoped") == Some(Value::Bool(true));
+        let related = object.remove("related_project_ids").unwrap_or(json!([]));
+        ensure!(
+            related.as_array().is_some_and(|ids| ids.len() <= 20),
+            "관련 프로젝트는 최대 20개입니다"
+        );
+        for id in related.as_array().into_iter().flatten() {
+            require_project(&self.connection, id.as_str().context("프로젝트 ID 누락")?)?;
+        }
+        let mut source_args =
+            json!({"project_id":args["project_id"],"id":args["id"],"related_project_ids":related});
+        let mut response = match op {
+            "start_task" => tasks::start(&mut self.connection, decode(args)?),
+            "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
+            "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
+            "get_task_run" => tasks::get(&self.connection, decode(args)?),
+            "get_task_context" => tasks::get_context(&self.connection, decode(args)?),
+            _ => unreachable!(),
+        }?;
+        if !scoped && op != "finish_task" {
+            if let Some(id) = response.get("id") {
+                source_args["id"] = id.clone();
+            }
+            let sources = connections::task_sources(&self.connection, source_args)?;
+            if let (Some(context), Value::Object(fields)) =
+                (response["context"].as_object_mut(), sources)
+            {
+                context.extend(fields);
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -305,6 +355,17 @@ fn validate_schema(
             ["ai_chats", "ai_turns"]
                 .into_iter()
                 .filter(|_| version >= 5),
+        )
+        .chain(
+            [
+                "project_repositories",
+                "upstreams",
+                "activity",
+                "imported_records",
+                "github_issues",
+            ]
+            .into_iter()
+            .filter(|_| version >= 6),
         )
     {
         let exists: bool = connection.query_row(

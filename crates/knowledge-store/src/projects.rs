@@ -14,7 +14,8 @@ const PROJECT_QUERY: &str = "
                   WHERE project_id = p.id ORDER BY path) pp),
            (SELECT git_remote FROM project_paths WHERE project_id = p.id AND path = p.path),
            (SELECT git_branch FROM project_paths WHERE project_id = p.id AND path = p.path),
-           CASE WHEN json_type(p.metadata, '$.description') = 'text' THEN json_extract(p.metadata, '$.description') END
+           CASE WHEN json_type(p.metadata, '$.description') = 'text' THEN json_extract(p.metadata, '$.description') END,
+           (SELECT json_group_array(repository) FROM project_repositories WHERE project_id=p.id)
     FROM projects p";
 
 #[derive(Serialize)]
@@ -30,6 +31,7 @@ struct Project {
     git_branch: Option<String>,
     description: Option<String>,
     paths: Vec<Value>,
+    repositories: Vec<String>,
 }
 
 fn project(row: &Row<'_>) -> rusqlite::Result<Project> {
@@ -42,6 +44,7 @@ fn project(row: &Row<'_>) -> rusqlite::Result<Project> {
         updated_at: row.get(5)?,
         document_count: row.get(6)?,
         paths: read_json(row, 7)?,
+        repositories: read_json(row, 11)?,
         git_remote: row.get(8)?,
         git_branch: row.get(9)?,
         description: row.get(10)?,

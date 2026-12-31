@@ -15,6 +15,8 @@ export type Project = {
   branch?: string;
   git_branch?: string;
   document_count?: number;
+  repositories?: string[];
+  metadata?: { github_repository?: string | null };
 };
 export type KnowledgeDocument = {
   id: string;
@@ -177,8 +179,8 @@ export interface Operations {
   backup: [Empty, { path: string }];
   list_backups: [Empty, Backup[]];
   restore_backup: [{ name: string }, { path: string; safety_backup?: string }];
-  export_project: [ProjectArg, string | null];
-  import_project: [ProjectArg, Record<string, unknown> | null];
+  export_project: [ProjectArg & { markdown?: boolean }, string | null];
+  import_project: [ProjectArg & { language?: Language }, Record<string, unknown> | null];
   sync_guides: [ProjectArg, { files: string[] }];
   index_project: [ProjectArg, IndexStatus];
   get_index_status: [ProjectArg, IndexStatus | null];

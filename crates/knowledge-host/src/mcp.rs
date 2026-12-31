@@ -36,6 +36,60 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "project_id* search_id* helpful* body",
         true,
     ),
+    (
+        "get_usage_stats",
+        "프로젝트 활동 및 할 일 통계",
+        "project_id* days",
+        false,
+    ),
+    (
+        "list_project_upstreams",
+        "연결된 상위 프로젝트",
+        "project_id*",
+        false,
+    ),
+    (
+        "request_project_upstream",
+        "로컬 프로젝트를 상위 기준으로 연결",
+        "project_id* upstream_id*",
+        true,
+    ),
+    (
+        "remove_project_upstream",
+        "상위 프로젝트 연결 해제",
+        "project_id* upstream_id*",
+        true,
+    ),
+    (
+        "create_upstream_issue",
+        "연결된 상위 프로젝트에 질의",
+        "project_id* upstream_id* title* body*",
+        true,
+    ),
+    (
+        "add_project_repository",
+        "저장소 주소 추가",
+        "project_id* repository*",
+        true,
+    ),
+    (
+        "remove_project_repository",
+        "저장소 주소 해제",
+        "project_id* repository*",
+        true,
+    ),
+    (
+        "import_github_issues",
+        "앱에서 연결한 저장소 이슈 가져오기 (페이지당 100개)",
+        "project_id* page",
+        true,
+    ),
+    (
+        "check_task_deployments",
+        "연결된 저장소의 PR 병합·배포 확인",
+        "project_id*",
+        true,
+    ),
     ("check_health", "로컬 서비스 상태", "", false),
     ("list_projects", "허용된 프로젝트 목록", "", false),
     (
@@ -203,8 +257,8 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "import_project",
-        "이 PC의 가져오기 JSON 파일(절대 경로)을 문서와 항목이 없는 프로젝트에 가져옴",
-        "project_id* path*",
+        "JSON·Markdown ZIP 가져오기. preview로 확인 후 기존 프로젝트에는 merge로 중복 건너뛰기",
+        "project_id* path* preview merge",
         true,
     ),
     (
@@ -312,13 +366,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "start_task",
         "작업 시작과 맥락 조회. 재시도 시 같은 request_key 사용",
-        "project_id* title* body request_key* branch worktree paths graph_nodes session_id agent todo_id context_mode token_budget",
+        "project_id* title* body request_key* branch worktree paths graph_nodes session_id agent todo_id context_mode token_budget related_project_ids",
         true,
     ),
     (
         "get_task_context",
         "기존 작업 맥락 조회",
-        "project_id* id*",
+        "project_id* id* related_project_ids",
         false,
     ),
     ("get_task_run", "작업 상세", "project_id* id*", false),
@@ -454,13 +508,15 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             required.push(name);
         }
         let item = match name {
-            "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
-            | "depth" | "line" => {
+            "page" | "days" | "token_budget" | "limit" | "offset" | "revision"
+            | "expected_revision" | "budget" | "depth" | "line" => {
                 json!({"type":"integer","minimum":0})
             }
-            "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
+            "related_project_ids" | "tags" | "paths" | "graph_nodes" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
             "fields" => json!({"type":"array","items":{"type":"object"}}),
-            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
+            "preview" | "merge" | "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -471,21 +527,6 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
         ("required".into(), json!(required)),
         ("additionalProperties".into(), json!(false)),
     ])
-}
-
-/// 앱의 파일 선택 가져오기와 같은 제한을 적용한다. 파일 내용은 오류에 담지 않는다.
-fn read_import(path: &Path) -> Result<Value> {
-    ensure!(path.is_absolute(), "가져올 파일의 절대 경로가 필요합니다");
-    let meta = path
-        .symlink_metadata()
-        .context("가져올 파일을 찾을 수 없습니다")?;
-    ensure!(
-        meta.is_file() && meta.len() <= 128 * 1024 * 1024,
-        "128MB 이하 일반 파일을 선택해주세요"
-    );
-    serde_json::from_slice(&fs::read(path)?)
-        .ok()
-        .context("JSON 형식의 가져오기 파일이 아닙니다")
 }
 
 /// 항목 도구의 이름에서 동작과 항목 종류를 정한다.
@@ -526,7 +567,20 @@ fn fill(args: &mut Value, current: &Value) {
 }
 
 impl Host {
-    pub async fn tool(&self, name: &str, mut args: Value) -> Result<Value> {
+    pub async fn tool(&self, name: &str, args: Value) -> Result<Value> {
+        let id = args["project_id"].clone();
+        let response = self.invoke_tool(name, args).await?;
+        if id.is_string() {
+            let _ = self
+                .0
+                .store
+                .call("record_activity", json!({"project_id":id,"tool":name}))
+                .await;
+        }
+        Ok(response)
+    }
+
+    async fn invoke_tool(&self, name: &str, mut args: Value) -> Result<Value> {
         let &(_, _, fields, write) = TOOLS
             .iter()
             .find(|t| t.0 == name)
@@ -579,8 +633,15 @@ impl Host {
                 }
                 return Ok(Value::Array(results));
             }
+            let repo = args["repository"]
+                .as_str()
+                .and_then(knowledge_store::repository_key);
             projects.retain(|p| {
-                (args["project_id"].is_string() && p["id"] == args["project_id"])
+                repo.as_ref().is_some_and(|key| {
+                    p["repositories"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(|r| r == key))
+                }) || (args["project_id"].is_string() && p["id"] == args["project_id"])
                     || p["paths"].as_array().is_some_and(|paths| {
                         paths.iter().any(|item| {
                             let by_path = args["path"]
@@ -594,12 +655,42 @@ impl Host {
                                 });
                             by_path
                                 || (args["repository"].is_string()
-                                    && item["git_remote"] == args["repository"])
+                                    && (item["git_remote"] == args["repository"]
+                                        || repo.is_some()
+                                            && item["git_remote"]
+                                                .as_str()
+                                                .and_then(knowledge_store::repository_key)
+                                                == repo))
                         })
                     })
             });
             return Ok(if projects.len() == 1 {
-                json!({"matched":true,"project":projects[0]})
+                {
+                    let id = &projects[0]["id"];
+                    let mut result = json!({"matched":true,"project":projects[0]});
+                    for (field, kind) in [("rules", "rule"), ("task_prompts", "prompt")] {
+                        let mut rows = self
+                            .0
+                            .store
+                            .call(
+                                "list_entries",
+                                json!({"project_id":id,"kind":kind,"status":"active"}),
+                            )
+                            .await?;
+                        if let Some(items) = rows.as_array_mut() {
+                            items.retain(|row| row["metadata"]["enabled"] != false);
+                            if kind == "prompt" {
+                                for row in items {
+                                    if let Some(obj) = row.as_object_mut() {
+                                        obj.remove("body");
+                                    }
+                                }
+                            }
+                        }
+                        result[field] = rows;
+                    }
+                    result
+                }
             } else {
                 json!({"matched":false,"candidates":projects})
             });
@@ -609,6 +700,26 @@ impl Host {
                 scope.is_null() || *scope == args["project_id"],
                 "허용되지 않은 프로젝트입니다"
             );
+        }
+        if !scope.is_null() {
+            ensure!(
+                args["upstream_id"].is_null() && args["related_project_ids"].is_null(),
+                "다른 프로젝트에 접근할 수 없습니다"
+            );
+            if name == "list_project_upstreams" {
+                return Ok(json!([]));
+            }
+            if matches!(
+                name,
+                "start_task"
+                    | "get_task_context"
+                    | "get_task_run"
+                    | "resume_task"
+                    | "finish_task"
+                    | "cancel_task"
+            ) {
+                args["_scoped"] = json!(true);
+            }
         }
         let op = match name {
             "list_menus" => {
@@ -631,7 +742,8 @@ impl Host {
         }
         let mut op = op;
         if name == "import_project" {
-            args["data"] = read_import(Path::new(args["path"].as_str().unwrap_or_default()))?;
+            args["data"] =
+                archive::read_import(Path::new(args["path"].as_str().unwrap_or_default()))?;
             args.as_object_mut()
                 .context("객체 인자가 필요합니다")?
                 .remove("path");

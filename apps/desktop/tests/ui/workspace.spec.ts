@@ -4,6 +4,7 @@ import type { ChatSummary, AiTurn, SaveTurn, Entry, KnowledgeDocument, QualityRe
 test.beforeEach(async ({ page }) => {
   // 운영 IPC와 같은 호출 형태로 사용자 흐름을 검증한다.
   await page.addInitScript(() => {
+    const repositories: string[] = [];
     const project = { id: 'project', name: '한글 프로젝트', path: 'C:\\작업 폴더\\지식' };
     let projects: typeof project[] = [];
     let documents: (KnowledgeDocument & { deleted?: boolean })[] = [];
@@ -67,7 +68,16 @@ test.beforeEach(async ({ page }) => {
           case 'get_oauth': return { public_url: '', url: 'http://127.0.0.1:8765/mcp', clients: [] };
           case 'create_oauth_client': return { client_id: 'kl-test', client_secret: 'secret-test' };
           case 'choose_project': projects = [project]; return project;
-          case 'get_project': return { ...project, document_count: documents.length };
+          case 'get_project': return { ...project, document_count: documents.length, repositories };
+          case 'list_project_upstreams': return [];
+          case 'add_project_repository': repositories.push(String(args.repository)); return {};
+          case 'remove_project_repository': repositories.splice(repositories.indexOf(String(args.repository)), 1); return {};
+          case 'export_project': return args.markdown ? 'knowledge.zip' : 'knowledge.json';
+          case 'get_usage_stats': return {
+            daily: [{ day: '2026-12-31', calls: 2, views: 9, searches: 1, documents: 1 }],
+            tools: [{ label: 'get_document', count: 2 }], documents: [], misses: [], query_logging: false,
+            todos: { total: 4, completed: 1, average_days: 2, backlog: [] },
+          };
           case 'get_index_status': return null;
           case 'import_graphify': return { state: 'ready', nodes: 2, edges: 1 };
           case 'get_graph': return { nodes: [graphNode, graphFile], edges: [{ source: graphFile.id, target: graphNode.id, kind: 'contains' }] };
@@ -456,4 +466,23 @@ test('대화 저장 실패 시 AI에 다시 묻지 않고 저장만 재시도한
   expect(calls.filter((op) => op === 'save_ai_turn')).toHaveLength(2);
   await page.reload();
   await expect(page.getByText('codex 답변')).toBeVisible();
+});
+
+
+test('대시보드에서 사용 통계와 추가 저장소를 확인하고 Markdown ZIP을 내보낸다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '대시보드', exact: true }).click();
+  await page.getByText('사용 통계', { exact: true }).click();
+  await expect(page.getByText(/전체 할 일 완료율 25%/)).toBeVisible();
+  await page.getByRole('button', { name: '문서 열람 9' }).click();
+  await expect(page.getByRole('img', { name: '문서 열람' })).toBeVisible();
+  await page.getByText('저장소 및 프로젝트 연결').click();
+  await page.getByLabel('Git remote').fill('github.com/org/repo');
+  await page.getByRole('button', { name: '추가', exact: true }).click();
+  await expect(page.getByText('github.com/org/repo', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '해제', exact: true }).click();
+  await expect(page.getByText('github.com/org/repo', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Markdown ZIP' }).click();
+  await expect(page.getByText('knowledge.zip')).toBeVisible();
 });

@@ -25,7 +25,7 @@ pub(super) struct Document {
     project_id: String,
     pub(super) title: String,
     pub(super) body: String,
-    kind: String,
+    pub(super) kind: String,
     pub(super) status: String,
     favorite: bool,
     pub(super) metadata: Map<String, Value>,

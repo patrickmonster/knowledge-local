@@ -1,0 +1,126 @@
+//! Normalize team-server export v1 into the same validated path as a local import.
+use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, SecondsFormat};
+use serde_json::{Value, json};
+
+fn date(v: &Value) -> Result<String> {
+    let raw = v.as_str().context("내보낸 기록의 날짜가 없습니다")?;
+    Ok(DateTime::parse_from_rfc3339(raw)
+        .context("날짜 형식을 확인하세요")?
+        .to_utc()
+        .to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+fn document(row: &Value) -> Result<Value> {
+    let mut versions = vec![];
+    let mut revisions = row["revisions"].as_array().cloned().unwrap_or_default();
+    revisions.sort_by_key(|item| item["revision"].as_i64());
+    revisions.retain(|item| item["revision"] != row["revision"]);
+    revisions.push(json!({"snapshot":row,"revision":row["revision"]}));
+    for item in revisions {
+        let old = &item["snapshot"];
+        let mut metadata = json!({"source_revision":item["revision"]});
+        for (key, value) in [
+            ("author", &row["created_by_name"]),
+            ("source_url", &row["source_url"]),
+            ("review_reason", &item["reason"]),
+        ] {
+            if value.is_string() {
+                metadata[key] = value.clone();
+            }
+        }
+        versions.push(json!({
+            "revision":versions.len()+1,"action":if versions.is_empty(){"create"}else{"update"},
+            "title":old["title"],"body":old["content"],"kind":old["kind"],"status":old["status"],
+            "favorite":false,"metadata":metadata,"tags":old["tags"].as_array().cloned().unwrap_or_default(),
+            "created_at":date(&row["created_at"])?,
+            "updated_at":date(old.get("updated_at").unwrap_or(&item["created_at"]))?,
+            "deleted_at":null
+        }));
+    }
+    Ok(json!({"source_id":row["id"],"versions":versions}))
+}
+
+fn entry(row: &Value, kind: &str) -> Result<Value> {
+    let mut meta = json!({});
+    for key in [
+        "priority",
+        "category",
+        "progress",
+        "start_date",
+        "due_date",
+        "position",
+        "branch",
+        "parent_id",
+        "resolution",
+        "resolution_note",
+        "blocking",
+        "document_id",
+        "todo_id",
+        "tags",
+        "source_url",
+        "answer",
+    ] {
+        if !row[key].is_null() {
+            meta[key] = row[key].clone();
+        }
+    }
+    for (key, destination) in [
+        ("kind", "issue_kind"),
+        ("assignee_name", "assignee"),
+        ("area_name", "area"),
+    ] {
+        if row[key].is_string() {
+            meta[destination] = row[key].clone();
+        }
+    }
+    if let Some(deps) = row["blocked_by"].as_array() {
+        meta["blocked_by"] = Value::Array(deps.iter().map(|dep| dep["id"].clone()).collect());
+    }
+    let mut body = row["body"].as_str().unwrap_or_default().to_owned();
+    if let Some(comments) = row["comments"].as_array() {
+        for comment in comments {
+            body.push_str(&format!(
+                "\n\n> {} · {}\n\n{}",
+                comment["author_name"].as_str().unwrap_or_default(),
+                comment["created_at"].as_str().unwrap_or_default(),
+                comment["body"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    Ok(json!({"source_id":row["id"],"versions":[{
+        "revision":1,"title":row["title"],"body":body,"kind":kind,"status":row["status"],
+        "metadata":meta,"created_at":date(&row["created_at"])?,"updated_at":date(&row["updated_at"])?
+    }]}))
+}
+
+pub(super) fn convert(data: Value) -> Result<Value> {
+    if data["format"] != "knowledge-base-export" {
+        return Ok(data);
+    }
+    ensure!(
+        data["version"] == 1 && data["documents"].is_array(),
+        "지원하지 않는 서버 내보내기 형식입니다"
+    );
+    let documents = data["documents"]
+        .as_array()
+        .context("문서 목록 누락")?
+        .iter()
+        .map(document)
+        .collect::<Result<Vec<_>>>()?;
+    let mut entries = vec![];
+    for (key, kind) in [("todos", "todo"), ("issues", "issue")] {
+        ensure!(
+            data[key].is_null() || data[key].is_array(),
+            "내보낸 항목 목록을 확인하세요"
+        );
+        for row in data[key].as_array().into_iter().flatten() {
+            entries.push(entry(row, kind)?);
+        }
+    }
+    let links:Vec<_>=data["links"].as_array().into_iter().flatten()
+        .map(|link|json!({"source_id":link["source_id"],"target_id":link["target_id"],"relation":link["relation"]})).collect();
+    Ok(
+        json!({"format":"knowledge-project","version":1,"documents":documents,"entries":entries,"links":links,"task_runs":[]}),
+    )
+}

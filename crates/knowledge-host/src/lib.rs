@@ -1,4 +1,6 @@
 //! 데스크톱과 MCP가 공유하는 애플리케이션 서비스.
+pub mod archive;
+mod github;
 mod guides;
 mod mcp;
 mod menus;
@@ -141,6 +143,7 @@ impl Host {
         };
         let host = Self(Arc::new(inner));
         watch::start(&host, rx);
+        github::start(&host);
         Ok(host)
     }
     pub async fn serve(&self) -> Result<()> {
@@ -237,6 +240,29 @@ impl Host {
                 let value = self.0.store.call(op, args).await?;
                 self.0.vectors.call("configure", value.clone()).await?;
                 Ok(value)
+            }
+            "import_github_issues" | "check_task_deployments" => self.github(op, args).await,
+            "connect_github" => {
+                let name = args["repository"].as_str().unwrap_or("").trim();
+                let repo = if name.is_empty() {
+                    None
+                } else {
+                    Some(github::repo_name(name)?)
+                };
+                self.0.store.call("update_project", json!({"project_id":args["project_id"],"metadata":{"github_repository":repo}})).await
+            }
+            "get_document" => {
+                let doc = self.0.store.call(op, args).await?;
+                if doc["deleted_at"].is_null() {
+                    let _=self.0.store.call("record_activity",json!({"project_id":doc["project_id"],"tool":"view","document_id":doc["id"]})).await;
+                }
+                Ok(doc)
+            }
+            "create_upstream_issue" => {
+                let target = args["upstream_id"].clone();
+                let issue = self.0.store.call(op, args).await?;
+                self.schedule(&target).await;
+                Ok(issue)
             }
             "prepare_model" => self.model_setup().await,
             "save_menu" => self.save_menu(args).await,

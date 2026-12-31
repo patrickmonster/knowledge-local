@@ -1017,26 +1017,38 @@ fn backup_directory_links_cannot_redirect_reads_or_writes() {
 #[test]
 fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
     let root = tempdir().unwrap();
-    let mut original = Store::open(root.path()).unwrap();
-    let project_id = project(&mut original, "/work");
-    let document = call(
-        &mut original,
-        "save_document",
-        json!({
-            "project_id": project_id, "title": "예전 데이터", "body": "[[실제 링크]]\n\x60[[코드 예시]]\x60"
-        }),
-    );
-    drop(original);
     let db = rusqlite::Connection::open(root.path().join("knowledge.db")).unwrap();
+    for sql in [
+        include_str!("../migrations/001_documents.sql"),
+        include_str!("../migrations/002_collaboration.sql"),
+        include_str!("../migrations/003_search_quality.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    let project_id = "wiki-project";
+    let document = json!({"id":"wiki-document","project_id":project_id,"title":"예전 데이터",
+        "kind":"wiki","body":"[[실제 링크]]\n`[[코드 예시]]`","revision":1,"status":"active",
+        "favorite":false,"tags":[],"metadata":{},"created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-01T00:00:00.000Z","deleted_at":null});
+    db.execute_batch(
+        "PRAGMA application_id=0x4b4c4442; PRAGMA user_version=3;
+        CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,applied_at TEXT);
+        INSERT INTO schema_migrations(version) VALUES (1),(2),(3);
+        INSERT INTO projects(id,name,path) VALUES ('wiki-project','test','/work');",
+    )
+    .unwrap();
+    db.execute("INSERT INTO documents (id,project_id,title,title_key,body,kind,status,favorite,metadata,tags_text,revision)
+        VALUES (?1,?2,'예전 데이터','예전 데이터',?3,'wiki','active',0,'{}','',1)",
+        [id(&document),project_id,document["body"].as_str().unwrap()]).unwrap();
     db.execute(
-        "INSERT INTO document_mentions (document_id, target_key, label) VALUES (?1, '코드 예시', '코드 예시')",
+        "INSERT INTO document_versions VALUES (?1,1,?2,'create')",
+        [id(&document), &document.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO document_mentions VALUES (?1,'코드 예시','코드 예시')",
         [id(&document)],
-    ).unwrap();
-    db.execute_batch("DROP TABLE ai_turns; DROP TABLE ai_chats;")
-        .unwrap();
-    db.execute("DELETE FROM schema_migrations WHERE version >= 4", [])
-        .unwrap();
-    db.pragma_update(None, "user_version", 3).unwrap();
+    )
+    .unwrap();
     drop(db);
 
     let mut reopened = Store::open(root.path()).unwrap();
