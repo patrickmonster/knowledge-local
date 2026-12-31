@@ -29,6 +29,44 @@ def tool(client, name, **args):
     response = request(client, 2, "tools/call", {"name": name, "arguments": args})
     return response["structuredContent"]
 
+def verify_vector_recovery(client, data):
+    # Inject one transient write error in the disposable app home. Do not manually
+    # resume the job or touch the project while waiting for the scheduled retry.
+    with sqlite3.connect(data / "vectors.db") as db:
+        db.execute("""CREATE TRIGGER transient_failure BEFORE INSERT ON vectors
+                      BEGIN SELECT RAISE(ABORT,'smoke retry'); END;""")
+    db.close()
+    tool(client, "create_document", project_id="one", title="임베딩 복구", body="자동 재시도 확인")
+    for _ in range(100):
+        status = tool(client, "get_index_status", project_id="one")
+        if status.get("state") == "failed" and status.get("retry_at"):
+            break
+        time.sleep(.25)
+    assert status.get("embedding_attempts") == 1 and status.get("retry_at"), status
+    with sqlite3.connect(data / "vectors.db") as db:
+        db.execute("DROP TRIGGER transient_failure")
+    db.close()
+    for _ in range(240):
+        status = tool(client, "get_index_status", project_id="one")
+        if status.get("state") == "ready":
+            break
+        time.sleep(.25)
+    assert status.get("state") == "ready", status
+    report = tool(client, "search_knowledge", project_id="one", query="임베딩 복구",
+                  mode="semantic", diagnostics=True)
+    assert report["actual_mode"] == "semantic" and report["diagnostics"]["unindexed_chunks"] == 0, report
+    assert any(hit["title"] == "임베딩 복구" for hit in report["hits"]), report
+    print("임베딩 자동 재시도 복구 확인", report["diagnostics"]["indexed_chunks"])
+    tool(client, "reindex_project_embeddings", project_id="one")
+    for dimensions in (2, 3):
+        plot = tool(client, "vector_projection", project_id="one", dimensions=dimensions)
+        assert len(plot["points"]) >= 2
+        point = plot["points"][0]
+        assert len(point["coordinates"]) == dimensions
+        result = tool(client, "vector_neighbors", project_id="one", id=point["id"])
+        assert result["neighbors"]
+    print("MCP 재색인, 2D·3D 투영과 유사 청크 확인")
+
 def run():
     benchmark = os.environ.get("KL_EVALUATE") == "1"
     cases = CASES if benchmark else CASES[:2]
@@ -78,6 +116,8 @@ def run():
                 hits=tool(client, "search_knowledge", project_id="one", mode="semantic", query="How to reset my password?")["items"]
                 assert hits and hits[0]["title"]=="계정 보안", hits
                 print("실행",attempt+1,"문서",status["documents"],"심볼",status["symbols"],"영한 검색 1위",hits[0]["title"])
+                if attempt == 0 and os.environ.get("KL_TEST_RETRY") == "1":
+                    verify_vector_recovery(client, data)
                 if benchmark and attempt == 1:
                     def search(mode, query):
                         return tool(client, "search_knowledge", project_id="one", mode=mode, query=query)["items"]
