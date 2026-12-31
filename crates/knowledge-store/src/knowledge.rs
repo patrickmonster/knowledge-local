@@ -158,10 +158,9 @@ fn markdown_sections(body: &str) -> Vec<(&str, &str)> {
         }
         if fence.is_none()
             && let Some(heading) = text.strip_prefix("## ")
+            && let Some((title, content_start)) = current.replace((heading.trim(), offset))
         {
-            if let Some((title, content_start)) = current.replace((heading.trim(), offset)) {
-                sections.push((title, &body[content_start..start]));
-            }
+            sections.push((title, &body[content_start..start]));
         }
     }
     if let Some((title, content_start)) = current {

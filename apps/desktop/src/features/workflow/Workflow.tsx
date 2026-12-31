@@ -388,7 +388,7 @@ export function IssueConversation({ entry, disabled, update, openRelated }: {
       <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('comment_issue')}>{w('comment')}</button>
       <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('follow_up_issue')}>{w('followUp')}</button>
       {entry.status !== 'closed' && (entry.status !== 'resolved' || question) && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing) || !body.trim()} onClick={() => void send('answer_issue')}>{w('answer')}</button>}
-      {entry.status === 'resolved' && answer && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing)} onClick={() => void run(() => dispatch('publish_issue_answer', record))}>{w('publish')}</button>}
+      {entry.status === 'resolved' && answer && !metadata.knowledge_document_id && <button className="button secondary compact" disabled={disabled || pending || Boolean(editing)} onClick={() => void run(() => dispatch('publish_issue_answer', record))}>{w('publish')}</button>}
     </div>
   </div>;
 }

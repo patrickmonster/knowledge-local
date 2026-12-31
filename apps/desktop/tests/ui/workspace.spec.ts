@@ -694,3 +694,33 @@ test('완료 보기에서 폐기 유형과 사유로 항목을 찾는다', async
   await page.getByRole('button', { name: /폐기 항목.*범위 제외/ }).click();
   await expect(page.getByRole('heading', { name: '폐기 항목', exact: true })).toBeVisible();
 });
+
+test('이슈 유형을 바꾸면 선택도 바뀌고 발행한 질의의 답변 이력을 확인할 수 있다', async ({ page }) => {
+  await page.addInitScript(() => {
+    const local = window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, input: { op: string }) => Promise<unknown> } };
+    const original = local.__TAURI_INTERNALS__.invoke;
+    const updated = '2026-01-01T00:00:00Z';
+    const common = { project_id: 'project', kind: 'issue', body: '내용', revision: 2, updated_at: updated };
+    local.__TAURI_INTERNALS__.invoke = async (command, input) => {
+      if (['list_attachments', 'list_work_areas'].includes(input.op)) return [];
+      if (input.op === 'list_issues') return [
+        { ...common, id: 'bug', title: '결제 오류', status: 'open', metadata: { issue_kind: 'issue' } },
+        { ...common, id: 'qa', title: '결제 취소 방법', status: 'resolved', metadata: {
+          issue_kind: 'question', knowledge_document_id: 'doc',
+          answer: { id: 'answer', body: '수정한 답변', kind: 'answer', created_at: updated, history: [{ body: '처음 답변', replaced_at: updated }] },
+        } },
+      ];
+      return original(command, input);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '이슈', exact: true }).first().click();
+  await page.getByRole('button', { name: /결제 오류/ }).click();
+  await page.locator('.list-head').getByLabel('유형').selectOption('question');
+  await expect(page.getByRole('heading', { name: '결제 취소 방법' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '연결된 지식 문서' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '질의응답 문서로 저장' })).toHaveCount(0);
+  await page.getByText('수정 이력', { exact: true }).click();
+  await expect(page.getByText('처음 답변', { exact: true })).toBeVisible();
+});

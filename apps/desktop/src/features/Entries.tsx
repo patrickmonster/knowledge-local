@@ -69,7 +69,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
     setSelection(id);
     setMobileEditor(true);
   };
-  const changeTodoScope = async (change: () => void) => {
+  const changeListScope = async (change: () => void) => {
     if (changes && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
     setSelection(undefined);
     setChanges(false);
@@ -82,8 +82,8 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
         {entries.error && <ErrorText error={entries.error} onRetry={entries.refresh} />}
         {entries.loading && <Loading />}
         <TodoBoard projectId={projectId} items={shown} selected={selected} choose={choose} refresh={entries.refresh}
-          view={todoView} setView={(view) => { if (view !== todoView) void changeTodoScope(() => setTodoView(view)); }}
-          resolution={resolution} setResolution={(value) => { if (value !== resolution) void changeTodoScope(() => setResolution(value)); }}
+          view={todoView} setView={(view) => { if (view !== todoView) void changeListScope(() => setTodoView(view)); }}
+          resolution={resolution} setResolution={(value) => { if (value !== resolution) void changeListScope(() => setResolution(value)); }}
           filter={filter} setFilter={setFilter} create={() => void choose('new')} />
       </> : <>
       <div className="list-head">
@@ -91,7 +91,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
           <button className="icon-button accent-button" title={t(kind === 'task' ? 'createTask' : 'newEntry')} aria-label={t(kind === 'task' ? 'createTask' : 'newEntry')}
             onClick={() => void choose('new')}><Plus size={19} /></button></div>
         <Filter value={filter} onChange={setFilter} label={t('filterEntries')} icon={ListFilter} />
-        {kind === 'issue' && <select aria-label={w('issue_kind')} value={issueKind} onChange={(event) => setIssueKind(event.target.value)}>
+        {kind === 'issue' && <select aria-label={w('issue_kind')} value={issueKind} onChange={(event) => { const next = event.target.value; void changeListScope(() => setIssueKind(next)); }}>
           <option value="">{w('allIssueKinds')}</option>
           <option value="question">{w('question')}</option>
           <option value="issue">{w('issue')}</option>
