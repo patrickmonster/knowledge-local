@@ -44,9 +44,16 @@ export type Entry = {
   body: string;
   status: string;
   revision?: number;
+  metadata?: Record<string, unknown>;
   updated_at: string;
 };
-export type TaskEntry = Entry & { warnings?: unknown[]; blockers?: unknown[]; context?: unknown };
+export type TaskEntry = Entry & {
+  warnings?: unknown[]; blockers?: unknown[]; context?: unknown; start_snapshot?: unknown;
+  todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
+  pull_requests?: { task_id: string; url: string; state: string }[];
+  decision_candidates?: unknown[];
+};
+export type StructuredTaskDocument = { kind: string; title: string; body: string; status?: string };
 export type Settings = {
   language?: Language;
   theme?: Theme;
@@ -109,7 +116,7 @@ export type Approval = { id: string; name: string; code: string; redirect_uri: s
 type ProjectArg = { project_id: string };
 type RecordArg = ProjectArg & { id: string; revision?: number };
 type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
-type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
+type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision' | 'metadata'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
 type Empty = Record<string, never>;
 
 // 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.
@@ -168,8 +175,9 @@ export interface Operations {
   get_entry: [RecordArg, Entry];
   save_entry: [SaveEntryArgs, Entry];
   delete_entry: [RecordArg, unknown];
-  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[] }, TaskEntry];
-  finish_task: [RecordArg & { body: string; status?: string }, TaskEntry];
+  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string }, TaskEntry];
+  finish_task: [RecordArg & { body: string; status?: string; session_id?: string; documents?: StructuredTaskDocument[];
+    pull_requests?: string[]; decisions?: string; used_sources?: string[]; misleading_sources?: string[]; missing_knowledge?: string[] }, TaskEntry];
   resume_task: [RecordArg, TaskEntry];
   get_task_run: [RecordArg, TaskEntry];
   get_settings: [Empty, Settings];

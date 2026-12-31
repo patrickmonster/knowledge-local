@@ -180,7 +180,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "update_issue",
         "이슈 수정. 전달한 속성만 변경",
-        "project_id* id* title body status blocking revision",
+        "project_id* id* title body status revision issue_kind area_id assignee_label tags document_id task_id todo_id blocking",
         true,
     ),
     (
@@ -325,14 +325,14 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_task_runs",
         "작업 이력",
-        "project_id* query status",
+        "project_id* query status todo_id older_than_days limit",
         false,
     ),
     ("resume_task", "중단 작업 인계", "project_id* id*", true),
     (
         "finish_task",
         "결과와 이력 저장",
-        "project_id* id* body* status",
+        "project_id* id* body* status revision session_id documents pull_requests decisions used_sources misleading_sources missing_knowledge",
         true,
     ),
     ("cancel_task", "작업 취소", "project_id* id* body", true),
@@ -349,40 +349,125 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_todos",
         "할 일 목록",
-        "project_id* status query",
+        "project_id* status query priority category limit",
         false,
     ),
     (
         "create_todo",
         "할 일 등록",
-        "project_id* title* body status",
+        "project_id* title* body status priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
         true,
     ),
     (
         "update_todo",
         "할 일 수정",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
         true,
     ),
     (
         "list_issues",
         "이슈 목록",
-        "project_id* status query",
+        "project_id* status query issue_kind area_id assignee_label todo_id task_id limit",
         false,
     ),
     (
         "create_issue",
         "이슈 등록",
-        "project_id* title* body* blocking",
+        "project_id* title* body* issue_kind area_id assignee_label tags document_id task_id todo_id blocking",
         true,
     ),
     (
         "answer_issue",
         "이슈 답변 추가",
-        "project_id* id* body*",
+        "project_id* id* body* assignee_label revision",
         true,
     ),
     ("resolve_issue", "이슈 해결", "project_id* id* body", true),
+    (
+        "save_todo",
+        "할 일 저장",
+        "project_id* id todo_id title body status revision priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
+        true,
+    ),
+    (
+        "move_todo",
+        "할 일 이동 및 정렬",
+        "project_id* id* status priority before_id branch resolution resolution_note revision",
+        true,
+    ),
+    (
+        "list_stale_todos",
+        "오래된 할 일 목록",
+        "project_id* older_than_days limit",
+        false,
+    ),
+    (
+        "comment_issue",
+        "이슈 댓글 추가",
+        "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "link_issue_todo",
+        "이슈 할 일 연결 또는 해제",
+        "project_id* id* todo_id* revision",
+        true,
+    ),
+    (
+        "publish_issue_answer",
+        "해결한 질의응답을 문서로 저장",
+        "project_id* id* revision",
+        true,
+    ),
+    ("list_work_areas", "작업 영역 조회", "project_id*", false),
+    (
+        "set_work_area",
+        "작업 영역과 담당자 저장",
+        "project_id* id name* description assignee_label",
+        true,
+    ),
+    (
+        "delete_work_area",
+        "작업 영역 삭제",
+        "project_id* id* move_to_area_id",
+        true,
+    ),
+    (
+        "link_task_todo",
+        "작업에 할 일 연결 또는 해제",
+        "project_id* id* todo_id session_id revision",
+        true,
+    ),
+    (
+        "heartbeat_task",
+        "작업 세션 활동 신호",
+        "project_id* id* session_id",
+        true,
+    ),
+    (
+        "refresh_task_context",
+        "작업 맥락 새로 고침",
+        "project_id* id* session_id revision",
+        true,
+    ),
+    (
+        "close_task_run",
+        "작업 중단",
+        "project_id* id* reason* session_id revision",
+        true,
+    ),
+    (
+        "cleanup_stale_task_runs",
+        "오래된 작업 미리보기 및 정리",
+        "project_id* older_than_days limit apply reason",
+        true,
+    ),
+    (
+        "record_context_feedback",
+        "작업 맥락 피드백 저장",
+        "project_id* id* session_id used_sources misleading_sources missing_knowledge",
+        true,
+    ),
     ("get_index_status", "색인 상태", "project_id*", false),
     ("get_graph_status", "그래프 상태", "project_id*", false),
     ("get_embedding_status", "로컬 모델 상태", "", false),
@@ -455,12 +540,15 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
         }
         let item = match name {
             "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
-            | "depth" | "line" => {
+            | "depth" | "line" | "progress" | "older_than_days" => {
                 json!({"type":"integer","minimum":0})
             }
-            "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
-            "fields" => json!({"type":"array","items":{"type":"object"}}),
-            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
+            "tags" | "paths" | "graph_nodes" | "blocked_by" | "pull_requests" | "used_sources"
+            | "misleading_sources" | "missing_knowledge" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
+            "fields" | "documents" => json!({"type":"array","items":{"type":"object"}}),
+            "helpful" | "blocking" | "trash" | "apply" => json!({"type":"boolean"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -495,7 +583,8 @@ fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
         "forget_memory" => return Some(("delete", "memory")),
         "search_memory" => return Some(("list", "memory")),
         "get_skill_guide" => return Some(("list", "skill")),
-        "list_task_runs" => return Some(("list", "task")),
+        "list_task_runs" | "list_todos" | "list_issues" | "answer_issue" | "get_issue"
+        | "get_todo" => return None,
         _ => name.split_once('_')?,
     };
     let kind = match noun {
@@ -511,7 +600,7 @@ fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
     };
     matches!(
         verb,
-        "list" | "get" | "create" | "update" | "delete" | "answer" | "resolve"
+        "list" | "get" | "create" | "update" | "delete" | "resolve"
     )
     .then_some((verb, kind))
 }
@@ -663,16 +752,11 @@ impl Host {
                         _ => {
                             args["title"] = item["title"].clone();
                             args["revision"] = item["revision"].clone();
-                            args["status"] = json!(if verb == "answer" {
-                                "answered"
-                            } else {
-                                "resolved"
-                            });
-                            args["body"] = json!(format!(
-                                "{}\n\n{}",
-                                item["body"].as_str().unwrap_or_default(),
-                                args["body"].as_str().unwrap_or_default()
-                            ));
+                            args["status"] = json!("resolved");
+                            if let Some(note) = args["body"].as_str() {
+                                args["resolution_note"] = json!(note);
+                            }
+                            args["body"] = item["body"].clone();
                             "save_entry"
                         }
                     }

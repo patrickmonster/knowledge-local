@@ -1,0 +1,22 @@
+.entry-records.workflow-records { --list-width: clamp(270px, 45%, 650px); }
+.workflow-todos { display: flex; flex-direction: column; min-height: 0; }
+.workflow-board-controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px; align-items: center; }
+.workflow-board-controls .list-heading { flex-basis: 100%; }
+.workflow-board-controls > input { min-width: 8em; flex: 1; }
+.workflow-lanes { display: grid; gap: 8px; overflow: auto; padding: 0 12px 12px; align-content: start; }
+.workflow-board .workflow-lanes { grid-auto-flow: column; grid-auto-columns: minmax(160px, 1fr); align-items: start; }
+.workflow-lane { min-height: 46px; border: 1px solid var(--border); border-radius: 8px; }
+.workflow-lane h2 { font-size: .83rem; margin: 0; padding: 8px; }
+.workflow-card { display: grid; gap: 3px; width: 100%; padding: 10px; border: 0; border-top: 1px solid var(--border); background: transparent; color: inherit; text-align: start; cursor: grab; overflow-wrap: anywhere; }
+.workflow-card:hover, .workflow-card[aria-current="true"] { background: var(--surface); }
+.workflow-card small { opacity: .8; }
+.workflow-card progress { width: 100%; height: 7px; }
+.workflow-discarded { text-decoration: line-through; }
+.workflow-timeline-track { height: 18px; position: relative; background: repeating-linear-gradient(to right, transparent 0 calc(12.5% - 1px), var(--border) calc(12.5% - 1px) 12.5%); }
+.workflow-timeline-bar { position: absolute; inset-block: 3px; background: var(--accent); border-radius: 4px; }
+.workflow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; border: 0; padding: 0; margin: 16px 0; }
+.workflow-fields select[multiple] { min-height: 85px; }
+.workflow-panel { display: grid; gap: 10px; margin-block: 14px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.workflow-actions, .workflow-timeline-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.workflow-message { border-bottom: 1px solid var(--border); padding-block: 8px; }
+.workflow-task-prs { padding-left: 20px; overflow-wrap: anywhere; }

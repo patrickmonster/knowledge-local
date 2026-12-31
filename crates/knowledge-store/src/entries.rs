@@ -1,4 +1,6 @@
-use super::{ResourceId, check_revision, encode, nonempty, portable, read_json, require_project};
+use super::{
+    ResourceId, check_revision, encode, nonempty, portable, read_json, require_project, workflow,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -123,7 +125,7 @@ fn default_status(kind: &str) -> &str {
     }
 }
 
-pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Value> {
+pub(super) fn save(connection: &mut Connection, mut input: SaveInput) -> Result<Value> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if input.kind == "task"
         && let Some(id) = input.id.as_deref()
@@ -134,6 +136,12 @@ pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Valu
             input.status.as_ref().is_none_or(|s| *s == current.status),
             "작업 실행의 상태는 시작, 완료 또는 재개 연산에서 바꿀 수 있습니다"
         );
+    }
+    if input.kind == "todo" && input.status.is_some() {
+        input
+            .metadata
+            .insert("release_auto".into(), Value::Bool(false));
+        input.metadata.insert("release_task_id".into(), Value::Null);
     }
     let saved = write(&tx, input)?;
     tx.commit()?;
@@ -166,7 +174,58 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
         .as_ref()
         .map(|entry| entry.metadata.clone())
         .unwrap_or_default();
-    metadata.append(&mut input.metadata);
+    metadata.extend(input.metadata.clone());
+    if kind == "todo" {
+        workflow::todo_fields(
+            connection,
+            &input.project_id,
+            status,
+            existing.as_ref(),
+            &input.metadata,
+            &mut metadata,
+        )?;
+    }
+    if kind == "issue"
+        && !metadata.contains_key("todo_id")
+        && let Some(task) = metadata.get("task_id").and_then(Value::as_str)
+    {
+        let todo: Option<String> = connection
+            .query_row(
+                "SELECT todo_id FROM task_runs WHERE project_id=?1 AND id=?2",
+                params![input.project_id, task],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(todo) = todo {
+            metadata.insert("todo_id".into(), Value::String(todo));
+        }
+    }
+    if kind == "issue"
+        && !metadata.contains_key("assignee_label")
+        && let Some(area) = metadata
+            .get("area_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    {
+        let label: Option<String> = connection
+            .query_row(
+                "SELECT assignee_label FROM work_areas WHERE project_id=?1 AND id=?2",
+                params![input.project_id, area],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(label) = label {
+            metadata.insert("assignee_label".into(), Value::String(label));
+        }
+    }
+    workflow::validate(
+        connection,
+        &input.project_id,
+        kind,
+        input.id.as_deref(),
+        &metadata,
+    )?;
     if kind == "memory" {
         ensure!(
             ![title, &input.body, &serde_json::to_string(&metadata)?]
@@ -263,6 +322,7 @@ pub(super) fn delete(connection: &mut Connection, input: ResourceId) -> Result<V
         )
         .optional()?
         .flatten();
+    workflow::unlink_deleted(&tx, &current)?;
     tx.execute("DELETE FROM entries WHERE id = ?1", [&input.id])?;
     if let Some(todo) = todo {
         let busy: bool = tx.query_row(
