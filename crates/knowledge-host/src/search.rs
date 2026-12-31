@@ -411,7 +411,7 @@ impl Host {
             if input["mode"] == "graph" {
                 input["mode"] = json!("hybrid");
             }
-            let report = self.search_report(input, false).await?;
+            let report = self.search_report(input, true).await?;
             for mut hit in serde_json::from_value::<Vec<Value>>(report["hits"].clone())? {
                 hit["project_name"] = project["name"].clone();
                 hits.push(hit);

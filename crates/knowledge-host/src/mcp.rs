@@ -415,7 +415,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "retrieval_dataset",
-        "검색 피드백 평가 표본",
+        "동의 후 수집한 작업 사용 문서 및 검색 투표 평가 표본",
         "project_id*",
         false,
     ),
@@ -920,7 +920,18 @@ impl Host {
     pub async fn tool(&self, name: &str, args: Value) -> Result<Value> {
         let id = args["project_id"].clone();
         let response = self.invoke_tool(name, args).await?;
-        if id.is_string() {
+        if name == "search_across_projects" {
+            for project in response["projects"].as_array().into_iter().flatten() {
+                let _ = self
+                    .0
+                    .store
+                    .call(
+                        "record_activity",
+                        json!({"project_id":project["project_id"],"tool":name}),
+                    )
+                    .await;
+            }
+        } else if id.is_string() {
             let _ = self
                 .0
                 .store

@@ -140,7 +140,17 @@ async fn retrieval_scope_graph_feedback_and_benchmarks() -> Result<()> {
     let stats = host
         .tool("get_search_stats", json!({"project_id":project}))
         .await?;
-    assert_eq!(stats["searches"], 1);
+    let search_count = stats["searches"].as_u64().unwrap();
+    assert_eq!(search_count, 2);
+    let usage = host
+        .tool("get_usage_stats", json!({"project_id":project,"days":1}))
+        .await?;
+    assert!(
+        usage["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"label":"search_across_projects","count":1}))
+    );
     let dataset = host
         .tool("retrieval_dataset", json!({"project_id":project}))
         .await?;
@@ -152,7 +162,7 @@ async fn retrieval_scope_graph_feedback_and_benchmarks() -> Result<()> {
     assert_eq!(
         host.tool("get_search_stats", json!({"project_id":project}))
             .await?["searches"],
-        1
+        search_count
     );
     let recommended = host
         .tool(
@@ -161,15 +171,6 @@ async fn retrieval_scope_graph_feedback_and_benchmarks() -> Result<()> {
         )
         .await?;
     assert_eq!(recommended["status"], "recommended");
-    host.dispatch("save_settings", json!({"search_log_queries":false}))
-        .await?;
-    assert_eq!(
-        host.tool("retrieval_dataset", json!({"project_id":project}))
-            .await?,
-        json!([])
-    );
-    host.dispatch("save_settings", json!({"search_log_queries":true}))
-        .await?;
     host.tool(
         "set_benchmark_monitor",
         json!({"project_id":project,"run_id":run["id"],"interval_hours":4}),
@@ -179,6 +180,25 @@ async fn retrieval_scope_graph_feedback_and_benchmarks() -> Result<()> {
         host.tool("get_benchmark_monitor", json!({"project_id":project}))
             .await?["state"],
         "scheduled"
+    );
+    host.dispatch("save_settings", json!({"search_log_queries":false}))
+        .await?;
+    assert_eq!(
+        host.tool("retrieval_dataset", json!({"project_id":project}))
+            .await?,
+        json!([])
+    );
+    host.dispatch("save_settings", json!({"search_log_queries":true}))
+        .await?;
+    assert_eq!(
+        host.tool("retrieval_dataset", json!({"project_id":project}))
+            .await?,
+        json!([])
+    );
+    assert_eq!(
+        host.tool("get_benchmark_monitor", json!({"project_id":project}))
+            .await?,
+        serde_json::Value::Null
     );
     host.tool("update_document",json!({"project_id":project,"id":linked["id"],"revision":linked["revision"],"body":"Revised evidence"})).await?;
     assert_eq!(

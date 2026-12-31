@@ -149,7 +149,11 @@ fn task_response(
     encode(result)
 }
 
-pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Value> {
+pub(super) fn start(
+    connection: &mut Connection,
+    dir: &std::path::Path,
+    input: StartInput,
+) -> Result<Value> {
     expire(connection, &input.project_id)?;
     let fingerprint = serde_json::to_string(&input)?;
     if let Some(session) = &input.session_id {
@@ -223,6 +227,21 @@ pub(super) fn start(connection: &mut Connection, input: StartInput) -> Result<Va
     let context = build_context(&tx, &entry, &info, mode, budget)?;
     set_run_status(&tx, &entry, &info, &context)?;
     append_event(&tx, &entry.id, "start", &context)?;
+    if context.context["sources"]
+        .as_array()
+        .is_some_and(|sources| sources.iter().any(|source| source["kind"] == "document"))
+        && let Some(query) = super::quality::consented_query(
+            &tx,
+            dir,
+            &entry.project_id,
+            &document_context_query(&entry),
+        )?
+    {
+        tx.execute(
+            "INSERT INTO retrieval_task_queries VALUES (?1,?2)",
+            params![entry.id, query],
+        )?;
+    }
     let result = task_response(&tx, &entry.id, &entry.project_id, false)?;
     tx.commit()?;
     Ok(result)
@@ -639,6 +658,11 @@ fn blockers(connection: &Connection, project_id: &str, todo: Option<&str>) -> Re
     Ok(blockers)
 }
 
+fn document_context_query(task: &Entry) -> String {
+    let objective = task.metadata["objective"].as_str().unwrap_or(&task.body);
+    format!("{} {}", task.title, objective)
+}
+
 fn build_context(
     connection: &Connection,
     task: &Entry,
@@ -734,7 +758,7 @@ fn build_context(
         )?;
     }
     if mode != "minimal" && remaining > 160 {
-        let query = format!("{} {}", task.title, task_objective);
+        let query = document_context_query(task);
         let document_limit = if mode == "deep" { 12 } else { 6 };
         for doc in
             documents::related_for_task(connection, &task.project_id, &query, document_limit)?

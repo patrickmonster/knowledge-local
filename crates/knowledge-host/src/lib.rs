@@ -259,8 +259,8 @@ impl Host {
                 };
                 self.0.store.call("update_project", json!({"project_id":args["project_id"],"metadata":{"github_repository":repo}})).await
             }
-            "get_document" => {
-                let doc = self.0.store.call(op, args).await?;
+            "get_document" | "inspect_retrieval_document" => {
+                let doc = self.0.store.call("get_document", args).await?;
                 if doc["deleted_at"].is_null() {
                     let _=self.0.store.call("record_activity",json!({"project_id":doc["project_id"],"tool":"view","document_id":doc["id"]})).await;
                 }
@@ -380,7 +380,6 @@ impl Host {
                 }
                 Ok(result)
             }
-            "inspect_retrieval_document" => self.0.store.call("get_document", args).await,
             "rate_retrieval_result" => self.0.store.call("submit_feedback", args).await,
             "search" => self.search(args).await,
             "search_knowledge" if args["diagnostics"] != true && args["graph"] != true => {

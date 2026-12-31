@@ -58,7 +58,7 @@ pub(super) fn stats(db: &Connection, args: Value) -> Result<Value> {
     let backlog = {
         let mut statement=db.prepare("SELECT json_object('label',coalesce(json_extract(metadata,'$.priority'),'medium'),'count',count(*))
         FROM entries WHERE project_id=?1 AND kind='todo' AND status NOT IN ('completed','idea')
-        GROUP BY coalesce(json_extract(metadata,'$.priority'),'medium') ORDER BY count(*) DESC")?;
+        GROUP BY coalesce(json_extract(metadata,'$.priority'),'medium') ORDER BY count(*) DESC,coalesce(json_extract(metadata,'$.priority'),'medium')")?;
         let rows = statement.query_map([project], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str::<Value>(&r?)?))
             .collect::<Result<Vec<_>>>()?
