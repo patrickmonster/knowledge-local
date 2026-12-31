@@ -85,7 +85,7 @@ export const copy = {
   aiDefaultEffort: ['기본값', 'Default'],
   aiCompressed: ['이전 대화가 압축되었습니다.', 'Earlier messages have been compressed.'],
   aiContext: ['프로젝트 컨텍스트', 'Project context'],
-  aiContextPrivacy: ['프로젝트 컨텍스트를 켜면 내부 MCP로 확인한 작업 규칙, 스킬 정보, 프로젝트 요약과 색인에서 찾은 관련 발췌문도 전송됩니다.', 'Project context also sends rules, skill information, project summaries and excerpts retrieved through local tools.'],
+  aiContextPrivacy: ['프로젝트 컨텍스트를 켜면 작업 규칙, 스킬 정보, 프로젝트 요약과 관련 발췌문도 전송됩니다. Codex와 Claude Code는 요청에 따라 메뉴의 항목을 조회해 전송하고 추가·수정할 수 있으며, 삭제는 승인 후 실행합니다.', 'Project context also sends rules, skill information, project summaries and related excerpts. When asked, Codex and Claude Code can read and send menu items, add or edit them, and delete them after your approval.'],
   aiNewGeneral: ['프로젝트 없이 새 대화', 'New chat without a project'],
   aiAttachFile: ['파일 첨부', 'Attach file'],
   aiFileTypes: ['여러 파일과 ZIP, .skill의 내부 파일을 첨부합니다.', 'Attach files, including the contents of ZIP and .skill archives.'],

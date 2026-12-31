@@ -118,7 +118,7 @@ async function ask({ request, message, chat, turns }: Job) {
     persist({ answer, follow_up, activities });
   } catch (reason) {
     const activities = jobs.find(item => item.request === request)?.activities.map(item =>
-      item.status === 'running' ? { ...item, status: 'stopped' as const } : item) ?? [];
+      item.status === 'running' || item.status === 'confirm' ? { ...item, status: 'stopped' as const } : item) ?? [];
     const error = errorMessage(reason);
     const { answer } = splitReply(partial, true);
     if (answer.trim() && error !== 'aiCancelled') {

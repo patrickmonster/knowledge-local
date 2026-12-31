@@ -147,9 +147,9 @@ export type AiExcerpt = { title: string; text: string; file?: boolean };
 export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiActivity = {
   index: number;
-  tool: 'list_rules' | 'list_skills' | 'get_skill' | 'project_context' | 'search_knowledge';
+  tool: string;
   reason: 'context' | 'name' | 'trigger' | 'topic' | 'model';
-  status: 'running' | 'done' | 'error' | 'stopped';
+  status: 'running' | 'done' | 'error' | 'stopped' | 'confirm' | 'declined';
   count?: number; titles?: string[]; guide?: string;
 };
 export type AiTurn = {
@@ -176,6 +176,7 @@ export interface Operations {
   ai_models: [{ provider: AiId }, AiModel[]];
   ai_attach_file: [Empty, PickedFile[] | null];
   ai_cancel: [{ request: string }, null];
+  ai_confirm: [{ request: string; index: number; approve: boolean }, boolean];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];
   delete_project: [ProjectArg, unknown];

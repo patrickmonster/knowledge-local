@@ -342,7 +342,7 @@ function Conversation({ initial, project, available, settings }: {
         </div>)}
         {sending && <div className="ai-turn" ref={latest}>
           {questionBubble(sending.message)}
-          <ChatActivity items={sending.activities} />
+          <ChatActivity items={sending.activities} request={sending.state === 'asking' ? sending.request : undefined} />
           {sending.state === 'asking' ? <StreamingAnswer request={sending.request} provider={provider} follow={follow} /> : <>
             <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
             {sending.state === 'failed' ? <div className="ai-stream">{sending.answer}</div> : <Answer body={sending.answer} />}

@@ -69,6 +69,7 @@ async fn dispatch(
             Ok(Value::Array(selected))
         }
         "ai_cancel" => Ok(ai::cancel(&args)),
+        "ai_confirm" => Ok(ai::confirm(&args)),
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),
             "installed": updater::installed(),

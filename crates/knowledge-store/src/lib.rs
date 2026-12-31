@@ -96,6 +96,7 @@ impl Store {
         }
         match op {
             "ai_tool_output" => chats::tool_output(&self.connection, &self.dir, args),
+            "ai_clean" => chats::clean(&self.connection, &self.dir, args),
             "ai_context" => chats::context(&self.connection, &self.dir, args),
             "recommend_entries" | "request_candidates" => {
                 let items = repeated_requests::collect(&self.connection, &self.dir, decode(args)?)?;

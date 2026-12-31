@@ -2,6 +2,7 @@
 pub mod archive;
 mod benchmark;
 pub mod chat;
+pub mod chat_tools;
 mod github;
 mod guides;
 mod mcp;
