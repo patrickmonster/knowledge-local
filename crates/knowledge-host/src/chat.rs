@@ -167,7 +167,8 @@ fn bundle_files(name: &str, bytes: Vec<u8>) -> Result<Vec<Value>> {
                 files.push(json!({"error":format!("{title} · 안전하지 않은 경로나 링크를 제외했습니다. (#{})", i+1)}));
                 continue;
             };
-            let label = format!("{title} · {}", path.display());
+            // Archive member labels are persisted in chat history across platforms.
+            let label = format!("{title} · {}", path.to_string_lossy().replace('\\', "/"));
             let size = info.size();
             let result = zip
                 .by_index(i)
