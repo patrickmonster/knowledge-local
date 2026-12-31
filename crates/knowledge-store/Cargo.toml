@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.23"
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }

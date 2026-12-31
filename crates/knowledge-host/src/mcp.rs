@@ -107,13 +107,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_rule",
         "규칙 추가",
-        "project_id* title* body status",
+        "project_id* title* body status category",
         true,
     ),
     (
         "update_rule",
         "규칙 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision category",
         true,
     ),
     ("delete_rule", "규칙 삭제", "project_id* id* revision", true),
@@ -138,13 +138,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_task_prompt",
         "작업 프롬프트 추가",
-        "project_id* title* body status",
+        "project_id* title* body status metadata",
         true,
     ),
     (
         "update_task_prompt",
         "작업 프롬프트 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision metadata",
         true,
     ),
     (
@@ -229,7 +229,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_documents",
         "문서 목록",
-        "project_id* query tag kind limit offset trash",
+        "project_id* query tag kind status author area_id updated_since updated_until limit offset trash",
         false,
     ),
     ("get_document", "문서 열기", "project_id* id*", false),
@@ -248,13 +248,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_document",
         "지식 문서 작성",
-        "project_id* title* body* kind tags",
+        "project_id* title* body* kind tags status metadata",
         true,
     ),
     (
         "update_document",
         "현재 버전을 확인하고 문서 수정",
-        "project_id* id* revision* title body tags kind status",
+        "project_id* id* revision* title body tags kind status metadata",
         true,
     ),
     (
@@ -266,7 +266,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "link_documents",
         "문서 연결",
-        "project_id* id* target_id*",
+        "project_id* id* target_id* relation",
         true,
     ),
     (
@@ -293,7 +293,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "query* mode",
         false,
     ),
-    ("list_rules", "저장한 프로젝트 규칙", "project_id*", false),
+    (
+        "list_rules",
+        "저장한 프로젝트 규칙",
+        "project_id* category",
+        false,
+    ),
     ("list_skills", "스킬 목록", "project_id* query", false),
     ("get_skill", "스킬 상세", "project_id* id*", false),
     (
@@ -308,7 +313,108 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "project_id* query",
         false,
     ),
-    ("get_task_prompt", "프롬프트 원문", "project_id* id*", false),
+    (
+        "get_task_prompt",
+        "이름이나 요청으로 활성 프롬프트 선택 및 변수 적용",
+        "project_id* id prompt_id name request arguments",
+        false,
+    ),
+    (
+        "list_callable_triggers",
+        "활성 프롬프트의 호출 문구와 변수",
+        "project_id*",
+        false,
+    ),
+    (
+        "copy_rules",
+        "다른 프로젝트로 규칙 복사",
+        "project_id* target_project_id* ids category",
+        true,
+    ),
+    (
+        "get_document_templates",
+        "표준 문서 양식",
+        "project_id",
+        false,
+    ),
+    (
+        "create_templated_document",
+        "필수 절을 검증하고 문서 작성",
+        "project_id* kind* title* body sections status tags metadata",
+        true,
+    ),
+    (
+        "review_document",
+        "초안 승인 또는 반려",
+        "project_id* id* revision* outcome* reason*",
+        true,
+    ),
+    (
+        "get_document_reviews",
+        "문서 검토 이력",
+        "project_id* id*",
+        false,
+    ),
+    (
+        "assign_recheck_owner",
+        "재확인 담당과 주기 설정",
+        "project_id* id* assignee interval_days remove",
+        true,
+    ),
+    (
+        "confirm_recheck",
+        "문서 재확인 기록",
+        "project_id* id* revision* note",
+        true,
+    ),
+    (
+        "get_recheck",
+        "재확인 일정과 기록",
+        "project_id* id*",
+        false,
+    ),
+    (
+        "list_due_rechecks",
+        "기한이 지난 재확인 목록",
+        "project_id*",
+        false,
+    ),
+    (
+        "save_wiki_section",
+        "현재 위키 버전의 UTF-8 바이트 범위 편집",
+        "project_id* id* revision* start* end* original* replacement* reason",
+        true,
+    ),
+    (
+        "list_attachments",
+        "문서 또는 이슈 첨부 목록",
+        "project_id* owner_kind* owner_id*",
+        false,
+    ),
+    (
+        "upload_attachment",
+        "서식 없는 텍스트 또는 이미지 첨부",
+        "project_id* owner_kind* owner_id* name* data_base64*",
+        true,
+    ),
+    (
+        "download_attachment",
+        "첨부 파일의 base64 데이터",
+        "project_id* owner_kind* owner_id* id*",
+        false,
+    ),
+    (
+        "delete_attachment",
+        "첨부 파일 삭제",
+        "project_id* owner_kind* owner_id* id*",
+        true,
+    ),
+    (
+        "reextract_attachment",
+        "첨부 텍스트 다시 추출",
+        "project_id* owner_kind* owner_id* id*",
+        true,
+    ),
     (
         "start_task",
         "작업 시작과 맥락 조회. 재시도 시 같은 request_key 사용",
@@ -455,12 +561,15 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
         }
         let item = match name {
             "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
-            | "depth" | "line" => {
+            | "depth" | "line" | "start" | "end" | "interval_days" => {
                 json!({"type":"integer","minimum":0})
             }
-            "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
+            "tags" | "paths" | "graph_nodes" | "ids" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
             "fields" => json!({"type":"array","items":{"type":"object"}}),
-            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
+            "helpful" | "blocking" | "trash" | "remove" => json!({"type":"boolean"}),
+            "metadata" | "arguments" | "sections" => json!({"type":"object"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -537,6 +646,7 @@ impl Host {
         for (key, v) in map {
             let valid = match properties[key]["type"].as_str() {
                 Some("string") => v.is_string(),
+                Some("object") => v.is_object(),
                 Some("boolean") => v.is_boolean(),
                 Some("integer") => v.is_u64(),
                 Some("array") => v.as_array().is_some_and(|vs| {
@@ -610,6 +720,12 @@ impl Host {
                 "허용되지 않은 프로젝트입니다"
             );
         }
+        if name == "copy_rules" {
+            ensure!(
+                scope.is_null() || *scope == args["target_project_id"],
+                "허용되지 않은 대상 프로젝트입니다"
+            );
+        }
         let op = match name {
             "list_menus" => {
                 let mut menus = self.menus().await?;
@@ -640,7 +756,9 @@ impl Host {
             let current = self.0.store.call("get_document", args.clone()).await?;
             fill(&mut args, &current);
         }
-        if let Some((verb, kind)) = entry_tool(name) {
+        if name != "get_task_prompt"
+            && let Some((verb, kind)) = entry_tool(name)
+        {
             args["kind"] = json!(kind);
             op = match verb {
                 "list" => "list_entries",

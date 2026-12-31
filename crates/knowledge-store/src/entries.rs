@@ -53,6 +53,7 @@ pub(super) struct ListInput {
     kind: String,
     status: Option<String>,
     query: Option<String>,
+    category: Option<String>,
     limit: Option<i64>,
     #[serde(default)]
     offset: i64,
@@ -65,6 +66,7 @@ pub(super) fn list(connection: &Connection, input: ListInput) -> Result<Value> {
     let mut statement = connection.prepare(&format!(
         "{SELECT_ENTRY} WHERE project_id = ?1 AND kind = ?2 AND (?3 IS NULL OR status = ?3)
          AND (?4 = '' OR instr(lower(title), lower(?4)) > 0 OR instr(lower(body), lower(?4)) > 0)
+         AND (?7 IS NULL OR metadata ->> '$.category' = ?7)
          ORDER BY updated_at DESC, id LIMIT ?5 OFFSET ?6"
     ))?;
     let rows = statement
@@ -75,7 +77,8 @@ pub(super) fn list(connection: &Connection, input: ListInput) -> Result<Value> {
                 input.status,
                 query,
                 input.limit.unwrap_or(200).clamp(1, 1000),
-                input.offset.max(0)
+                input.offset.max(0),
+                input.category,
             ],
             entry,
         )?
@@ -167,6 +170,21 @@ pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Ent
         .map(|entry| entry.metadata.clone())
         .unwrap_or_default();
     metadata.append(&mut input.metadata);
+    if kind == "prompt" {
+        if metadata.contains_key("name") {
+            ensure!(
+                title.chars().count() <= 200,
+                "Use up to 200 characters for the prompt title"
+            );
+        }
+        super::library::validate(
+            connection,
+            &input.project_id,
+            input.id.as_deref(),
+            &input.body,
+            &mut metadata,
+        )?;
+    }
     if kind == "memory" {
         ensure!(
             ![title, &input.body, &serde_json::to_string(&metadata)?]

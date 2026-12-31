@@ -94,6 +94,9 @@ test.beforeEach(async ({ page }) => {
           case 'list_documents': return documents.filter((doc) => Boolean(doc.deleted) === Boolean(args.trash));
           case 'list_tags': return [];
           case 'get_document': return documents.find((doc) => doc.id === args.id);
+          case 'list_due_rechecks':
+          case 'get_document_reviews':
+          case 'get_document_templates': return [];
           case 'get_document_links': return { links: [], backlinks: [], unresolved: [] };
           case 'document_history': return history;
           case 'search': return documents.filter((doc) => !doc.deleted && doc.title.includes(String(args.query)))

@@ -363,6 +363,9 @@ impl Host {
                     op,
                     "save_document"
                         | "create_document"
+                        | "create_templated_document"
+                        | "review_document"
+                        | "save_wiki_section"
                         | "update_document"
                         | "archive_document"
                         | "restore_version"

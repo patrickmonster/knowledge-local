@@ -1032,8 +1032,12 @@ fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
         "INSERT INTO document_mentions (document_id, target_key, label) VALUES (?1, '코드 예시', '코드 예시')",
         [id(&document)],
     ).unwrap();
-    db.execute_batch("DROP TABLE ai_turns; DROP TABLE ai_chats;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE ai_turns; DROP TABLE ai_chats;
+        DROP TRIGGER document_recheck_reset; DROP TABLE attachments; DROP TABLE document_confirmations; DROP TABLE document_rechecks;
+        DROP TABLE document_reviews; ALTER TABLE document_links DROP COLUMN relation;",
+    )
+    .unwrap();
     db.execute("DELETE FROM schema_migrations WHERE version >= 4", [])
         .unwrap();
     db.pragma_update(None, "user_version", 3).unwrap();
@@ -1130,4 +1134,237 @@ fn ai_chats_persist_with_scope_and_remain_outside_project_exports() {
             .len(),
         1
     );
+}
+
+#[test]
+fn knowledge_review_templates_replacements_and_recheck_history() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let project_id = project(&mut store, "/knowledge");
+    let incomplete = json!({"project_id":project_id,"kind":"decision","title":"Cache migration","body":"## Decision\nMove cache"});
+    assert!(store.call("create_templated_document", incomplete).is_err());
+    let body = "## Context\nRedis migration\n## Decision\nUse Redis cache\n## Alternatives\nIn-memory cache\n## Rationale\nShared Redis cluster\n## Consequences\nMaintain cache\n## Review conditions\nCluster latency\n## References\nCache plan";
+    let first = call(
+        &mut store,
+        "create_templated_document",
+        json!({
+            "project_id":project_id,"kind":"decision","title":"Redis cache migration","body":body,
+            "metadata":{"author":"Kim","area_id":"platform"}
+        }),
+    );
+    let second = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id":project_id,"kind":"decision","title":"Redis cache migration revised","body":body
+        }),
+    );
+    assert_eq!(second["similar_decisions"][0]["id"], first["id"]);
+    assert_eq!(call(&mut store, "list_documents", json!({
+        "project_id":project_id,"author":"Kim","area_id":"platform","updated_since":"2000-01-01"
+    })).as_array().unwrap().len(), 1);
+    let review = json!({"project_id":project_id,"id":id(&first),"revision":1,"outcome":"approve","reason":"Verified"});
+    assert_eq!(
+        call(&mut store, "review_document", review.clone())["status"],
+        "active"
+    );
+    assert!(store.call("review_document", review).is_err());
+    assert_eq!(
+        call(
+            &mut store,
+            "get_document_reviews",
+            json!({
+                "project_id":project_id,"id":id(&first)
+            })
+        )[0]["reason"],
+        "Verified"
+    );
+    let rejected = call(
+        &mut store,
+        "save_document",
+        json!({
+            "project_id":project_id,"title":"Old proposal","body":"Draft","status":"draft"
+        }),
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "review_document",
+            json!({
+                "project_id":project_id,"id":id(&rejected),"revision":1,"outcome":"reject","reason":"New requirements"
+            })
+        )["status"],
+        "archived"
+    );
+
+    let link = call(
+        &mut store,
+        "link_documents",
+        json!({
+            "project_id":project_id,"id":id(&second),"target_id":id(&first),"relation":"supersedes"
+        }),
+    );
+    assert_eq!(link["relations"][0]["relation"], "supersedes");
+    assert!(store.call("link_documents", json!({
+        "project_id":project_id,"id":id(&first),"target_id":id(&second),"relation":"supersedes"
+    })).is_err());
+
+    call(
+        &mut store,
+        "assign_recheck_owner",
+        json!({
+            "project_id":project_id,"id":id(&first),"assignee":"Kim","interval_days":30
+        }),
+    );
+    let database = rusqlite::Connection::open(root.path().join("knowledge.db")).unwrap();
+    database
+        .execute(
+            "UPDATE document_rechecks SET next_due = '2000-01-01 00:00:00'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        call(
+            &mut store,
+            "list_due_rechecks",
+            json!({"project_id":project_id})
+        )[0]["id"],
+        first["id"]
+    );
+    let confirmed = call(
+        &mut store,
+        "confirm_recheck",
+        json!({
+            "project_id":project_id,"id":id(&first),"revision":2,"note":"Still current"
+        }),
+    );
+    assert_eq!(confirmed["history"][0]["note"], "Still current");
+    assert_eq!(
+        call(
+            &mut store,
+            "list_due_rechecks",
+            json!({"project_id":project_id})
+        ),
+        json!([])
+    );
+}
+
+#[test]
+fn knowledge_wiki_attachments_and_prompt_resolution_are_scoped() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let a = project(&mut store, "/alpha");
+    let b = project(&mut store, "/bravo");
+    let wiki = call(
+        &mut store,
+        "save_document",
+        json!({"project_id":a,"kind":"wiki","title":"Areas","body":"한글\n## Section\nOld"}),
+    );
+    let original = "## Section\nOld";
+    let edit = json!({"project_id":a,"id":id(&wiki),"revision":1,
+        "start":"한글\n".len(),"end":"한글\n## Section\nOld".len(),"original":original,
+        "replacement":"## Section\nNew","reason":"Update work area"});
+    assert_eq!(
+        call(&mut store, "save_wiki_section", edit.clone())["body"],
+        "한글\n## Section\nNew"
+    );
+    assert!(store.call("save_wiki_section", edit).is_err());
+    let upload = call(
+        &mut store,
+        "upload_attachment",
+        json!({
+            "project_id":a,"owner_kind":"document","owner_id":id(&wiki),"name":"theme.css","data_base64":"cHtjb2xvcjpyZWR9"
+        }),
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "get_design_css",
+            json!({"project_id":a,"name":"theme.css"})
+        ),
+        "p{color:red}"
+    );
+    let mut args =
+        json!({"project_id":b,"owner_kind":"document","owner_id":id(&wiki),"id":upload["id"]});
+    assert!(store.call("download_attachment", args.clone()).is_err());
+    args["project_id"] = json!(a);
+    assert_eq!(
+        call(&mut store, "reextract_attachment", args.clone())["extracted_text"],
+        "p{color:red}"
+    );
+    assert_eq!(
+        call(&mut store, "download_attachment", args.clone())["data_base64"],
+        "cHtjb2xvcjpyZWR9"
+    );
+    call(&mut store, "delete_attachment", args.clone());
+    assert!(store.call("download_attachment", args).is_err());
+    let issue = call(
+        &mut store,
+        "save_entry",
+        json!({"project_id":a,"kind":"issue","title":"Question","body":""}),
+    );
+    let photo = json!({"project_id":a,"owner_kind":"issue","owner_id":id(&issue),
+                       "name":"photo.png","data_base64":"iVBORw0KGgo="});
+    assert_eq!(
+        call(&mut store, "upload_attachment", photo)["mime"],
+        "image/png"
+    );
+
+    let invalid = json!({"project_id":a,"kind":"prompt","title":"Bad","body":"{{missing}}","metadata":{"name":"bad"}});
+    assert!(store.call("save_entry", invalid).is_err());
+    for name in ["deploy-check", "release-check"] {
+        call(
+            &mut store,
+            "save_entry",
+            json!({"project_id":a,"kind":"prompt","title":name,"body":"Verify {{env}}",
+            "metadata":{"name":name,"triggers":["배포 점검","배포점검"],"arguments":[{"name":"env","required":true}]}}),
+        );
+    }
+    let candidates = call(
+        &mut store,
+        "get_task_prompt",
+        json!({"project_id":a,"request":"운영 배포 점검해줘"}),
+    );
+    assert_eq!(candidates["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        candidates["candidates"][0]["triggers"],
+        json!(["배포 점검"])
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "get_task_prompt",
+            json!({"project_id":a,"name":"deploy-check"})
+        )["missing_arguments"],
+        json!(["env"])
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "get_task_prompt",
+            json!({
+                "project_id":a,"name":"deploy-check","arguments":{"env":"production"}
+            })
+        )["instructions"],
+        "Verify production"
+    );
+    assert_eq!(
+        call(
+            &mut store,
+            "list_callable_triggers",
+            json!({"project_id":b})
+        ),
+        json!([])
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({"project_id":a,"kind":"rule","title":"Tests","body":"Run tests","metadata":{"category":"Quality"}}),
+    );
+    let args = json!({"project_id":a,"target_project_id":b,"category":"Quality"});
+    assert_eq!(
+        call(&mut store, "copy_rules", args.clone())["copied"][0]["metadata"]["category"],
+        "Quality"
+    );
+    assert_eq!(call(&mut store, "copy_rules", args)["copied"], json!([]));
 }
