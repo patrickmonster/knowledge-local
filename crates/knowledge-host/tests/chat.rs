@@ -178,6 +178,7 @@ fn selected_text_is_not_clipped_or_rejected_over_eight_mib() -> Result<()> {
 
 #[test]
 fn ordinary_zip_keeps_nested_files_without_skill_metadata() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use std::io::{Cursor, Write};
     use zip::{ZipWriter, write::SimpleFileOptions};
     fn archive(items: &[(&str, &[u8])]) -> Result<Vec<u8>> {
@@ -202,8 +203,12 @@ fn ordinary_zip_keeps_nested_files_without_skill_metadata() -> Result<()> {
         ("tools/runner", b"#!/bin/sh\necho ok"),
         (r"docs\guide\readme.txt", b"guide"),
     ])?;
-    std::fs::write(&path, bytes)?;
+    std::fs::write(&path, &bytes)?;
     let files = knowledge_host::chat::attachments(&path)?;
+    assert_eq!(
+        knowledge_host::chat::pasted_attachments("project.ZIP", &STANDARD.encode(&bytes))?,
+        files
+    );
     let entry = |key: &str| files.iter().find(|f| f["title"] == key).unwrap();
     assert_eq!(files.len(), 8);
     assert_eq!(

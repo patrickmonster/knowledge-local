@@ -9,10 +9,17 @@ import { ChatActivity, TerminalAccess } from './ChatActivity';
 import { RequestSuggestions } from './RequestSuggestions';
 import { SkillImport } from './SkillImport';
 import { isSkillFile, requestsSkillImport } from './skillFile';
+import { pastedFiles } from './chatFiles';
 import { ChatPrompt } from './ChatPrompt';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
 import { advanceQueue, currentJobs, forgetChat, removeQueued, retry, sendMessage, useChatJobs, useStream } from './chatJobs';
+
+const ImageThumbnail = memo(function ImageThumbnail({ data }: { data: string }) {
+  // The host returns only PNG, JPEG and WebP images, regardless of file extension.
+  const type = data.startsWith('/9j') ? 'jpeg' : data.startsWith('UklG') ? 'webp' : 'png';
+  return <img alt="" src={`data:image/${type};base64,${data}`} />;
+});
 
 const Answer = memo(Markdown);
 
@@ -171,6 +178,7 @@ function Conversation({ initial, project, available, settings }: {
   const skillFiles = useMemo(() => attachments.map(item => item.excerpt).filter(isSkillFile), [attachments]);
   const [attach, setAttach] = useState(false);
   const [picking, setPicking] = useState(false);
+  const fileQueue = useRef<Promise<void> | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const follow = useRef(true);
@@ -257,11 +265,9 @@ function Conversation({ initial, project, available, settings }: {
   const add = (attachment: Attachment) => {
     setAttachments((items) => [...items, attachment]);
   };
-  const pickFile = async () => {
-    setPicking(true);
-    setError('');
+  const readFiles = async (clipboard?: File[]) => {
     try {
-      const files = await dispatch('ai_attach_file', {});
+      const files = clipboard ? await pastedFiles(clipboard) : await dispatch('ai_attach_file', {});
       const errors: string[] = [];
       const selected: Attachment[] = [];
       for (const file of files ?? []) {
@@ -270,9 +276,19 @@ function Conversation({ initial, project, available, settings }: {
         selected.push({ excerpt: { title, text, file: true }, image: image_base64, binary: binary_base64 });
       }
       setAttachments(items => [...items, ...selected]);
-      setError(errors.join('\n'));
+      if (errors.length) setError(previous => [previous, ...errors].filter(Boolean).join('\n'));
     } catch (reason) { setError(errorMessage(reason)); }
-    finally { setPicking(false); }
+  };
+  const attachFiles = (clipboard?: File[]) => {
+    if (!fileQueue.current) setError('');
+    setPicking(true);
+    const pending = (fileQueue.current ?? Promise.resolve()).then(() => readFiles(clipboard));
+    fileQueue.current = pending;
+    void pending.finally(() => {
+      if (fileQueue.current !== pending) return;
+      fileQueue.current = null;
+      setPicking(false);
+    });
   };
 
   const recentContext = useMemo(() => conversationContext(turns), [turns]);
@@ -380,19 +396,21 @@ function Conversation({ initial, project, available, settings }: {
         {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, binary, image }, i) =>
           <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
             title={excerpt.title}
-            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}{(binary || (!nativeImages && image)) && ' · Base64'}</span><X size={13} /></button>)}</div>}
+            aria-label={t('delete') + ' ' + excerpt.title}>
+            {image && <ImageThumbnail data={image} />}
+            <span>{excerpt.title}{(binary || (!nativeImages && image)) && ' · Base64'}</span><X size={13} /></button>)}</div>}
         {attachments.some(item => item.excerpt.file) && <p className="config-hint">{t('aiReviewFiles')}</p>}
         {importButton(skillFiles)}
         {!scopedProject && skillFiles.length > 0 && <p className="config-hint">{t('skillNeedsProject')}</p>}
         {hasEncodedFiles && <p className="config-hint">{t('aiEncodedFiles')}</p>}
         {connected && <ChatPrompt value={input} onChange={setInput} submit={() => submit()} composing={composing}
-          disabled={locked} hasFiles={attachments.length > 0} lastTurn={sending ? undefined : turns.at(-1)} />}
+          onFiles={attachFiles} disabled={busy} hasFiles={picking || attachments.length > 0} lastTurn={sending ? undefined : turns.at(-1)} />}
         <div className="ai-compose-toolbar">
           <div className="button-row">
             {connected && <ChatUsage provider={provider} settings={settings} />}
             {connected && <button className="button secondary compact" title={t('aiFileTypes')}
-              disabled={locked} onClick={() => void pickFile()}>
-              <Paperclip size={14} />{t('aiAttachFile')}</button>}
+              disabled={locked} onClick={() => attachFiles()}>
+              <Paperclip size={14} />{t(picking ? 'aiReadingFiles' : 'aiAttachFile')}</button>}
             {scopedProject && connected && <button className="button secondary compact"
               disabled={locked} onClick={() => setAttach(true)}>{t('aiAttach')}</button>}
           </div>

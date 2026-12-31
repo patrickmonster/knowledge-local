@@ -507,6 +507,7 @@ button.stat-card:hover { border-color: var(--accent-line); }
 .ai-context input { margin: 0; accent-color: var(--accent); }
 .ai-attachments { margin-top: 6px; max-height: 18vh; overflow-y: auto; }
 .ai-attachments .chip span { overflow: hidden; text-overflow: ellipsis; }
+.ai-attachments .chip img { flex: none; width: 32px; height: 32px; object-fit: cover; border-radius: 4px; margin-right: 5px; }
 .ai-attachments .chip svg { flex: none; }
 .ai-model { position: relative; min-width: 0; }
 .ai-model-trigger { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 6px 8px; min-height: 32px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-weight: 630; }

@@ -68,6 +68,15 @@ async fn dispatch(
             .map_err(|_| "aiFailed")?;
             Ok(Value::Array(selected))
         }
+        "ai_paste_file" => tokio::task::spawn_blocking(move || {
+            let name = args["name"].as_str().ok_or("aiInvalid")?;
+            let data = args["data_base64"].as_str().ok_or("aiInvalid")?;
+            knowledge_host::chat::pasted_attachments(name, data)
+                .map(Value::Array)
+                .map_err(|e| format!("{e:#}"))
+        })
+        .await
+        .map_err(|_| "aiFailed")?,
         "ai_cancel" => Ok(ai::cancel(&args)),
         "ai_confirm" => Ok(ai::confirm(&args)),
         "ai_terminal_access" => Ok(ai::terminal_access(&args)),
