@@ -12,7 +12,7 @@ import { isSkillFile, requestsSkillImport } from './skillFile';
 import { ChatPrompt } from './ChatPrompt';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
-import { currentJobs, forgetChat, removeQueued, retry, sendMessage, skipFailed, useChatJobs, useStream } from './chatJobs';
+import { advanceQueue, currentJobs, forgetChat, removeQueued, retry, sendMessage, useChatJobs, useStream } from './chatJobs';
 
 const Answer = memo(Markdown);
 
@@ -155,7 +155,7 @@ function Conversation({ initial, project, available, settings }: {
   const visible = jobs.filter(job => !job.chat.project_id || job.chat.project_id === project?.id);
   const job = visible.find(item => item.chat.id === active?.id);
   const turns = job?.turns ?? savedTurns;
-  const sending = job && job.state !== 'done' ? job : undefined;
+  const sending = job && job.state !== 'done' && job.state !== 'paused' ? job : undefined;
   const waiting = sending?.state === 'asking' || sending?.state === 'saving';
   const failed = sending?.state === 'failed' || sending?.state === 'unsaved';
   const byId = new Map(visible.map(item => [item.chat.id, item]));
@@ -338,6 +338,7 @@ function Conversation({ initial, project, available, settings }: {
           <ChatActivity items={turn.activities} />
           <strong className="ai-byline"><Bot size={16} />{providers[provider]}</strong>
           <Answer body={turn.answer} />
+          {turn.interruption && <p role="status" className="config-hint">{t(turn.interruption === 'timeout' ? 'aiPartialTimeout' : 'aiPartialError')}</p>}
         </div>)}
         {sending && <div className="ai-turn" ref={latest}>
           {questionBubble(sending.message)}
@@ -353,19 +354,21 @@ function Conversation({ initial, project, available, settings }: {
         <ErrorText error={sending.state === 'unsaved' ? t('aiSaveError') : known(sending.error ?? 'aiFailed')} onRetry={() => retry(sending)} />
         <button className="button secondary compact" onClick={() => {
           if (!sending.queue.length && !turns.length) setActive(undefined);
-          skipFailed(sending);
+          advanceQueue(sending);
         }}>{t('discard')}</button>
       </div>}
       {scopedProject && active && !sending && turns.length > 0 &&
         <RequestSuggestions key={`${active.id}:${turns.length}:${chats.length}`} projectId={scopedProject.id} chatId={active.id} />}
       {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
       {!!available.length && <div className="ai-compose">
-        {sending && sending.queue.length > 0 && <div className="button-row ai-attachments ai-queue">
+        {job && job.queue.length > 0 && <div className="button-row ai-attachments ai-queue">
           <small>{t('aiQueued')}</small>
-          {sending.queue.map((message, i) => <button key={i} className="chip" title={message.question}
-            aria-label={t('delete') + ' ' + message.question} onClick={() => removeQueued(sending.request, i)}>
+          {job.queue.map((message, i) => <button key={i} className="chip" title={message.question}
+            aria-label={t('delete') + ' ' + message.question} onClick={() => removeQueued(job.request, i)}>
             <span>{message.question}</span><X size={13} />
           </button>)}
+          {job.state === 'paused' && <button className="button secondary compact" disabled={!connected || locked}
+            onClick={() => advanceQueue(job)}>{t('aiResumeQueue')}</button>}
         </div>}
         {scopedProject && <label className="ai-context">
           <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
@@ -414,7 +417,7 @@ function Conversation({ initial, project, available, settings }: {
         {records.map((chat) => {
           const state = byId.get(chat.id)?.state;
           const status = state === 'asking' || state === 'saving' ? t('aiRunning')
-            : state === 'failed' || state === 'unsaved' ? t('aiPaused') : date(chat.updated_at);
+            : state === 'failed' || state === 'unsaved' || state === 'paused' ? t('aiPaused') : date(chat.updated_at);
           return <div key={chat.id} className="ai-history-row">
             <button className="ai-record" aria-current={chat.id === active?.id} disabled={locked} onClick={() => void open(chat)}>
               <strong>{chat.title}</strong>

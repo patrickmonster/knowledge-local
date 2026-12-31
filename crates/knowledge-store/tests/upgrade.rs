@@ -64,6 +64,7 @@ fn upgrades_and_restores_v5_links_runs_and_private_chat() -> Result<()> {
             json!({"project_id":"existing","provider":"claude","id":"conversation"}),
         )?;
         assert_eq!(chats[0]["answer"], "보존된 답변");
+        assert_eq!(chats[0]["interruption"], serde_json::Value::Null);
         if round == 0 {
             store.call(
                 "unlink_documents",
