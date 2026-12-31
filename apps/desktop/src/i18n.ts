@@ -79,6 +79,7 @@ export const copy = {
   aiTimeout: ['응답 시간이 초과되었습니다.', 'The request timed out.'],
   aiCancelled: ['요청을 취소했습니다.', 'Request cancelled.'],
   aiBusy: ['다른 요청이 진행 중입니다.', 'Another request is running.'],
+  aiProjectMissing: ['프로젝트를 읽을 수 없습니다. 등록된 폴더와 색인 상태를 확인하세요.', 'Cannot access this project. Check its registered folder and index.'],
   aiInvalid: ['질문이나 첨부 내용을 줄여 주세요.', 'Shorten your question or attachments.'],
   mcp: ['MCP 연결', 'MCP connection'],
   projects: ['프로젝트', 'Projects'],

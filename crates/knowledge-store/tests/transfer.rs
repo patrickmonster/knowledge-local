@@ -94,3 +94,63 @@ fn early_document_only_exports_are_repeatable() -> Result<()> {
     assert_eq!(db.call("import_project", input)?["skipped"], 1);
     Ok(())
 }
+
+#[test]
+fn reviews_work_areas_and_binary_backups_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut db = Store::open(dir.path())?;
+    let a = db.call("register_project", json!({"name":"first","path":"/test-a"}))?["id"].clone();
+    let b = db.call(
+        "register_project",
+        json!({"name":"second","path":"/test-b"}),
+    )?["id"]
+        .clone();
+    let area = db.call(
+        "set_work_area",
+        json!({"project_id":a,"name":"Checkout","assignee_label":"Kim"}),
+    )?;
+    let doc=db.call("create_document",json!({"project_id":a,"title":"Flow","body":"Details","metadata":{"area_id":area["id"]},"status":"draft"}))?;
+    let id = &doc["id"];
+    db.call(
+        "review_document",
+        json!({"project_id":a,"id":id,"revision":1,"outcome":"approve","reason":"Verified"}),
+    )?;
+    db.call(
+        "assign_recheck_owner",
+        json!({"project_id":a,"id":id,"interval_days":30,"assignee":"Kim"}),
+    )?;
+    db.call(
+        "confirm_recheck",
+        json!({"project_id":a,"id":id,"revision":2,"note":"Checked"}),
+    )?;
+    let file=db.call("upload_attachment",json!({"project_id":a,"owner_id":id,"owner_kind":"document","name":"theme.css","data_base64":"cHtjb2xvcjpyZWR9"}))?;
+    let input = json!({"project_id":a,"owner_id":id,"owner_kind":"document","id":file["id"]});
+    let before = db.call("download_attachment", input.clone())?;
+    db.call("backup", json!({}))?;
+    let backup = db.call("list_backups", json!({}))?[0]["name"].clone();
+    db.call("delete_attachment", input.clone())?;
+    db.call("restore_backup", json!({"name":backup}))?;
+    let restored = db.call("download_attachment", input)?;
+    assert_eq!(restored["data_base64"], "cHtjb2xvcjpyZWR9");
+    assert_eq!(restored, before);
+    let bundle = db.call("export_project", json!({"project_id":a}))?;
+    assert!(!bundle.to_string().contains("cHtjb2xvcjpyZWR9"));
+    let import = json!({"project_id":b,"data":bundle,"merge":true});
+    db.call("import_project", import.clone())?;
+    assert_eq!(db.call("import_project", import)?["document_count"], 0);
+    let saved = db.call("list_documents", json!({"project_id":b}))?[0].clone();
+    let areas = db.call("list_work_areas", json!({"project_id":b}))?;
+    assert_eq!(areas.as_array().unwrap().len(), 1);
+    assert_eq!(saved["metadata"]["area_id"], areas[0]["id"]);
+    assert_ne!(areas[0]["id"], area["id"]);
+    let input = json!({"project_id":b,"id":saved["id"]});
+    assert_eq!(
+        db.call("get_document_reviews", input.clone())?[0]["reason"],
+        "Verified"
+    );
+    assert_eq!(
+        db.call("get_recheck", input)?["history"][0]["note"],
+        "Checked"
+    );
+    Ok(())
+}

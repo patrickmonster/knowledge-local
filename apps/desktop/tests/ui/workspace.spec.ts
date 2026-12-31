@@ -109,6 +109,10 @@ test.beforeEach(async ({ page }) => {
           case 'get_document_templates': return [];
           case 'get_document_links': return { links: [], backlinks: [], unresolved: [] };
           case 'document_history': return history;
+          case 'search_report': return { requested_mode: args.mode, actual_mode: args.mode, search_id: 'query',
+            diagnostics: { elapsed_ms: 1 }, hits: documents.filter((doc) => !doc.deleted && doc.title.includes(String(args.query)))
+              .map((doc) => ({ ...doc, source_type: 'document', document_id: doc.id, search_id: 'query' })) };
+          case 'rate_retrieval_result': return {};
           case 'search': return documents.filter((doc) => !doc.deleted && doc.title.includes(String(args.query)))
             .map((doc) => ({ ...doc, source_type: 'document', document_id: doc.id, search_id: 'query' }));
           case 'submit_feedback': return {};
@@ -191,6 +195,17 @@ test('그래프의 노드 상세·소스와 MCP 구성 미리 보기를 연다',
   await page.getByRole('button', { name: 'Cursor', exact: true }).click();
   await expect(page.locator('.config-code')).toContainText('Bearer ••••••••');
   await expect(page.locator('.config-code')).not.toContainText('fixture-token');
+});
+
+test('검색어 기록은 직접 켰을 때만 활성화된다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const optIn = page.getByRole('checkbox', { name: /검색어 기록/ });
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await expect(optIn).toBeChecked();
+  await optIn.uncheck();
+  await expect(optIn).not.toBeChecked();
 });
 
 test('성능 모드를 전환하고 범위 내 사용자 지정 값만 저장한다', async ({ page }) => {

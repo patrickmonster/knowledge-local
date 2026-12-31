@@ -155,6 +155,16 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
       </>}
     </section>
     <section className="settings-card">
+      <label className="setting-row">
+        <span className="setting-row-text">
+          <strong>{language === 'ko' ? '검색어 기록' : 'Log search queries'}</strong>
+          <small>{language === 'ko' ? '모든 프로젝트의 검색어를 이 기기에 저장해 통계와 MCP 검색 품질 평가에 사용합니다. 끄면 이전 검색어는 보관되지만 평가와 통계에서 숨겨집니다.' : 'Store queries from all projects locally for statistics and MCP evaluations. Turning this off retains previous queries but hides them from evaluation and statistics.'}</small>
+        </span>
+        <input type="checkbox" checked={settings.search_log_queries === true} disabled={Boolean(busy)}
+          onChange={(event) => update({ search_log_queries: event.target.checked })} />
+      </label>
+    </section>
+    <section className="settings-card">
       <h2><DatabaseBackup size={18} />{t('backups')}</h2>
       <div className="setting-row wrap"><p>{t('backupDescription')}</p>
         <button className="button secondary" disabled={Boolean(busy)} onClick={backup}><DatabaseBackup size={15} />{t('backupCreate')}</button></div>

@@ -572,7 +572,7 @@ mod tests {
             &json!({"title":"용어: 결제","body":"## 동의어\n- PG, checkout\n## 설명\nnot an alias"}),
         );
         assert_eq!(
-            expanded_terms("결제를 처리", &[terms.clone()]),
+            expanded_terms("결제를 처리", std::slice::from_ref(&terms)),
             ["PG", "checkout"]
         );
         assert_eq!(expanded_terms("upgrade", &[terms]), Vec::<String>::new());

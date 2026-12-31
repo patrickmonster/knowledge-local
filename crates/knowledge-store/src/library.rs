@@ -124,7 +124,7 @@ pub(super) fn validate(
 fn active(connection: &Connection, project_id: &str) -> Result<Vec<entries::Entry>> {
     require_project(connection, project_id)?;
     let mut statement = connection.prepare(&format!(
-        "{} WHERE project_id = ?1 AND kind = 'prompt' AND status = 'active' ORDER BY title, id",
+        "{} WHERE project_id = ?1 AND kind = 'prompt' AND status = 'active' AND json_extract(metadata,'$.enabled') IS NOT 0 ORDER BY title, id",
         entries::SELECT_ENTRY
     ))?;
     let rows = statement
@@ -134,9 +134,21 @@ fn active(connection: &Connection, project_id: &str) -> Result<Vec<entries::Entr
 }
 
 pub(super) fn summary(entry: &entries::Entry) -> Value {
+    let triggers = entry
+        .metadata
+        .get("triggers")
+        .cloned()
+        .or_else(|| {
+            entry
+                .metadata
+                .get("trigger")
+                .and_then(Value::as_str)
+                .map(|s| json!([s]))
+        })
+        .unwrap_or(json!([]));
     json!({"id": entry.id, "name": entry.metadata.get("name").and_then(Value::as_str).unwrap_or(&entry.title),
            "title": entry.title, "description": entry.metadata.get("description"),
-           "triggers": entry.metadata.get("triggers").cloned().unwrap_or(json!([])),
+           "triggers": triggers,
            "arguments": entry.metadata.get("arguments").cloned().unwrap_or(json!([]))})
 }
 

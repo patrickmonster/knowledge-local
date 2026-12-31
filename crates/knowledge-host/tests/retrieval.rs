@@ -161,6 +161,15 @@ async fn retrieval_scope_graph_feedback_and_benchmarks() -> Result<()> {
         )
         .await?;
     assert_eq!(recommended["status"], "recommended");
+    host.dispatch("save_settings", json!({"search_log_queries":false}))
+        .await?;
+    assert_eq!(
+        host.tool("retrieval_dataset", json!({"project_id":project}))
+            .await?,
+        json!([])
+    );
+    host.dispatch("save_settings", json!({"search_log_queries":true}))
+        .await?;
     host.tool(
         "set_benchmark_monitor",
         json!({"project_id":project,"run_id":run["id"],"interval_hours":4}),

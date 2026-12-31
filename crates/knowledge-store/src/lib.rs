@@ -89,6 +89,7 @@ impl Store {
             return self.task_call(op, args);
         }
         match op {
+            "ai_context" => chats::context(&self.connection, &self.dir, args),
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),
             "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),

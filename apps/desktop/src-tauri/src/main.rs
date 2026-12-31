@@ -30,7 +30,21 @@ async fn dispatch(
     match op.as_str() {
         "ai_status" => Ok(ai::status().await),
         "ai_limits" => ai::limits(&args).await,
-        "ai_ask" => ai::ask(&args).await,
+        "ai_models" => ai::models(&args).await,
+        "ai_attach_file" => {
+            let Some(file) = app.dialog().file().blocking_pick_file() else {
+                return Ok(Value::Null);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            let allow_image = args["provider"] == "codex";
+            tokio::task::spawn_blocking(move || {
+                knowledge_host::chat::attachment(&path, allow_image)
+            })
+            .await
+            .map_err(|_| "aiFailed")?
+            .map_err(|e| e.to_string())
+        }
+        "ai_ask" => ai::ask(&args, Some(&host)).await,
         "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),

@@ -812,31 +812,6 @@ pub(super) fn seed_import(
     append_event(connection, id, "start", &context)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{normalized_path, overlaps};
-
-    #[test]
-    fn windows_worktree_aliases_and_file_boundaries_match() {
-        assert_eq!(
-            normalized_path(r"\\?\C:\작업 폴더\Source"),
-            normalized_path(r"c:/작업 폴더/source")
-        );
-        assert_eq!(
-            normalized_path(r"\\?\UNC\서버\Shared\작업"),
-            normalized_path(r"\\서버\shared\작업")
-        );
-        assert!(overlaps(
-            r"\\?\C:\작업 폴더\SRC",
-            r"c:\작업 폴더\src\file.rs"
-        ));
-        assert!(!overlaps(
-            r"\\srv\share\src",
-            r"\\srv\share\src-old\file.rs"
-        ));
-    }
-}
-
 fn verify_session(run: &Run, session: Option<&str>) -> Result<()> {
     ensure!(
         session.is_none_or(|id| id == run.session_id),
@@ -1419,4 +1394,29 @@ pub(super) fn record_pr(db: &mut Connection, input: PrInput) -> Result<Value> {
     let result = task_response(&tx, &task.id, &task.project_id, false)?;
     tx.commit()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalized_path, overlaps};
+
+    #[test]
+    fn windows_worktree_aliases_and_file_boundaries_match() {
+        assert_eq!(
+            normalized_path(r"\\?\C:\작업 폴더\Source"),
+            normalized_path(r"c:/작업 폴더/source")
+        );
+        assert_eq!(
+            normalized_path(r"\\?\UNC\서버\Shared\작업"),
+            normalized_path(r"\\서버\shared\작업")
+        );
+        assert!(overlaps(
+            r"\\?\C:\작업 폴더\SRC",
+            r"c:\작업 폴더\src\file.rs"
+        ));
+        assert!(!overlaps(
+            r"\\srv\share\src",
+            r"\\srv\share\src-old\file.rs"
+        ));
+    }
 }

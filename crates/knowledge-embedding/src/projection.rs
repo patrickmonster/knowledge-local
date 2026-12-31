@@ -23,8 +23,10 @@ fn normalize(vector: &mut [f64]) -> bool {
 
 fn decode(bytes: Vec<u8>) -> Vec<f64> {
     bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b) as f64)
         .collect()
 }
 

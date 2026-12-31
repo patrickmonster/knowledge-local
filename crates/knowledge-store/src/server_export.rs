@@ -61,7 +61,8 @@ fn entry(row: &Value, kind: &str) -> Result<Value> {
         "todo_id",
         "tags",
         "source_url",
-        "answer",
+        "area_id",
+        "knowledge_document_id",
     ] {
         if !row[key].is_null() {
             meta[key] = row[key].clone();
@@ -69,7 +70,7 @@ fn entry(row: &Value, kind: &str) -> Result<Value> {
     }
     for (key, destination) in [
         ("kind", "issue_kind"),
-        ("assignee_name", "assignee"),
+        ("assignee_name", "assignee_label"),
         ("area_name", "area"),
     ] {
         if row[key].is_string() {
@@ -79,16 +80,14 @@ fn entry(row: &Value, kind: &str) -> Result<Value> {
     if let Some(deps) = row["blocked_by"].as_array() {
         meta["blocked_by"] = Value::Array(deps.iter().map(|dep| dep["id"].clone()).collect());
     }
-    let mut body = row["body"].as_str().unwrap_or_default().to_owned();
+    let body = row["body"].as_str().unwrap_or_default();
     if let Some(comments) = row["comments"].as_array() {
-        for comment in comments {
-            body.push_str(&format!(
-                "\n\n> {} · {}\n\n{}",
-                comment["author_name"].as_str().unwrap_or_default(),
-                comment["created_at"].as_str().unwrap_or_default(),
-                comment["body"].as_str().unwrap_or_default()
-            ));
-        }
+        meta["comments"]=json!(comments.iter().map(|c|json!({
+            "id":c["id"],"kind":"comment","body":c["body"],"author_label":c["author_name"].as_str().unwrap_or_default(),"created_at":c["created_at"]
+        })).collect::<Vec<_>>());
+    }
+    if let Some(answer) = row["answer"].as_str().filter(|s| !s.is_empty()) {
+        meta["answer"] = json!({"id":row["id"],"kind":"answer","body":answer,"author_label":row["answered_by_name"].as_str().unwrap_or_default(),"created_at":row["answered_at"].as_str().or(row["updated_at"].as_str())});
     }
     Ok(json!({"source_id":row["id"],"versions":[{
         "revision":1,"title":row["title"],"body":body,"kind":kind,"status":row["status"],
@@ -147,9 +146,10 @@ pub(super) fn convert(data: Value) -> Result<Value> {
             entries.push(entry(row, kind)?);
         }
     }
+    let areas:Vec<_>=data["work_areas"].as_array().into_iter().flatten().map(|a|json!({"id":a["id"],"name":a["name"],"description":a["description"].as_str().unwrap_or_default(),"assignee_label":a["owner_name"].as_str().unwrap_or_default()})).collect();
     let links:Vec<_>=data["links"].as_array().into_iter().flatten()
         .map(|link|json!({"source_id":link["source_id"],"target_id":link["target_id"],"relation":link["relation"]})).collect();
     Ok(
-        json!({"format":"knowledge-project","version":1,"documents":documents,"entries":entries,"links":links,"task_runs":[]}),
+        json!({"format":"knowledge-project","version":1,"documents":documents,"entries":entries,"links":links,"task_runs":[], "history":{"areas":areas}}),
     )
 }

@@ -17,6 +17,8 @@ pub(super) struct Chat {
 struct Excerpt {
     title: String,
     text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    file: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,11 +75,11 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
             && question.len() <= 40_000
             && turn.answer.len() <= 2 * 1024 * 1024
             && turn.excerpts.len() <= 4
-            && (chat.project_id.is_some() || turn.excerpts.is_empty())
+            && (chat.project_id.is_some() || turn.excerpts.iter().all(|e|e.file))
             && turn
                 .excerpts
                 .iter()
-                .all(|e| e.title.len() <= 800 && e.text.len() <= 8000),
+                .all(|e| e.title.len() <= 800 && e.text.len() <= if e.file {32_000} else {8000}),
         "대화 형식이 올바르지 않습니다"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -127,4 +129,62 @@ pub(super) fn delete(db: &Connection, chat: Chat) -> Result<Value> {
     )?;
     ensure!(removed == 1, "대화를 찾을 수 없습니다");
     Ok(Value::Null)
+}
+
+/// Build live project context separately from persisted conversation data.
+pub(super) fn context(db: &Connection, dir: &Path, args: Value) -> Result<Value> {
+    let id = args["project_id"].as_str().context("프로젝트 누락")?;
+    let project = projects::get(db, id)?;
+    let text = portable::PortableText::new(db, dir, id)?;
+    let clip = |s: &str, n: usize| text.clean(s).chars().take(n).collect::<String>();
+    let question = args["question"].as_str().unwrap_or_default();
+    let mut docs = documents::related_for_task(db, id, question, 4)?;
+    if docs.is_empty() {
+        docs = documents::query(
+            db,
+            decode(json!({"project_id":id,"status":"active","limit":3}))?,
+        )?;
+    }
+    let documents=docs.iter().map(|doc|json!({"title":clip(&doc.title,140),"kind":doc.kind,"excerpt":clip(&doc.body,900)})).collect::<Vec<_>>();
+    let outline = args["outline"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let safe_path = |row: &Value| {
+        row["path"]
+            .as_str()
+            .filter(|s| {
+                let file = s.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+                !file.starts_with('.')
+                    && !["secret", "credential", ".pem", ".key", ".env"]
+                        .iter()
+                        .any(|marker| file.contains(marker))
+            })
+            .map(|s| clip(s, 160))
+    };
+    let files: Vec<_> = outline.iter().filter_map(safe_path).take(60).collect();
+    let mut snippets = vec![];
+    let mut seen = std::collections::BTreeSet::new();
+    for row in args["matches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(outline)
+    {
+        let Some(path) = safe_path(row) else { continue };
+        let Some(body) = row["body"].as_str().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        if seen.insert(path.clone()) {
+            snippets.push(json!({"path":path,"line":row["line"],"excerpt":clip(body,1200)}));
+        }
+        if snippets.len() == 5 {
+            break;
+        }
+    }
+    Ok(
+        json!({"name":clip(project["name"].as_str().unwrap_or_default(),200),
+        "description":clip(project["description"].as_str().unwrap_or_default(),700),
+        "document_count":project["document_count"],"documents":documents,"indexed_files":files,"snippets":snippets}),
+    )
 }

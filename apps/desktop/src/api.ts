@@ -63,6 +63,7 @@ export type Settings = {
   language?: Language;
   theme?: Theme;
   custom_menus?: CustomMenu[];
+  search_log_queries?: boolean;
   backup_interval_hours?: number;
   backup_retention?: number;
   performance_mode?: PerformanceMode;
@@ -131,6 +132,7 @@ export type AiStatus = {
   state: 'aiReady' | 'aiUnknown' | 'aiSignIn' | 'aiMissing' | 'aiFailed';
 };
 export type AiLimits = {
+  plan?: string;
   windows: Array<{ remaining: number; minutes?: number; label?: string; reset?: number; resetText?: string }>;
   report?: string;
 };

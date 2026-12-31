@@ -70,6 +70,9 @@ pub(super) fn call(db: &mut Connection, op: &str, args: Value) -> Result<Value> 
         }
         "save_document_concepts" => save_concepts(db, project, &args),
         "retrieval_dataset" => {
+            if super::setting(db, "global")?["search_log_queries"] != true {
+                return Ok(json!([]));
+            }
             let mut statement = db.prepare("
                 SELECT json_object('id',events.id,'query',events.query,'relevant',
                   json_group_array(json_object('document_id',judged.document_id,'revision',judged.revision)

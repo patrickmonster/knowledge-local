@@ -1,6 +1,7 @@
 //! 데스크톱과 MCP가 공유하는 애플리케이션 서비스.
 pub mod archive;
 mod benchmark;
+pub mod chat;
 mod github;
 mod guides;
 mod mcp;
