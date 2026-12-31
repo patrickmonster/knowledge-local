@@ -455,7 +455,7 @@ async fn query(
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if images.len() > 4 || (!images.is_empty() && provider != "codex") {
+    if !images.is_empty() && !matches!(provider, "codex" | "claude") {
         return Err("aiInvalid");
     }
     if provider == "codex" {
@@ -503,12 +503,26 @@ async fn query(
         ],
         _ => return Err("aiMissing"),
     };
-    let input = if provider == "agy" {
+    let mut command: Vec<_> = options.iter().map(String::as_str).collect();
+    let input = if provider == "claude" && !images.is_empty() {
+        let mut content = Vec::new();
+        for raw in images {
+            let (ext, _) = knowledge_host::chat::decode_image(raw.as_str().ok_or("aiInvalid")?)
+                .map_err(|_| "aiInvalid")?;
+            let mime = if ext == "jpg" { "jpeg" } else { ext };
+            content.push(json!({"type":"image","source":{"type":"base64","media_type":format!("image/{mime}"),"data":raw}}));
+        }
+        content.push(json!({"type":"text","text":prompt}));
+        command.extend(["--input-format", "stream-json"]);
+        format!(
+            "{}\n",
+            json!({"type":"user","message":{"role":"user","content":content}})
+        )
+    } else if provider == "agy" {
         format!("{}\n", json!({"event":"user","message":{"content":prompt}}))
     } else {
         prompt
     };
-    let mut command: Vec<_> = options.iter().map(String::as_str).collect();
     command.extend_from_slice(flags);
     stream::cli(provider, path, &command, &input, &|text| {
         session.delta(text)
@@ -550,7 +564,7 @@ pub async fn ask(
     let (id, path) = resolve(args)?;
     let prompt = args["prompt"]
         .as_str()
-        .filter(|p| !p.trim().is_empty() && p.len() <= 384_000)
+        .filter(|p| !p.trim().is_empty())
         .ok_or("aiInvalid")?;
     let request = args["request"]
         .as_str()

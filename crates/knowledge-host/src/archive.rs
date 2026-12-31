@@ -2,7 +2,7 @@ use super::*;
 use std::io::{Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-const LIMIT: u64 = 128 * 1024 * 1024;
+pub(crate) const LIMIT: u64 = 128 * 1024 * 1024;
 
 /// Read just the interchange JSON. Markdown filenames never become local paths.
 pub fn read_import(path: &Path) -> Result<Value> {

@@ -5,6 +5,7 @@ mod connections;
 pub use connections::repository_key;
 mod attachments;
 mod backup;
+mod chat_import;
 mod chats;
 mod documents;
 mod entries;
@@ -92,6 +93,7 @@ impl Store {
         }
         match op {
             "ai_tool_output" => chats::tool_output(&self.connection, &self.dir, args),
+            "ai_import_file" => chat_import::save(&mut self.connection, decode(args)?),
             "ai_context" => chats::context(&self.connection, &self.dir, args),
             "search_ai_chats" => chats::search(&self.connection, &args),
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),

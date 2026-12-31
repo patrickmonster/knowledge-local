@@ -460,6 +460,7 @@ impl Host {
                             | "link_documents"
                             | "unlink_documents"
                             | "import_project"
+                            | "ai_import_file"
                             | "save_entry"
                             | "create_templated_document"
                             | "review_document"

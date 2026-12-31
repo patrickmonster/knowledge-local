@@ -1,9 +1,7 @@
 //! Desktop-only chat inputs. Neither the picker nor project context is an MCP tool.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::io::Read;
-
-const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+use std::io::{Cursor, Read};
 
 impl Host {
     /// Provider input can choose a skill or a query, never a project, write operation or file.
@@ -89,39 +87,76 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
 }
 
 pub fn decode_image(raw: &str) -> Result<(&'static str, Vec<u8>)> {
-    ensure!(raw.len() as u64 <= MAX_IMAGE.div_ceil(3) * 4, "aiInvalid");
     let bytes = STANDARD.decode(raw)?;
-    ensure!(bytes.len() as u64 <= MAX_IMAGE, "aiInvalid");
     Ok((image_type(&bytes).context("aiInvalid")?, bytes))
 }
 
-pub fn attachment(path: &Path, allow_image: bool) -> Result<Value> {
+// Skill bundles are ZIPs. Read definitions in memory, never extract or execute package files.
+fn skill_files(bytes: &[u8], name: &str) -> Result<Vec<Value>> {
+    let mut zip =
+        zip::ZipArchive::new(Cursor::new(bytes)).context("스킬 패키지를 열 수 없습니다.")?;
+    let mut files = Vec::new();
+    let mut remaining = archive::LIMIT;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        let Some(path) = entry.enclosed_name() else {
+            continue;
+        };
+        if !entry.is_file()
+            || entry.is_symlink()
+            || path.starts_with("__MACOSX")
+            || !path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"))
+        {
+            continue;
+        }
+        let package = path
+            .parent()
+            .and_then(Path::file_name)
+            .or_else(|| Path::new(name).file_stem())
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        let mut body = Vec::new();
+        entry.take(remaining + 1).read_to_end(&mut body)?;
+        remaining = remaining
+            .checked_sub(body.len() as u64)
+            .context("스킬 패키지의 압축 해제 용량이 너무 큽니다.")?;
+        let text = knowledge_engine::attachment_text("SKILL.md", &body)?;
+        files.push(json!({"title":"SKILL.md","package_name":package,"text":text,"file":true}));
+    }
+    ensure!(
+        !files.is_empty(),
+        "스킬 패키지 안에서 SKILL.md를 찾지 못했습니다."
+    );
+    Ok(files)
+}
+
+pub fn attachments(path: &Path) -> Result<Vec<Value>> {
     ensure!(
         path.is_absolute() && path.symlink_metadata()?.is_file(),
         "일반 파일을 선택하세요."
-    );
-    let file = fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_IMAGE,
-        "8 MiB 이하의 파일을 선택하세요."
     );
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .context("파일 이름을 읽을 수 없습니다.")?;
-    let title: String = name.chars().take(200).collect();
+    let bytes = fs::read(path)?;
+    if bytes.starts_with(b"PK\x03\x04")
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("skill") || ext.eq_ignore_ascii_case("zip"))
+    {
+        return skill_files(&bytes, name);
+    }
     if image_type(&bytes).is_some() {
-        ensure!(allow_image, "이미지 첨부는 Codex에서 지원합니다.");
-        return Ok(
-            json!({"title":title,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)}),
-        );
+        return Ok(vec![
+            json!({"title":name,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)}),
+        ]);
     }
     let text = knowledge_engine::attachment_text(name, &bytes)
-        .context("텍스트, PDF, DOCX, XLSX 또는 지원되는 이미지 파일을 선택하세요.")?;
-    let end = text.floor_char_boundary(32_000.min(text.len()));
-    Ok(json!({"title":title,"text":&text[..end],"truncated":end<text.len(),"file":true}))
+        .with_context(|| format!("{name} 파일에서 텍스트를 읽을 수 없습니다."))?;
+    Ok(vec![json!({"title":name,"text":text,"file":true})])
 }
 
 #[cfg(test)]
@@ -129,18 +164,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn files_are_bounded_and_never_include_parent_paths() -> Result<()> {
+    fn files_keep_all_text_and_never_include_parent_paths() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("text.md");
         fs::write(&path, "파일".repeat(10000))?;
-        let text = attachment(&path, false)?;
+        let text = attachments(&path)?.remove(0);
         assert_eq!(text["title"], "text.md");
-        assert_eq!(text["truncated"], true);
-        assert!(text["text"].as_str().unwrap().len() <= 32000);
+        assert_eq!(text["text"], "파일".repeat(10000));
         let png = b"\x89PNG\r\n\x1a\n";
         fs::write(&path, png)?;
-        assert!(attachment(&path, false).is_err());
-        let image = attachment(&path, true)?;
+        let image = attachments(&path)?.remove(0);
         assert_eq!(
             decode_image(image["image_base64"].as_str().unwrap())?.1,
             png

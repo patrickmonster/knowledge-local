@@ -135,13 +135,12 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
             && question.len() <= 40_000
             && turn.answer.len() <= 2 * 1024 * 1024
             && turn.activities.len() <= 32
-            && turn.activities.iter().all(|item| item.is_object() && item.to_string().len() <= 4096)
-            && turn.excerpts.len() <= 4
-            && (chat.project_id.is_some() || turn.excerpts.iter().all(|e|e.file))
             && turn
-                .excerpts
+                .activities
                 .iter()
-                .all(|e| e.title.len() <= 800 && e.text.len() <= if e.file {32_000} else {8000}),
+                .all(|item| item.is_object() && item.to_string().len() <= 4096)
+            && (chat.project_id.is_some() || turn.excerpts.iter().all(|e| e.file))
+            && turn.excerpts.iter().all(|e| !e.title.trim().is_empty()),
         "대화 형식이 올바르지 않습니다"
     );
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -264,7 +263,11 @@ pub(super) fn tool_output(db: &Connection, dir: &Path, args: Value) -> Result<Va
     };
     let tool = args["tool"].as_str().context("도구 누락")?;
     let mut output = Vec::new();
-    let mut budget = 48_000usize;
+    let mut budget = if tool == "get_skill" {
+        usize::MAX
+    } else {
+        48_000
+    };
     for entry in args["items"].as_array().context("도구 응답 오류")? {
         let title = clip(&entry["title"], 100);
         let row = match tool {
@@ -285,10 +288,16 @@ pub(super) fn tool_output(db: &Connection, dir: &Path, args: Value) -> Result<Va
                 let max = match tool {
                     "list_skills" => 160,
                     "list_rules" => 48_000,
-                    _ => 12_000,
+                    _ => usize::MAX,
                 };
-                let mut item = json!({"title":title,"body":clip(&entry["body"],max)});
-                if tool != "list_skills"
+                let source =
+                    if tool == "list_skills" && entry["metadata"]["description"].is_string() {
+                        &entry["metadata"]["description"]
+                    } else {
+                        &entry["body"]
+                    };
+                let mut item = json!({"title":title,"body":clip(source,max)});
+                if tool == "list_rules"
                     && entry["body"]
                         .as_str()
                         .is_some_and(|s| s.chars().count() > max)

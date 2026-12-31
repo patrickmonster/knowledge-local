@@ -92,7 +92,7 @@ test.beforeEach(async ({ page }) => {
           case 'ai_models': return args.provider === 'codex'
             ? [{ id: 'test-model', name: 'Test Model', efforts: ['high', 'xhigh'], default_effort: 'high', is_default: true }]
             : [];
-          case 'ai_attach_file': return local.nextAttachment ?? null;
+          case 'ai_attach_file': return local.nextFiles ?? (local.nextAttachment ? [local.nextAttachment] : null);
           case 'ai_cancel': {
             const call = requests.find(item => item.op === 'ai_ask' && item.args.request === args.request);
             streams.get(JSON.parse(String(call?.args.prompt)).question)?.cancel();
@@ -479,6 +479,52 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await expect(page.getByRole('progressbar', { name: '주간' })).toHaveAttribute('value', '42');
   await check.last().click();
   await expect(page.getByText('한도 정보를 제공하지 않습니다.')).toBeVisible();
+});
+
+test('프로젝트 채팅에서 여러 파일을 즉시 분류해 저장하고 대화 전용 첨부로 바꿀 수 있다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const destination = page.getByRole('combobox', { name: '파일 첨부 시' });
+  await expect(destination).toHaveValue('auto');
+  const attach = page.getByRole('button', { name: '파일 첨부', exact: true });
+  await page.evaluate(() => {
+    Object.assign(window, { nextFiles: Array.from({ length: 6 }, (_, i) => ({
+      title: 'SKILL.md', text: '내용 ' + i, saved: { kind: 'skill', title: '등록 ' + i, id: 'skill-' + i, duplicate: false },
+    })) });
+  });
+  await attach.click();
+  await expect(page.getByRole('button', { name: /스킬 · 저장됨/ })).toHaveCount(6);
+  await expect(attach).toBeEnabled();
+  await destination.selectOption('chat');
+  await page.evaluate(() => { Object.assign(window, { nextFiles: [{ title: 'local.txt', text: '임시' }] }); });
+  await attach.click();
+  await expect(page.locator('.ai-picked')).toHaveCount(7);
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: unknown }[] }).testRequests
+    .filter(item => ['ai_attach_file', 'ai_ask'].includes(item.op)).map(item => item.args));
+  expect(calls).toEqual([{ project_id: 'project', destination: 'auto' }, { project_id: null, destination: 'chat' }]);
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('첨부 확인');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  await expect(page.locator('.ai-question details')).toHaveCount(7);
+});
+
+test('AI 로그인 전에도 프로젝트에 스킬을 바로 등록할 수 있다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.evaluate(() => {
+    sessionStorage.setItem('noCli', 'yes');
+    Object.assign(window, { nextFiles: [
+      { title: 'review.md', text: '검토', saved: { kind: 'skill', title: '검토', id: 'review', duplicate: false } },
+      { error: '잘못된 스킬 패키지' },
+    ] });
+  });
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.getByRole('combobox', { name: '파일 첨부 시' }).selectOption('skill');
+  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
+  await expect(page.getByRole('button', { name: /스킬 · 저장됨/ })).toBeVisible();
+  await expect(page.getByText('잘못된 스킬 패키지')).toBeVisible();
 });
 
 test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고 일반 대화는 프로젝트를 보내지 않는다', async ({ page }) => {
