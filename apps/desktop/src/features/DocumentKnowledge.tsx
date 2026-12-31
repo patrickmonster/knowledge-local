@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { dispatch, errorMessage, type KnowledgeDocument } from '../api';
-import { ErrorText, Loading, Modal, useActions, useExternalChanges, useResource } from '../components/ui';
+import { ErrorText, Loading, Modal, useActions, useExternalChanges, usePages, useResource } from '../components/ui';
 import { DdlExplorer } from './DdlExplorer';
 import { DesignMarkdown } from './DesignPreview';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
@@ -10,9 +10,9 @@ export function KnowledgeDesk({ projectId, screen, close, open, onReview }: {
   projectId: string; screen: 'review' | 'ddl' | 'due'; close: () => void; open: (id: string) => void; onReview: () => void;
 }) {
   const text = useKnowledgeLanguage();
-  const read = useCallback(() => dispatch('list_documents', { project_id: projectId, status: 'draft', limit: 1000 }), [projectId]);
+  const read = useCallback((offset: number, limit: number) => screen === 'review' ? dispatch('list_documents', { project_id: projectId, status: 'draft', offset, limit }) : Promise.resolve([]), [projectId, screen]);
   const dueRead = useCallback(() => dispatch('list_due_rechecks', { project_id: projectId }), [projectId]);
-  const drafts = useResource(read, screen === 'review');
+  const drafts = usePages(read);
   const due = useResource(dueRead, screen === 'due');
   const [selected, setSelected] = useState('');
   const [reason, setReason] = useState('');
@@ -26,7 +26,6 @@ export function KnowledgeDesk({ projectId, screen, close, open, onReview }: {
     setError('');
     try {
       await dispatch('review_document', { project_id: projectId, id: draft.id, revision: draft.revision, outcome, reason });
-      drafts.setValue((previous) => previous?.filter((row) => row.id !== draft.id));
       setSelected('');
       setReason('');
       drafts.refresh();
@@ -47,10 +46,11 @@ export function KnowledgeDesk({ projectId, screen, close, open, onReview }: {
     {screen === 'review' && <>
       <ErrorText error={error || drafts.error} onRetry={drafts.error ? drafts.refresh : undefined} />
       {drafts.loading && <Loading />}
-      {drafts.value?.length === 0 && <p>{text('No drafts awaiting review.', '검토할 초안이 없습니다.')}</p>}
+      {!drafts.loading && drafts.value.length === 0 && <p>{text('No drafts awaiting review.', '검토할 초안이 없습니다.')}</p>}
       <div className="knowledge-library-grid">
         <div>{drafts.value?.map((doc) => <button className="record-row" key={doc.id} aria-current={doc === draft} disabled={pending}
-          onClick={() => { setSelected(doc.id); setReason(''); setError(''); }}>{doc.title}</button>)}</div>
+          onClick={() => { setSelected(doc.id); setReason(''); setError(''); }}>{doc.title}</button>)}
+          {drafts.more && <button className="text-button" disabled={drafts.loading || pending} onClick={() => void drafts.loadMore()}>{text('Load more', '더 보기')}</button>}</div>
         {draft && <div>
           <h3>{draft.title}</h3>
           <button className="text-button" onClick={() => open(draft.id)}>{text('Open document', '문서 열기')}</button>

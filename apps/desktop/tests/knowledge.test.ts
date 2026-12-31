@@ -25,9 +25,22 @@ describe('knowledge documents', () => {
     expect(items.columns.find((column) => column.name === 'price')?.type).toBe('DECIMAL(10, 2)');
     expect(items.columns.find((column) => column.name === 'sku')?.source.id).toBe('Design');
     expect(items.constraints).toEqual(['CONSTRAINT positive CHECK (price > 0)']);
-    expect(items.references).toEqual(['users']);
+    expect(items.references).toEqual(['public.users']);
     expect(items.indexes).toEqual(['CREATE INDEX by_owner ON items(owner)']);
     expect(items.sources.map((source) => source.id)).toEqual(['DDL', 'Design']);
+  });
+
+  it('keeps identically named tables in separate schemas and accepts index-only sources', () => {
+    const tables = exploreSchema([
+      document('DDL', 'CREATE TABLE sales.orders (id INT); CREATE TABLE support.orders (ticket INT);'),
+      document('Indexes', 'CREATE UNIQUE INDEX orders_id ON sales.orders(id);'),
+      document('Constraints', 'ALTER TABLE support.orders ADD CONSTRAINT fk FOREIGN KEY (ticket) REFERENCES sales.orders(id);'),
+    ]);
+    expect(tables.map((table) => table.name)).toEqual(['sales.orders', 'support.orders']);
+    expect(tables[0].indexes).toEqual(['CREATE UNIQUE INDEX orders_id ON sales.orders(id)']);
+    expect(tables[1].columns.map((column) => column.name)).toEqual(['ticket']);
+    expect(tables[1].constraints).toEqual(['CONSTRAINT fk FOREIGN KEY (ticket) REFERENCES sales.orders(id)']);
+    expect(tables[1].references).toEqual(['sales.orders']);
   });
 
   it('ignores fenced headings and retains exact Unicode section ranges', () => {
@@ -41,11 +54,12 @@ describe('knowledge documents', () => {
     const css = restrictCss([
       '@import "https://example.invalid/test.css";',
       ':host { color: red; }',
+      ':HOST { color: blue; }',
       'html.dark .card { color: rgb(200, 100, 0); background: url(https://example.invalid/a); position: fixed; }',
       '.card { --background: image-set("https://example.invalid/b"); padding: 12px; }',
     ].join('\n'));
     expect(css).toContain('.preview-root.dark .card{color:rgb(200, 100, 0)}');
     expect(css).toContain('.card{padding:12px}');
-    expect(css).not.toMatch(/url|https|:host|fixed|image-set|@import/);
+    expect(css).not.toMatch(/url|https|:host|fixed|image-set|@import/i);
   });
 });

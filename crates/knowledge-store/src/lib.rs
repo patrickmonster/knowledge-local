@@ -112,6 +112,8 @@ impl Store {
             "register_project_path" => projects::register_path(&mut self.connection, decode(args)?),
             "get_document_templates" => Ok(knowledge::templates()),
             "create_templated_document" => knowledge::create_template(&mut self.connection, args),
+            "count_pending_reviews" => knowledge::review_count(&self.connection, decode(args)?),
+            "attachment_storage" => attachments::storage(&self.connection, decode(args)?),
             "review_document" => knowledge::review(&mut self.connection, decode(args)?),
             "get_document_reviews" => knowledge::reviews(&self.connection, decode(args)?),
             "assign_recheck_owner" | "confirm_recheck" | "get_recheck" => {

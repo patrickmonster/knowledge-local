@@ -217,7 +217,14 @@ pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Valu
     let document = write(&tx, input)?;
     let mut saved = encode(&document)?;
     if document.kind == "decision" {
-        saved["similar_decisions"] = super::knowledge::similar_decisions(&tx, &document)?;
+        saved["similar_decisions"] = super::knowledge::similar_decisions(
+            &tx,
+            &document.project_id,
+            &document.id,
+            &document.title,
+            &document.body,
+            &document.metadata,
+        )?;
     }
     tx.commit()?;
     Ok(saved)
