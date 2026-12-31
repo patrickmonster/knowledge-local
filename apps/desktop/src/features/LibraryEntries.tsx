@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { dispatch, errorMessage, type Entry, type EntryKind } from '../api';
 import { ErrorText, Loading, Markdown, useActions, useDirty, useExternalChanges, useResource } from '../components/ui';
 import { Entries } from './Entries';
+import { RequestSuggestions } from './RequestSuggestions';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 import type { PromptArgument, PromptSummary } from './knowledgeApi';
 
@@ -46,6 +47,7 @@ function Library({ projectId, kind, openId }: Props) {
   const [category, setCategory] = useState('');
   const [destination, setDestination] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [pending, setPending] = useState(false);
   const [copyError, setCopyError] = useState('');
   const [copying, setCopying] = useState(false);
   const read = useCallback(() => dispatch('list_entries', { project_id: projectId, kind, limit: 1000 }), [kind, projectId]);
@@ -60,23 +62,26 @@ function Library({ projectId, kind, openId }: Props) {
       typeof value === 'string' && value.toLowerCase().includes(query.trim().toLowerCase())));
   const categories = [...new Set([...ruleCategories, ...(entries.value ?? []).map((entry) => draftFor(entry).category)])];
   const choose = async (id: string) => {
-    if (dirty && !await confirm({ title: text('Discard unsaved changes?', '저장하지 않은 변경을 취소할까요?'), action: text('Discard', '취소'), danger: true })) return;
+    if (pending || id === selected) return;
+    if (dirty && !await confirm({ title: text('Discard unsaved changes?', '저장하지 않은 변경을 취소할까요?'), action: text('Discard changes', '변경사항 버리기'), danger: true })) return;
     setDirty(false);
     setSelected(id);
   };
   return <section className="knowledge-library">
     <div className="knowledge-actions">
       <h1>{prompt ? text('Task prompts', '작업 프롬프트') : text('Rules', '규칙')}</h1>
-      <button className="button primary compact" onClick={() => void choose('new')}>{text('New', '새 항목')}</button>
+      <button className="button primary compact" disabled={pending} onClick={() => void choose('new')}>{text('New', '새 항목')}</button>
     </div>
     <ErrorText error={entries.error} onRetry={entries.refresh} />
     {entries.loading && <Loading />}
+    {!prompt && <RequestSuggestions projectId={projectId} kind="rule" entries={entries.value}
+      added={item => entries.setValue(previous => [...(previous ?? []), item])} />}
     <div className="knowledge-library-grid">
       <div>
         <label className="field"><span>{text('Search', '검색')}</span><input value={query} onChange={(event) => setQuery(event.target.value)} /></label>
         {!prompt && <label className="field"><span>{text('Category', '분류')}</span><select value={category} onChange={(event) => setCategory(event.target.value)}>
           <option value="">{text('All categories', '모든 분류')}</option>{categories.map((item) => <option key={item} value={item}>{categoryLabel(item)}</option>)}</select></label>}
-        {shown.map((entry) => <button className="record-row" aria-current={entry.id === selected} key={entry.id} onClick={() => void choose(entry.id)}>{entry.title}</button>)}
+        {shown.map((entry) => <button className="record-row" disabled={pending} aria-current={entry.id === selected} key={entry.id} onClick={() => void choose(entry.id)}>{entry.title}</button>)}
         {!prompt && <details className="knowledge-panel"><summary>{text('Copy rules to another project', '다른 프로젝트로 규칙 복사')}</summary>
           <ErrorText error={copyError || projects.error} onRetry={projects.error ? projects.refresh : undefined} />
           <label className="field"><span>{text('Destination', '대상 프로젝트')}</span><select value={destination} onChange={(event) => setDestination(event.target.value)}>
@@ -95,6 +100,7 @@ function Library({ projectId, kind, openId }: Props) {
       </div>
       <div>
         {(current || selected === 'new') && <LibraryEditor key={selected} projectId={projectId} prompt={prompt} entry={current} onDirty={setDirty}
+          pending={pending} setPending={setPending}
           save={(entry) => { entries.setValue((rows) => [entry, ...(rows ?? []).filter((row) => row.id !== entry.id)]); setSelected(entry.id); }}
           remove={() => { entries.setValue((rows) => rows?.filter((row) => row.id !== selected)); setSelected(''); }} />}
         {prompt && <PromptCall projectId={projectId} revisionKey={entries.value} />}
@@ -103,7 +109,8 @@ function Library({ projectId, kind, openId }: Props) {
   </section>;
 }
 
-function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
+function LibraryEditor({ projectId, prompt, entry, onDirty, pending, setPending, save, remove }: {
+  pending: boolean; setPending: (value: boolean) => void;
   projectId: string; prompt: boolean; entry?: Entry; onDirty: (value: boolean) => void; save: (entry: Entry) => void; remove: () => void;
 }) {
   const text = useKnowledgeLanguage();
@@ -111,7 +118,6 @@ function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
   const { confirm } = useActions();
   const [base, setBase] = useState(entry);
   const [draft, setDraft] = useState(() => draftFor(entry));
-  const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const dirty = JSON.stringify(draft) !== JSON.stringify(draftFor(base));
   useEffect(() => { onDirty(dirty); }, [dirty, onDirty]);
@@ -123,7 +129,7 @@ function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
     setPending(true);
     try { await operation(); } catch (cause) { setError(errorMessage(cause)); } finally { setPending(false); }
   };
-  return <div className="knowledge-panel">
+  return <fieldset className="knowledge-panel" disabled={pending}>
     <ErrorText error={error} />
     <label className="field"><span>{text('Title', '제목')}</span><input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
     <label className="field"><span>{text('Status', '상태')}</span><select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
@@ -173,7 +179,7 @@ function LibraryEditor({ projectId, prompt, entry, onDirty, save, remove }: {
         remove();
       })}>{text('Delete', '삭제')}</button>}
     </div>
-  </div>;
+  </fieldset>;
 }
 
 function PromptCall({ projectId, revisionKey }: { projectId: string; revisionKey?: Entry[] }) {

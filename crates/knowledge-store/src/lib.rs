@@ -13,6 +13,8 @@ mod library;
 mod portable;
 mod projects;
 mod quality;
+mod repeated_requests;
+pub use repeated_requests::RequestSet;
 mod retrieval;
 mod server_export;
 mod similarity;
@@ -93,6 +95,14 @@ impl Store {
         match op {
             "ai_tool_output" => chats::tool_output(&self.connection, &self.dir, args),
             "ai_context" => chats::context(&self.connection, &self.dir, args),
+            "recommend_entries" | "request_candidates" => {
+                let items = repeated_requests::collect(&self.connection, &self.dir, decode(args)?)?;
+                if op == "request_candidates" {
+                    encode(items)
+                } else {
+                    Ok(items.recommend(&[]))
+                }
+            }
             "search_ai_chats" => chats::search(&self.connection, &args),
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),

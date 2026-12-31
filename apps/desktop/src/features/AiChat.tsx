@@ -6,6 +6,7 @@ import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, use
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
 import { ChatActivity } from './ChatActivity';
+import { RequestSuggestions } from './RequestSuggestions';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
 import { currentJobs, forgetChat, removeQueued, retry, sendMessage, skipFailed, useChatJobs, useStream } from './chatJobs';
@@ -341,6 +342,8 @@ function Conversation({ initial, project, available, settings }: {
           skipFailed(sending);
         }}>{t('discard')}</button>
       </div>}
+      {scopedProject && active && !sending && turns.length > 0 &&
+        <RequestSuggestions key={`${active.id}:${turns.length}:${chats.length}`} projectId={scopedProject.id} chatId={active.id} />}
       {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
       {!!available.length && <div className="ai-compose">
         {sending && sending.queue.length > 0 && <div className="button-row ai-attachments ai-queue">

@@ -229,6 +229,8 @@ pub struct Vectors {
     performance: Performance,
     // 반복 질의의 벡터만 메모리에 보관한다. 결과 목록은 매번 현재 DB에서 조회한다.
     query_cache: std::collections::VecDeque<([u8; 32], Vec<u8>)>,
+    // Chat embeddings are never written to the document index or used by search.
+    request_cache: std::collections::VecDeque<([u8; 32], Vec<f32>)>,
     dir: PathBuf,
     library: PathBuf,
     conn: Connection,
@@ -287,6 +289,7 @@ impl Vectors {
         Ok(Self {
             performance: Performance::from_settings(&json!({}))?,
             query_cache: Default::default(),
+            request_cache: Default::default(),
             dir: root.join("models/bge-m3"),
             library,
             conn,
@@ -307,6 +310,7 @@ impl Vectors {
     pub fn unload(&mut self) {
         self.model = None;
         self.query_cache.clear();
+        self.request_cache.clear();
     }
     fn model(&mut self) -> Result<&mut Model> {
         self.last_use = std::time::Instant::now();
@@ -336,6 +340,7 @@ impl Vectors {
         }
         if op == "reset" {
             self.query_cache.clear();
+            self.request_cache.clear();
             self.conn.execute("DELETE FROM vectors", [])?;
             return Ok(Value::Null);
         }
@@ -345,7 +350,14 @@ impl Vectors {
         ) {
             return projection::inspect(&self.conn, op, args);
         }
+        if op == "request_vectors" {
+            if !self.installed() || self.error.is_some() {
+                return Ok(json!([]));
+            }
+            return self.request_vectors(args);
+        }
         if op == "clear_project" {
+            self.request_cache.clear();
             self.conn.execute(
                 "DELETE FROM vectors WHERE project=?1",
                 [args["project_id"].as_str().context("프로젝트 누락")?],
@@ -389,6 +401,39 @@ impl Vectors {
         self.error = result.as_ref().err().map(|e| format!("{e:#}"));
         result
     }
+    fn request_vectors(&mut self, args: Value) -> Result<Value> {
+        let texts: Vec<String> = serde_json::from_value(args)?;
+        ensure!(texts.len() <= 8, "요청 배치가 너무 큽니다");
+        self.last_use = std::time::Instant::now();
+        let mut result = vec![Vec::new(); texts.len()];
+        let mut missing = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let key: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+            if let Some(index) = self.request_cache.iter().position(|(hash, _)| *hash == key) {
+                let cached = self.request_cache.remove(index).unwrap();
+                result[i] = cached.1.clone();
+                self.request_cache.push_front(cached);
+            } else {
+                missing.push((i, key, text.as_str()));
+            }
+        }
+        for batch in missing.chunks(self.performance.batch_size) {
+            let inputs = batch.iter().map(|item| item.2).collect::<Vec<_>>();
+            let vectors = self.model()?.encode(&inputs)?;
+            for (&(i, key, _), bytes) in batch.iter().zip(vectors) {
+                result[i] = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|x| f32::from_le_bytes(*x))
+                    .collect();
+                self.request_cache.push_front((key, result[i].clone()));
+            }
+            self.request_cache.truncate(512);
+        }
+        Ok(serde_json::to_value(result)?)
+    }
+
     fn execute(&mut self, op: &str, args: Value) -> Result<Value> {
         if op == "reload" {
             self.model()?;

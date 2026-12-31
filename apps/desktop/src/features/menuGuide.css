@@ -1,0 +1,10 @@
+.menu-guide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.menu-guide > .field, .menu-guide .config-hint { margin: 0; }
+.menu-guide > .button-row:last-child { justify-content: flex-end; margin-top: 4px; }
+.menu-guide [aria-live] .button-row { margin-top: 6px; }
+.menu-proposal { margin: 10px 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--list-bg); }
+.menu-proposal h3 { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+.menu-field-summary { color: var(--muted); font-size: 12px; }
+.menu-proposal strong { color: var(--text); }
+.menu-proposal details { margin-top: 6px; }
+.menu-proposal pre { white-space: pre-wrap; margin-bottom: 0; }

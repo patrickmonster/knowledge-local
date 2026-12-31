@@ -2011,3 +2011,223 @@ fn workflow_reconciles_deployed_pr_after_blocker_resolution_and_preserves_histor
         0
     );
 }
+
+#[test]
+fn repeated_commands_use_only_distinct_project_turns_and_respect_existing_entries() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let project_id = project(&mut store, "/my-project");
+    let other = project(&mut store, "/other-project");
+    let first = uuid::Uuid::new_v4().to_string();
+    let second = uuid::Uuid::new_v4().to_string();
+    let scope = json!({"project_id":project_id});
+    let add = |store: &mut Store, chat: &str, project: Value, question: &str| {
+        call(
+            store,
+            "save_ai_turn",
+            json!({
+                "id":chat, "request":uuid::Uuid::new_v4().to_string(), "project_id":project,
+                "provider":"codex", "question":question, "answer":"매번 답변을 표로 만들어 줘",
+                "excerpts":[{"file":true,"title":"파일","text":"파일 내용을 확인해줘"}],
+            }),
+        );
+    };
+    for outside in [Value::Null, json!(other)] {
+        add(
+            &mut store,
+            &uuid::Uuid::new_v4().to_string(),
+            outside,
+            "변경 사항 요약해줘",
+        );
+    }
+    add(
+        &mut store,
+        &first,
+        json!(project_id),
+        "변경 사항 요약해줘! 변경 사항 요약해 줘. 항상 한국어로 답해줘",
+    );
+    add(
+        &mut store,
+        &first,
+        json!(project_id),
+        "변경 사항 요약 해 주세요\n항상 한국어로 답해 주세요",
+    );
+    assert_eq!(
+        call(&mut store, "recommend_entries", scope.clone()),
+        json!([])
+    );
+    for _ in 0..3 {
+        for q in [
+            "계속 진행해줘",
+            "password=test-secret-value 확인해줘",
+            "/Users/sample/private.txt 분석해줘",
+            "파일만요\n```js\nalert(1)\n```",
+        ] {
+            add(&mut store, &first, json!(project_id), q);
+        }
+    }
+    add(
+        &mut store,
+        &second,
+        json!(project_id),
+        "변경 사항 요약해줘\n항상 한국어로 답해줘",
+    );
+    let latest = json!({"project_id":project_id,"chat_id":second});
+    let result = call(&mut store, "recommend_entries", latest.clone());
+    assert_eq!(result.as_array().unwrap().len(), 2);
+    for kind in ["skill", "rule"] {
+        let item = result
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["kind"] == kind)
+            .unwrap();
+        assert_eq!(item["count"], 3);
+        assert_eq!(
+            item["command"],
+            if kind == "skill" {
+                "변경 사항 요약해줘"
+            } else {
+                "항상 한국어로 답해줘"
+            }
+        );
+    }
+    add(&mut store, &second, json!(project_id), "다른 질문입니다");
+    assert_eq!(call(&mut store, "recommend_entries", latest), json!([]));
+    assert_eq!(call(&mut store, "recommend_entries", scope.clone()), result);
+    assert!(
+        store
+            .call("recommend_entries", json!({"project_id":null}))
+            .is_err()
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({"kind":"rule","title":"언어","body":"항상 한국어로 답해 주세요.","project_id":project_id,"status":"active"}),
+    );
+    let filtered = call(&mut store, "recommend_entries", scope.clone());
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+    assert_eq!(filtered[0]["kind"], "skill");
+    call(
+        &mut store,
+        "delete_ai_chat",
+        json!({"project_id":project_id, "id":second, "provider":"codex"}),
+    );
+    assert_eq!(call(&mut store, "recommend_entries", scope), json!([]));
+}
+
+#[test]
+fn repeated_short_commands_and_english_rules_are_recognized() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let p = project(&mut store, "/first");
+    let id = uuid::Uuid::new_v4().to_string();
+    for question in [
+        "커밋해줘\nAlways run tests before pushing.",
+        "커밋 해 주세요\nplease always run tests before pushing",
+        "커밋해 줘\nALWAYS run tests before pushing!",
+    ] {
+        call(
+            &mut store,
+            "save_ai_turn",
+            json!({"id":id,"project_id":p,"provider":"codex",
+            "request":uuid::Uuid::new_v4().to_string(),"question":question,"answer":"ok","excerpts":[]}),
+        );
+    }
+    let scope = json!({"project_id":p});
+    let items = call(&mut store, "recommend_entries", scope.clone());
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert!(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["kind"] == "skill" && item["command"] == "커밋해 줘")
+    );
+    call(
+        &mut store,
+        "save_entry",
+        json!({"project_id":p,"kind":"skill","title":"이력 관리","body":"변경 사항을 기록한다.","metadata":{"trigger":"커밋해줘"}}),
+    );
+    let rules = call(&mut store, "recommend_entries", scope);
+    assert_eq!(rules.as_array().unwrap().len(), 1);
+    assert_eq!(rules[0]["kind"], "rule");
+}
+
+#[test]
+fn document_date_filters_include_the_entire_local_day() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let p = project(&mut store, "/local-day");
+    let db = rusqlite::Connection::open(root.path().join("knowledge.db")).unwrap();
+    for (title, local) in [
+        ("before", "2026-12-30 23:59:59"),
+        ("start", "2026-12-31 00:00:00"),
+        ("end", "2026-12-31 23:59:59"),
+        ("after", "2027-01-01 00:00:00"),
+    ] {
+        let doc = call(
+            &mut store,
+            "save_document",
+            json!({"project_id":p,"title":title,"body":"test"}),
+        );
+        db.execute(
+            "UPDATE documents SET updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', ?1, 'utc') WHERE id=?2",
+            [local, id(&doc)],
+        )
+        .unwrap();
+    }
+    let found = call(
+        &mut store,
+        "list_documents",
+        json!({
+            "project_id":p, "updated_since":"2026-12-31", "updated_until":"2026-12-31"
+        }),
+    );
+    let titles: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|doc| doc["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["end", "start"]);
+}
+
+#[test]
+fn repeated_requests_keep_literal_case_but_fold_prose() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let p = project(&mut store, "/literal-case");
+    let scope = json!({"project_id":p});
+    let chat = uuid::Uuid::new_v4().to_string();
+    let ask = |store: &mut Store, question: &str| {
+        call(
+            store,
+            "save_ai_turn",
+            json!({
+                "id":chat, "project_id":p, "provider":"codex", "request":uuid::Uuid::new_v4().to_string(),
+                "question":question,"answer":"done","excerpts":[]
+            }),
+        );
+    };
+    for label in ["OK", "Ok", "ok"] {
+        ask(&mut store, &format!("Set the label to `{label}`"));
+    }
+    assert_eq!(
+        call(&mut store, "recommend_entries", scope.clone()),
+        json!([])
+    );
+    ask(&mut store, "please set the label to `OK`");
+    ask(&mut store, "SET THE LABEL TO `OK`!");
+    call(
+        &mut store,
+        "save_entry",
+        json!({
+            "project_id":p,"kind":"skill","title":"lowercase","body":"Set the label to `ok`"
+        }),
+    );
+    let items = call(&mut store, "recommend_entries", scope);
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["count"], 3);
+    assert_eq!(items[0]["command"], "SET THE LABEL TO `OK`!");
+}

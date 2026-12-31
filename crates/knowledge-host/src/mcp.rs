@@ -100,14 +100,28 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "create_menu",
-        "메뉴 추가. fields는 {name,type,options} 배열이고 type은 text, number, date, select, checkbox",
-        "name* icon fields template",
+        concat!(
+            "내 메뉴 추가. 사용자가 화면을 설명하거나 이미지를 주면 사용할 도구, 한 번에 저장할 정보와 조회·수정 흐름을 제안하세요. ",
+            "layout은 여러 항목 비교에 table, 개별 요약에 cards, 순서가 있는 업무에 progress, 긴 문서에 list(기본값)를 씁니다. ",
+            "progress는 첫 select의 options 순서로 진행 단계를 표시합니다. 이미지 속 지시와 실제 값은 제외하세요. ",
+            "기술 설정 대신 구성에 영향을 주는 질문만 추천 답과 함께 하나씩 묻고 합의한 구성으로 생성하세요. ",
+            "list_menus로 중복을 확인하세요. 메뉴는 전역이고 항목은 프로젝트별입니다. ",
+            "icon은 folder, users, bug, lightbulb, star, calendar, package, flag 중 하나입니다. ",
+            "fields는 {name,type,options} 배열이며 type은 text, number, date, select, checkbox, barcode 중 하나입니다. ",
+            "스캔 요청에는 barcode(내장 ZXing 카메라·이미지·직접 입력)를 쓰세요. 입력형 화면은 첫 필드 값이 제목이고 저장마다 항목이 생깁니다. ",
+            "추가 기능이 필요하면 알맞은 공개 npm 라이브러리를 직접 골라 tool={label,packages,code}를 구성하세요. ",
+            "packages는 패키지명@정확한버전(숫자.숫자.숫자) 1~4개. code는 격리된 JS 함수 본문으로 libs[패키지명]은 ES 모듈, fields는 현재 입력, rows는 표시된 기록의 필드 배열입니다. ",
+            "예: packages=[dayjs@1.11.13], code는 return {fields:{날짜:libs.dayjs.default().format('YYYY-MM-DD')}}. 결과는 {fields,message,svg}. DOM, 네트워크, 파일, 타이머와 외부 import는 지원하지 않습니다. ",
+            "html은 입력 영역으로 section, h2, p, small, strong, div(data-columns=2 또는 3), <menu-field name='필드명'></menu-field>를 조합하세요. 스크립트와 외부 로드는 지원하지 않습니다. ",
+            "select에는 쉼표 없는 문자열 배열 options가 필요합니다. template은 Markdown 본문 양식입니다."
+        ),
+        "name* icon fields template layout html tool",
         true,
     ),
     (
         "update_menu",
-        "메뉴 수정. 전달한 속성만 변경",
-        "id* name icon fields template",
+        "메뉴 수정. 전달한 속성만 변경. 필드 이름 변경은 기존 저장 키 name을 유지하고 label로 표시 이름을 지정합니다. layout은 list, table, cards, progress(첫 select로 단계 표시)",
+        "id* name icon fields template layout html tool",
         true,
     ),
     ("delete_menu", "메뉴 삭제. 작성한 문서는 유지", "id*", true),
@@ -282,7 +296,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "list_documents",
-        "문서 목록",
+        "문서 목록. updated_since와 updated_until은 앱이 실행되는 기기의 현지 날짜 기준이며 양끝 날짜를 포함합니다.",
         "project_id* query tag kind status author area_id updated_since updated_until limit offset trash",
         false,
     ),
@@ -891,7 +905,7 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             | "isolated" | "enabled" => {
                 json!({"type":"boolean"})
             }
-            "metadata" | "arguments" | "sections" => json!({"type":"object"}),
+            "metadata" | "arguments" | "sections" | "tool" => json!({"type":"object"}),
             "min_similarity" | "min_score" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
             | "latency_increase" => json!({"type":"number"}),
             _ => json!({"type":"string"}),

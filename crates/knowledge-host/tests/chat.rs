@@ -139,11 +139,16 @@ fn ordinary_zip_keeps_nested_files_without_skill_metadata() -> Result<()> {
         ("empty.txt", b""),
         ("broken.zip", b"bad archive"),
         ("tools/runner", b"#!/bin/sh\necho ok"),
+        (r"docs\guide\readme.txt", b"guide"),
     ])?;
     std::fs::write(&path, bytes)?;
     let files = knowledge_host::chat::attachments(&path)?;
     let entry = |key: &str| files.iter().find(|f| f["title"] == key).unwrap();
-    assert_eq!(files.len(), 7);
+    assert_eq!(files.len(), 8);
+    assert_eq!(
+        entry("project.ZIP · docs/guide/readme.txt")["text"],
+        "guide"
+    );
     assert_eq!(
         entry("project.ZIP · nested.zip · src/main.rs")["text"],
         "fn main() {}"

@@ -1,0 +1,18 @@
+.request-suggestions { min-width: 0; margin-block: 6px; }
+.request-variants { margin-block: 10px; padding: 10px 12px; font-size: 12px; background: var(--list-bg); border-radius: 8px; }
+.request-variants ul { margin: 4px 0 0; padding-left: 16px; overflow-wrap: anywhere; max-height: 110px; overflow-y: auto; }
+.request-variants li + li { margin-top: 4px; }
+.request-suggestion { display: flex; align-items: center; gap: 4px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--accent-soft); padding-right: 5px; }
+.request-review { display: flex; flex: 1; align-items: center; min-width: 0; gap: 8px; padding: 8px 10px; text-align: left; color: var(--accent-strong); font-size: 12px; }
+.request-review svg { flex: none; }
+.request-review > span { min-width: 0; }
+.request-review:hover strong { text-decoration: underline; }
+.request-review span span { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; color: var(--text); }
+.request-suggestions summary { font-size: 12px; padding: 5px 0; cursor: pointer; color: var(--muted); }
+.request-suggestions details[open] { max-height: 165px; overflow-y: auto; }
+.request-suggestion + .request-suggestion { margin-top: 4px; }
+.ai-thread > .request-suggestions { flex: none; }
+@media (min-width: 960px) {
+  .ai-thread .request-review > span { display: flex; gap: 12px; }
+  .ai-thread .request-review strong { flex: none; }
+}

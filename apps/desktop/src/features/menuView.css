@@ -1,0 +1,50 @@
+.menu-layout { margin-top: 12px; }
+.menu-layout .button[aria-pressed="true"] { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent-line); }
+.menu-preview { max-height: 240px; overflow: auto; margin: 8px 0; font-size: 12px; }
+.menu-table { overflow: auto; }
+.menu-table table { width: 100%; border-spacing: 0; text-align: left; background: var(--surface); }
+.menu-table :is(th, td) { padding: 9px 12px; border-bottom: 1px solid var(--border); min-width: 112px; overflow-wrap: anywhere; }
+.menu-table thead { color: var(--muted); background: var(--soft); }
+.menu-table tbody tr:hover, .menu-item:is(button):hover { background: var(--accent-soft); }
+.menu-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(225px, 100%), 1fr)); gap: 10px; }
+.menu-item { display: flex; align-items: center; text-align: left; padding: 14px; width: 100%; background: var(--surface); border: 1px solid var(--border); border-radius: var(--corner); min-width: 0; }
+.menu-summary { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.menu-summary strong { font-size: 14px; margin-bottom: 2px; }
+.menu-summary > span > span { color: var(--muted); margin-right: 6px; }
+
+.menu-progress .menu-item { border-width: 0 0 1px; border-radius: 0; gap: 18px; flex-wrap: wrap; }
+.menu-progress .menu-summary { flex: 1 1 165px; }
+.menu-stages { flex: 3 1 325px; min-width: 0; overflow-wrap: anywhere; }
+.menu-track { display: flex; align-items: flex-start; font-size: 12px; color: var(--muted); row-gap: 10px; flex-wrap: wrap; }
+.menu-track > span { flex: 1 1 68px; text-align: center; position: relative; isolation: isolate; min-width: 0; }
+.menu-track > span::before { content: ''; position: absolute; height: 2px; top: 12px; background: var(--border); left: 0; right: 0; z-index: -1; }
+.menu-track > span:first-child::before { left: 50%; }
+.menu-track > span:last-child::before { right: 50%; }
+.menu-track > span > span { display: flex; align-items: center; justify-content: center; margin: 0 auto 5px; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); }
+.menu-track .past::before, .menu-track .past > span { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+.menu-track [aria-current] { color: var(--accent-strong); font-weight: 700; }
+.menu-track [aria-current] > span { border: 2px solid currentColor; background: var(--accent-soft); }
+.menu-track [aria-current]::before { background: linear-gradient(to right, var(--accent) 50%, var(--border) 50%); }
+.menu-screen > .record-list { flex: 1; width: 100%; border: none; }
+.menu-screen .list-body { padding: 14px; }
+.menu-screen .list-head { display: flex; flex-wrap: wrap; align-items: center; background: var(--surface); }
+.menu-screen .list-heading { flex-basis: 100%; }
+.menu-screen .list-head > .knowledge-actions, .menu-screen .list-head > details { flex-basis: 100%; }
+.menu-screen > .list-resizer, .menu-screen.mobile-editor > .record-list { display: none; }
+.menu-screen .mobile-back { display: inline-flex; }
+.menu-capture { background: var(--surface); border: 1px solid var(--border); border-radius: var(--corner); padding: 14px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.menu-capture :is(h2,h3,p) { margin-bottom: 6px; }
+.menu-capture :is(.menu-columns-2,.menu-columns-3) { display: grid; gap: 6px 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.menu-capture .menu-columns-2 { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.menu-capture .menu-columns-3 { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.menu-capture .field { min-width: 0; margin: 6px 0; }
+.menu-capture > .button-row { margin-top: 10px; justify-content: space-between; color: var(--muted); }
+.menu-code .button-row > input:not([hidden]) { flex: 1 1 130px; }
+.menu-code video { display: block; width: min(100%, 440px); max-height: 250px; border-radius: 6px; background: #111; }
+@media (max-width: 650px) {
+  .menu-capture :is(.menu-columns-2,.menu-columns-3) { grid-template-columns: 1fr; }
+}
+.menu-action { display: grid; gap: 6px; margin-block: 10px; padding: 10px; background: var(--list-bg); border: 1px solid var(--border); border-radius: var(--corner); overflow-wrap: anywhere; }
+.menu-action small { color: var(--muted); }
+.menu-action output { white-space: pre-wrap; max-height: 220px; overflow: auto; }
+.menu-action img { max-width: 100%; max-height: 320px; }

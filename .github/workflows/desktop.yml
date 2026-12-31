@@ -54,6 +54,8 @@ jobs:
   desktop:
     needs: merge
     if: needs.merge.outputs.pr
+    outputs:
+      windows_installer: ${{ steps.windows_input.outputs.artifact-id }}
     name: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -141,6 +143,7 @@ jobs:
           grep -Fq 'test updater::verify_update_bundle ... ok' "$RUNNER_TEMP/bundle-tests.log"
           grep -Fq 'test transports ... ok' "$RUNNER_TEMP/bundle-tests.log"
       - name: 인수 검사에 쓸 설치 파일 전달
+        id: windows_input
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -212,7 +215,8 @@ jobs:
   offline:
     name: Windows 오프라인 인수 검사
     needs: [merge, desktop]
-    if: ${{ !cancelled() && needs.merge.outputs.pr }}
+    # 설치 파일을 올린 뒤 다른 검사가 실패해도 오프라인 검사는 계속한다.
+    if: ${{ !cancelled() && needs.merge.outputs.pr && (needs.desktop.result == 'success' || needs.desktop.outputs.windows_installer) }}
     runs-on: windows-2025
     timeout-minutes: 35
     steps:

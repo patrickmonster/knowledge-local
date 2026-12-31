@@ -5,6 +5,7 @@ pub mod chat;
 mod github;
 mod guides;
 mod mcp;
+mod menu_libraries;
 mod menus;
 mod oauth;
 #[cfg(windows)]
@@ -232,9 +233,29 @@ impl Host {
         }
         self.0.vectors.call("get_embedding_status", json!({})).await
     }
+    async fn recommend_entries(&self, args: Value) -> Result<Value> {
+        let items: knowledge_store::RequestSet =
+            serde_json::from_value(self.0.store.call("request_candidates", args).await?)?;
+        let mut vectors = Vec::new();
+        // Yield between batches so a long chat history cannot monopolize the search worker.
+        for batch in items.texts().chunks(8) {
+            let Ok(encoded) = self.0.vectors.call("request_vectors", json!(batch)).await else {
+                return Ok(items.recommend(&[]));
+            };
+            let batch_vectors: Vec<Vec<f32>> = serde_json::from_value(encoded)?;
+            if batch_vectors.len() != batch.len() {
+                return Ok(items.recommend(&[]));
+            }
+            vectors.extend(batch_vectors);
+        }
+        Ok(items.recommend(&vectors))
+    }
+
     pub async fn dispatch(&self, op: &str, args: Value) -> Result<Value> {
         ensure!(args.is_object(), "인자는 객체여야 합니다");
         match op {
+            "recommend_entries" => self.recommend_entries(args).await,
+            "request_candidates" => bail!("내부 전용 요청입니다"),
             "register_project" | "register_project_path" => {
                 bail!("네이티브 폴더 선택이 필요합니다")
             }
@@ -274,6 +295,7 @@ impl Host {
                 Ok(issue)
             }
             "prepare_model" => self.model_setup().await,
+            "menu_libraries" => self.menu_libraries(args).await,
             "save_menu" => self.save_menu(args).await,
             "delete_menu" => self.delete_menu(args).await,
             "get_oauth"

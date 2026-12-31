@@ -182,6 +182,7 @@ async fn desktop_to_mcp_and_recovery() -> Result<()> {
         "decide_oauth",
         "set_public_url",
         "search_ai_chats",
+        "recommend_entries",
         "list_ai_chats",
         "get_ai_chat",
         "save_ai_turn",
@@ -526,5 +527,101 @@ async fn deployed_pr_reconciles_through_host_without_a_github_fetch() -> Result<
             .await?["status"],
         "completed"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn menu_input_and_record_layout_round_trip() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let host = new_host(tmp.path())?;
+    let html = "<section><menu-field name='코드'></menu-field></section>";
+    let tool = json!({"label":"오늘","packages":["dayjs@1.11.13"],"code":"return {message:libs.dayjs.default().format('YYYY-MM-DD')}"});
+    let menu = host
+        .tool(
+            "create_menu",
+            json!({"name":"기록","html":html,"tool":tool,"layout":"table","fields":[{"name":"코드","type":"barcode"}]}),
+        )
+        .await?;
+    for invalid in ["progress", "unknown"] {
+        assert!(
+            host.tool("update_menu", json!({"id":menu["id"],"layout":invalid}))
+                .await
+                .is_err()
+        );
+    }
+    let changed = host
+        .tool(
+            "update_menu",
+            json!({"id":menu["id"],"layout":"progress","fields":[{"name":"코드","type":"barcode"},
+                {"name":"단계","type":"select","options":["대기","완료"]}]}),
+        )
+        .await?;
+    assert_eq!(changed["html"], html);
+    assert_eq!(changed["tool"], tool);
+    let mut fields = changed["fields"].clone();
+    fields[0]["label"] = json!("제품 코드");
+    let relabeled = host
+        .tool("update_menu", json!({"id":menu["id"], "fields":fields}))
+        .await?;
+    assert_eq!(relabeled["fields"][0]["name"], "코드");
+    assert_eq!(relabeled["fields"][0]["label"], "제품 코드");
+    assert_eq!(relabeled["html"], html);
+    for label in [json!("단계"), json!(" "), json!(42)] {
+        fields[0]["label"] = label;
+        assert!(
+            host.tool("update_menu", json!({"id":menu["id"],"fields":fields}))
+                .await
+                .is_err()
+        );
+    }
+    for patch in [
+        json!({"fields":[],"layout":"table"}),
+        json!({"layout":"list"}),
+        json!({"tool":{"label":"invalid","packages":["https://example.org/a@1.2.3"],"code":"return {}"}}),
+    ] {
+        let mut args = patch;
+        args["id"] = menu["id"].clone();
+        assert!(host.tool("update_menu", args).await.is_err());
+    }
+    assert_eq!(host.tool("list_menus", json!({})).await?[0]["tool"], tool);
+    let cleared = host
+        .tool("update_menu", json!({"id":menu["id"],"tool":{}}))
+        .await?;
+    assert!(cleared.get("tool").is_none());
+    assert_eq!(
+        host.tool("list_menus", json!({})).await?[0]["layout"],
+        "progress"
+    );
+    let dir = tmp.path().join("records");
+    let other_dir = tmp.path().join("other");
+    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(&other_dir)?;
+    let project = host.register(dir).await?;
+    let other = host.register(other_dir).await?;
+    let kind = format!("menu:{}", menu["id"].as_str().unwrap());
+    for step in ["대기", "완료"] {
+        host.dispatch(
+            "save_document",
+            json!({"project_id":project["id"],"kind":kind,"title":"00123",
+                "body":format!("---\n코드: 00123\n단계: {step}\n---\n\n")}),
+        )
+        .await?;
+    }
+    let records = host
+        .dispatch(
+            "list_documents",
+            json!({"project_id":project["id"],"kind":kind,"query":"00123","literal":true}),
+        )
+        .await?;
+    assert_eq!(records.as_array().unwrap().len(), 2);
+    assert_ne!(records[0]["id"], records[1]["id"]);
+    assert_ne!(records[0]["body"], records[1]["body"]);
+    let empty = host
+        .dispatch(
+            "list_documents",
+            json!({"project_id":other["id"],"kind":kind}),
+        )
+        .await?;
+    assert_eq!(empty, json!([]));
     Ok(())
 }
