@@ -7,6 +7,8 @@ import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
 import { ChatActivity } from './ChatActivity';
 import { RequestSuggestions } from './RequestSuggestions';
+import { SkillImport } from './SkillImport';
+import { isSkillFile, requestsSkillImport } from './skillFile';
 import { ChatUsage } from './ChatUsage';
 import { conversationContext } from './conversationContext';
 import { currentJobs, forgetChat, removeQueued, retry, sendMessage, skipFailed, useChatJobs, useStream } from './chatJobs';
@@ -164,6 +166,8 @@ function Conversation({ initial, project, available, settings }: {
   const [context, setContext] = useState(true);
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [review, setReview] = useState<{ files: Excerpt[]; fromSubmit?: boolean }>();
+  const skillFiles = useMemo(() => attachments.map(item => item.excerpt).filter(isSkillFile), [attachments]);
   const [attach, setAttach] = useState(false);
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -273,9 +277,16 @@ function Conversation({ initial, project, available, settings }: {
 
   const recentContext = useMemo(() => conversationContext(turns), [turns]);
   const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && Boolean(input.trim());
-  const submit = () => {
+  const submit = (chatOnly = false) => {
     if (!canSend || composing.current) return;
     const question = input.trim();
+    if (!chatOnly && scopedProject && requestsSkillImport(question)) {
+      const files = attachments.length ? skillFiles : turns.at(-1)?.excerpts.filter(isSkillFile);
+      if (files?.length) {
+        setReview({ files, fromSubmit: true });
+        return;
+      }
+    }
     const excerpts = attachments.map(item => item.excerpt);
     const images = attachments.flatMap(item => nativeImages && item.image ? [item.image] : []);
     const encoded = attachments.map(item => item.binary ?? (nativeImages ? undefined : item.image));
@@ -294,11 +305,14 @@ function Conversation({ initial, project, available, settings }: {
     });
   };
   const matchedTurn = target && active?.id === target.id ? target.turn : -1;
+  const importButton = (files: Excerpt[]) => scopedProject && files.length > 0 &&
+    <button className="button secondary compact" disabled={locked} onClick={() => setReview({ files })}>{t('addLibrarySkill')}</button>;
   const questionBubble = (turn: Pick<Turn, 'question' | 'excerpts'>) => <div className="ai-question">
     <p>{turn.question}</p>
     {turn.excerpts.map((item, i) => item.text
       ? <details key={i}><summary>{item.title}</summary><p>{item.text}</p></details>
       : <small key={i}>{item.title}</small>)}
+    {importButton(turn.excerpts.filter(isSkillFile))}
   </div>;
 
   return <>
@@ -362,6 +376,8 @@ function Conversation({ initial, project, available, settings }: {
             title={excerpt.title}
             aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}{(binary || (!nativeImages && image)) && ' · Base64'}</span><X size={13} /></button>)}</div>}
         {attachments.some(item => item.excerpt.file) && <p className="config-hint">{t('aiReviewFiles')}</p>}
+        {importButton(skillFiles)}
+        {!scopedProject && skillFiles.length > 0 && <p className="config-hint">{t('skillNeedsProject')}</p>}
         {hasEncodedFiles && <p className="config-hint">{t('aiEncodedFiles')}</p>}
         {connected && <textarea aria-label={t('aiPrompt')} placeholder={t(attachments.length ? 'aiFileRequest' : 'aiPrompt')} aria-describedby="ai-privacy"
           rows={2} readOnly={locked} maxLength={10000} value={input}
@@ -393,7 +409,7 @@ function Conversation({ initial, project, available, settings }: {
             {sending?.state === 'asking' && <button className="button secondary compact"
               onClick={() => void dispatch('ai_cancel', { request: sending.request }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>}
             {connected && <button className="button primary ai-send" aria-label={t(waiting ? 'aiQueue' : 'aiAsk')}
-              title={t(waiting ? 'aiQueue' : 'aiAsk')} disabled={!canSend} onClick={submit}><ArrowUp size={19} /></button>}
+              title={t(waiting ? 'aiQueue' : 'aiAsk')} disabled={!canSend} onClick={() => submit()}><ArrowUp size={19} /></button>}
           </div>
         </div>
       </div>}
@@ -425,6 +441,13 @@ function Conversation({ initial, project, available, settings }: {
     </aside>
     {attach && scopedProject && <Attach project={scopedProject} close={() => setAttach(false)}
       add={(excerpt) => { add({ excerpt }); setAttach(false); }} />}
+    {review && scopedProject && <SkillImport projectId={scopedProject.id} projectName={scopedProject.name} files={review.files}
+      close={() => setReview(undefined)} send={review.fromSubmit ? () => { setReview(undefined); submit(true); } : undefined}
+      saved={file => {
+        if (review.fromSubmit) setInput('');
+        setAttachments(items => items.filter(item => item.excerpt !== file));
+        setReview(undefined);
+      }} />}
   </>;
 }
 

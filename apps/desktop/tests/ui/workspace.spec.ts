@@ -160,7 +160,16 @@ test.beforeEach(async ({ page }) => {
             if (args.project_id !== project.id) throw new Error('요청에 프로젝트 ID가 필요합니다.');
             return quality;
           }
-          case 'list_entries': return [];
+          case 'list_entries': return JSON.parse(sessionStorage.getItem('testSkills') ?? '[]')
+            .filter((item: Entry) => item.kind === args.kind && item.project_id === args.project_id);
+          case 'save_entry': {
+            if (args.kind !== 'skill') throw new Error('Unexpected save');
+            const skills: Entry[] = JSON.parse(sessionStorage.getItem('testSkills') ?? '[]');
+            if (args.require_unique_title && skills.some(item => item.title === args.title)) throw 'skillTitleExists';
+            const saved = { ...args, id: crypto.randomUUID(), updated_at: updated };
+            sessionStorage.setItem('testSkills', JSON.stringify([...skills, saved]));
+            return saved;
+          }
           case 'list_todos': return todos.filter(({ status, metadata }) =>
             (args.status === 'active' ? status !== 'completed' : args.status === 'completed' ? status === 'completed' : true) &&
             (!args.resolution || metadata?.resolution === args.resolution));
@@ -517,6 +526,108 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await expect(page.getByRole('progressbar', { name: '주간' })).toHaveAttribute('value', '42');
   await check.last().click();
   await expect(page.getByText('한도 정보를 제공하지 않습니다.')).toBeVisible();
+});
+
+const skillFile = {
+  title: 'bug-bash.zip · bug-bash/SKILL.md',
+  text: "---\nname: 'bug-bash'\ndescription: 전체 점검\ntrigger: 버그 점검\n---\n# Bug Bash\n문제를 재현하세요.",
+};
+
+test('스킬 적용 요청은 프로젝트 라이브러리에 저장하기 전에 확인하고 AI에 보내지 않는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.evaluate(file => { Object.assign(window, { nextFiles: [file] }); }, skillFile);
+  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('이거 스킬로 적용해줘');
+  await ask.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '라이브러리에 스킬 추가' });
+  await expect(dialog.getByLabel('제목')).toHaveValue('bug-bash');
+  await expect(dialog.getByLabel('지침')).toHaveValue(skillFile.text);
+  await dialog.getByRole('button', { name: '취소' }).click();
+  await expect(ask).toHaveValue('이거 스킬로 적용해줘');
+  expect(await page.evaluate(() => sessionStorage.getItem('testSkills'))).toBeNull();
+  await ask.press('Enter');
+  await dialog.getByRole('button', { name: '스킬로 저장' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(ask).toHaveValue('');
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: unknown }[] })
+    .testRequests.filter(item => ['ai_ask', 'save_ai_turn', 'save_entry'].includes(item.op)));
+  expect(calls).toEqual([{ op: 'save_entry', args: {
+    project_id: 'project', title: 'bug-bash', kind: 'skill', status: 'active', body: skillFile.text,
+    metadata: { description: '전체 점검', trigger: '버그 점검' }, require_unique_title: true,
+  } }]);
+  await page.getByRole('button', { name: '스킬', exact: true }).click();
+  await expect(page.getByRole('button', { name: /bug-bash/ })).toBeVisible();
+});
+
+test('이전 대화의 ZIP에서 스킬만 골라 저장하고 같은 이름의 재등록을 막는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.evaluate(file => {
+    Object.assign(window, { nextFiles: [
+      { title: 'tools.zip · scripts/install.sh', text: 'echo hello' },
+      { title: 'tools.zip · other/SKILL.md', text: '# Other' }, file,
+    ] });
+  }, skillFile);
+  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('이거 스킬로 적용해줘');
+  await ask.press('Enter');
+  await page.getByRole('button', { name: '채팅으로만 보내기' }).click();
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('testSkills'))).toBeNull();
+  await page.getByRole('button', { name: '새 대화', exact: true }).click();
+  await page.locator('.ai-record').filter({ hasText: '이거 스킬로 적용해줘' }).click();
+  const add = page.getByRole('button', { name: '라이브러리에 스킬 추가' });
+  await add.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('option')).toHaveCount(2);
+  await dialog.getByLabel('스킬 파일').selectOption({ label: skillFile.title });
+  await expect(dialog.getByLabel('제목')).toHaveValue('bug-bash');
+  await dialog.getByRole('button', { name: '스킬로 저장' }).click();
+  await expect(dialog).toHaveCount(0);
+  await add.click();
+  await dialog.getByLabel('스킬 파일').selectOption({ label: skillFile.title });
+  await dialog.getByRole('button', { name: '스킬로 저장' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('같은 제목');
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('testSkills')!));
+  expect(saved).toMatchObject([{ body: skillFile.text, title: 'bug-bash', status: 'active' }]);
+});
+
+test('일반 대화에 첨부한 스킬은 열려 있는 프로젝트에 등록하지 않는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.getByRole('button', { name: '프로젝트 없이 새 대화' }).click();
+  await page.evaluate(file => { Object.assign(window, { nextFiles: [file] }); }, skillFile);
+  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
+  await expect(page.getByText(/스킬을 저장하려면 프로젝트를 열고/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '라이브러리에 스킬 추가' })).toHaveCount(0);
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('내용만 설명해줘');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  await expect(page.getByRole('button', { name: '라이브러리에 스킬 추가' })).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('testSkills'))).toBeNull();
+});
+
+test('라이브러리에서 AI 연결 없이 SKILL.md를 불러오고 지침을 수정해 저장한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.evaluate(() => {
+    Object.assign(window, { testProviders: [], nextFiles: [{ title: 'SKILL.md', text: '# 점검 안내\n원문' }] });
+  });
+  await page.getByRole('button', { name: '스킬', exact: true }).click();
+  await page.getByRole('button', { name: '파일에서 스킬 가져오기' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('제목')).toHaveValue('점검 안내');
+  await dialog.getByLabel('지침').fill('수정한 지침');
+  await dialog.getByRole('button', { name: '스킬로 저장' }).click();
+  await expect(page.getByRole('button', { name: /점검 안내/ })).toBeVisible();
+  await expect(page.getByText('수정한 지침', { exact: true })).toBeVisible();
 });
 
 test('파일 선택은 프로젝트를 변경하지 않고 전송할 때 요청과 첨부를 함께 전달한다', async ({ page }) => {
