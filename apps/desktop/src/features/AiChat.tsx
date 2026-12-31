@@ -1,3 +1,4 @@
+import { useTabSession } from '../tabSession';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
 import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit } from '../api';
@@ -40,8 +41,8 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
     <ErrorText error={results.error} onRetry={results.refresh} />
     {!results.loading && !results.error && results.value?.length === 0 && <p>{t('noResults')}</p>}
     {!results.loading && !results.error && results.value?.map((row, index) => {
-      const title = (row.title || row.path || row.source?.path || row.id).slice(0, 200);
-      const text = row.body.slice(0, 2000);
+      const title = row.title || row.path || row.source?.path || row.id;
+      const text = row.body;
       return <button key={index} className="ai-excerpt" onClick={() => add({ title, text })}>
         <strong><Plus size={14} /> {title}</strong><span>{text}</span>
       </button>;
@@ -50,8 +51,7 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
 }
 
 type HistoryData = { target?: ChatHit; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
-type Attachment = { excerpt: Excerpt; image?: string; truncated?: boolean };
-const attachmentLimit = 4;
+type Attachment = { excerpt: Excerpt; image?: string; binary?: string };
 const effortLabels: Record<string, [string, string]> = {
   none: ['없음', 'None'], minimal: ['최소', 'Minimal'], low: ['낮음', 'Low'], medium: ['중간', 'Medium'],
   high: ['높음', 'High'], xhigh: ['매우 높음', 'Extra High'], max: ['최대', 'Max'],
@@ -140,6 +140,8 @@ function Conversation({ initial, project, available, settings }: {
   const { t, known, date } = useLanguage();
   const [chats, setChats] = useState(initial.chats);
   const [active, setActive] = useState(initial.recent);
+  const session = useTabSession();
+  useEffect(() => { session?.remember({ chatId: active?.id }); }, [session, active?.id]);
   const [selected, setSelected] = useState<AiId>();
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
@@ -173,7 +175,8 @@ function Conversation({ initial, project, available, settings }: {
   const compositionEnded = useRef(-Infinity);
   const dirty = Boolean(input.trim() || attachments.length);
   const locked = busy || picking;
-  const incompatibleImages = provider !== 'codex' && attachments.some((item) => item.image);
+  const nativeImages = provider === 'codex' || provider === 'claude';
+  const hasEncodedFiles = attachments.some(item => item.binary || (!nativeImages && item.image));
   useDirty(locked || dirty);
   useEffect(() => {
     for (const item of jobs) {
@@ -247,28 +250,34 @@ function Conversation({ initial, project, available, settings }: {
     finally { setBusy(false); }
   };
   const add = (attachment: Attachment) => {
-    setAttachments((items) => items.length >= attachmentLimit ? items : [...items, attachment]);
+    setAttachments((items) => [...items, attachment]);
   };
   const pickFile = async () => {
     setPicking(true);
     setError('');
     try {
-      const file = await dispatch('ai_attach_file', { provider });
-      if (file) {
-        const { title, text, image_base64, truncated } = file;
-        add({ excerpt: { title, text, file: true }, image: image_base64, truncated });
+      const files = await dispatch('ai_attach_file', {});
+      const errors: string[] = [];
+      const selected: Attachment[] = [];
+      for (const file of files ?? []) {
+        if ('error' in file) { errors.push(file.error); continue; }
+        const { title, text, image_base64, binary_base64 } = file;
+        selected.push({ excerpt: { title, text, file: true }, image: image_base64, binary: binary_base64 });
       }
+      setAttachments(items => [...items, ...selected]);
+      setError(errors.join('\n'));
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setPicking(false); }
   };
 
   const recentContext = useMemo(() => conversationContext(turns), [turns]);
-  const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && !incompatibleImages && Boolean(input.trim());
+  const canSend = connected && !locked && (!failed || (sending.state === 'failed' && !sending.queue.length)) && Boolean(input.trim());
   const submit = () => {
     if (!canSend || composing.current) return;
     const question = input.trim();
     const excerpts = attachments.map(item => item.excerpt);
-    const images = attachments.flatMap(item => item.image ? [item.image] : []);
+    const images = attachments.flatMap(item => nativeImages && item.image ? [item.image] : []);
+    const encoded = attachments.map(item => item.binary ?? (nativeImages ? undefined : item.image));
     const chat = job?.chat ?? active ?? {
       id: crypto.randomUUID(), provider, project_id: scope, title: question.slice(0, 80), updated_at: new Date().toISOString(),
     };
@@ -279,7 +288,7 @@ function Conversation({ initial, project, available, settings }: {
     setInput('');
     setAttachments([]);
     sendMessage(chat, turns, {
-      question, excerpts, project_id: context ? scopedProject?.id ?? null : null,
+      question, excerpts, encoded, project_id: context ? scopedProject?.id ?? null : null,
       ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(images.length ? { images } : {}),
     });
   };
@@ -345,13 +354,13 @@ function Conversation({ initial, project, available, settings }: {
           <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
             onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
         </label>}
-        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, truncated }, i) =>
+        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, binary, image }, i) =>
           <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
-            title={truncated ? t('aiFileTruncated') : excerpt.title}
-            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}</span><X size={13} /></button>)}</div>}
-        {attachments.some((item) => item.truncated) && <p className="config-hint">{t('aiFileTruncated')}</p>}
-        {incompatibleImages && <p className="config-hint">{t('aiImagesNeedCodex')}</p>}
-        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t('aiPrompt')} aria-describedby="ai-privacy"
+            title={excerpt.title}
+            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}{(binary || (!nativeImages && image)) && ' · Base64'}</span><X size={13} /></button>)}</div>}
+        {attachments.some(item => item.excerpt.file) && <p className="config-hint">{t('aiReviewFiles')}</p>}
+        {hasEncodedFiles && <p className="config-hint">{t('aiEncodedFiles')}</p>}
+        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t(attachments.length ? 'aiFileRequest' : 'aiPrompt')} aria-describedby="ai-privacy"
           rows={2} readOnly={locked} maxLength={10000} value={input}
           onChange={(event) => setInput(event.target.value)}
           onCompositionStart={() => { composing.current = true; }}
@@ -370,10 +379,10 @@ function Conversation({ initial, project, available, settings }: {
           <div className="button-row">
             {connected && <ChatUsage provider={provider} settings={settings} />}
             {connected && <button className="button secondary compact" title={t('aiFileTypes')}
-              disabled={locked || attachments.length >= attachmentLimit} onClick={() => void pickFile()}>
+              disabled={locked} onClick={() => void pickFile()}>
               <Paperclip size={14} />{t('aiAttachFile')}</button>}
             {scopedProject && connected && <button className="button secondary compact"
-              disabled={locked || attachments.length >= attachmentLimit} onClick={() => setAttach(true)}>{t('aiAttach')}</button>}
+              disabled={locked} onClick={() => setAttach(true)}>{t('aiAttach')}</button>}
           </div>
           <div className="ai-send-controls">
             <ModelPicker provider={provider} available={available} model={model} effort={effort} disabled={locked}
@@ -418,15 +427,18 @@ function Conversation({ initial, project, available, settings }: {
 
 export function AiChat({ project, settings, target }: { project?: Project; target?: ChatHit; settings: () => void }) {
   const status = useResource(readProviders);
+  const session = useTabSession();
+  const [restored] = useState(session?.snapshot.chatId);
   const readHistory = useCallback(async () => {
     const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
     if (project?.id) chats.push(...await dispatch('list_ai_chats', { project_id: null }));
     const scope = project?.id ?? null;
-    const live = currentJobs().find(item => target ? item.chat.id === target.id : item.chat.project_id === scope);
-    const recent = live?.chat ?? chats.find(chat => target ? chat.id === target.id : chat.project_id === scope);
+    const preferred = target?.id ?? restored;
+    const live = currentJobs().find(item => preferred ? item.chat.id === preferred : item.chat.project_id === scope);
+    const recent = live?.chat ?? chats.find(chat => chat.id === preferred) ?? chats.find(chat => chat.project_id === scope);
     const turns = live?.turns ?? (recent ? await dispatch('get_ai_chat', recent) : []);
     return { chats, recent, turns, target };
-  }, [project?.id, target]);
+  }, [project?.id, restored, target]);
   const records = useResource(readHistory);
   const available = status.value?.filter(usable).sort((a, b) => Number(b.state === 'aiReady') - Number(a.state === 'aiReady')) ?? [];
   return <main className="ai-page content-container">

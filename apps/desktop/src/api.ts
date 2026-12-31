@@ -64,6 +64,7 @@ export type StructuredTaskDocument = { kind: string; title: string; body: string
 export type Settings = {
   language?: Language;
   theme?: Theme;
+  tab_limit?: number;
   custom_menus?: CustomMenu[];
   search_log_queries?: boolean;
   backup_interval_hours?: number;
@@ -141,6 +142,7 @@ export type AiLimits = {
   report?: string;
 };
 
+type PickedFile = { title: string; text: string; image_base64?: string; binary_base64?: string } | { error: string };
 export type AiExcerpt = { title: string; text: string; file?: boolean };
 export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiActivity = {
@@ -169,7 +171,7 @@ export interface Operations {
   ai_cancel_login: [{ request: string }, null];
   ai_limits: [{ provider: AiId }, AiLimits];
   ai_models: [{ provider: AiId }, AiModel[]];
-  ai_attach_file: [{ provider: AiId }, (AiExcerpt & { image_base64?: string; truncated?: boolean }) | null];
+  ai_attach_file: [Empty, PickedFile[] | null];
   ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];

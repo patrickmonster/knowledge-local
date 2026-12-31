@@ -1,13 +1,17 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useTabSession } from '../tabSession';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { dispatch } from '../api';
 import { ErrorText, Loading, useResource } from '../components/ui';
 import { useRetrievalLanguage } from './retrievalApi';
 
 export function VectorMap({ projectId, openDocument }: { projectId: string; openDocument: (id: string) => void }) {
   const l = useRetrievalLanguage();
-  const [dimensions, setDimensions] = useState(2);
-  const [angle, setAngle] = useState(35);
-  const [selection, setSelection] = useState('');
+  const session = useTabSession();
+  const saved = session?.snapshot.vector;
+  const [dimensions, setDimensions] = useState(saved?.dimensions ?? 2);
+  const [angle, setAngle] = useState(saved?.angle ?? 35);
+  const [selection, setSelection] = useState(saved?.selection ?? '');
+  useEffect(() => { session?.remember({ vector: { dimensions, angle, selection } }); }, [session, dimensions, angle, selection]);
   const read = useCallback(() => dispatch('vector_projection', { project_id: projectId, dimensions }), [dimensions, projectId]);
   const map = useResource(read);
   const readNeighbors = useCallback(() => dispatch('vector_neighbors', { project_id: projectId, id: selection, limit: 12 }), [projectId, selection]);

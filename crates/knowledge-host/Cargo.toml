@@ -16,6 +16,7 @@ notify = "8"
 uuid = {version = "1", features = ["v4"]}
 knowledge-embedding = {path="../knowledge-embedding"}
 subtle = "2"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 sha2 = "0.10"
 base64 = "0.21"
 directories = "6"

@@ -7,6 +7,8 @@ import { useLanguage } from '../i18n';
 
 type ConfirmOptions = { title: string; description?: string; action: string; danger?: boolean };
 export type WorkspaceActions = {
+  active?: boolean;
+  reportDocument?: (id?: string, title?: string) => void;
   confirm: (options: ConfirmOptions) => Promise<boolean>;
   notice: (message: string, error?: boolean) => void;
   registerDirty: (dirty: boolean) => void;
@@ -45,10 +47,11 @@ export function useDirty(dirty: boolean) {
 }
 
 export function useWorkspaceKey(key: string, callback: () => void, enabled = true) {
+  const { active = true } = useActions();
   const latest = useRef(callback);
   useEffect(() => { latest.current = callback; }, [callback]);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !active) return;
     const handler = (event: KeyboardEvent) => {
       if (event.isComposing || event.repeat || event.altKey || event.shiftKey) return;
       if ((!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== key) return;
@@ -58,7 +61,7 @@ export function useWorkspaceKey(key: string, callback: () => void, enabled = tru
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [enabled, key]);
+  }, [active, enabled, key]);
 }
 
 export function useResource<T>(read: () => Promise<T>, enabled = true) {

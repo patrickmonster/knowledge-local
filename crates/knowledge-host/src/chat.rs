@@ -1,9 +1,7 @@
 //! Desktop-only chat inputs. Neither the picker nor project context is an MCP tool.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::io::Read;
-
-const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+use std::io::{Cursor, Read};
 
 impl Host {
     /// Provider input can choose a skill or a query, never a project, write operation or file.
@@ -89,39 +87,120 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
 }
 
 pub fn decode_image(raw: &str) -> Result<(&'static str, Vec<u8>)> {
-    ensure!(raw.len() as u64 <= MAX_IMAGE.div_ceil(3) * 4, "aiInvalid");
     let bytes = STANDARD.decode(raw)?;
-    ensure!(bytes.len() as u64 <= MAX_IMAGE, "aiInvalid");
     Ok((image_type(&bytes).context("aiInvalid")?, bytes))
 }
 
-pub fn attachment(path: &Path, allow_image: bool) -> Result<Value> {
+// File names are labels only. No archive member is ever written to a local path.
+fn payload(title: &str, bytes: Vec<u8>) -> Value {
+    if image_type(&bytes).is_some() {
+        return json!({"title":title,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)});
+    }
+    // A failed document extraction must not discard the file or its siblings.
+    if let Ok(text) = knowledge_engine::attachment_text(title, &bytes) {
+        return json!({"title":title,"text":text,"file":true});
+    }
+    if let Ok(text) = std::str::from_utf8(&bytes)
+        && !text.contains('\0')
+    {
+        return json!({"title":title,"text":text,"file":true});
+    }
+    json!({"title":title,"file":true,"text":format!("[Binary, {} bytes]",bytes.len()),
+        "binary_base64":STANDARD.encode(bytes)})
+}
+
+fn is_bundle(title: &str, bytes: &[u8]) -> bool {
+    Path::new(title).extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("zip")
+            || (ext.eq_ignore_ascii_case("skill")
+                && (bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06")))
+    })
+}
+
+fn read_member(entry: impl Read, size: u64, available: &mut u64) -> Result<Vec<u8>> {
+    ensure!(size <= *available, "압축을 풀 메모리가 부족합니다.");
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(usize::try_from(size.saturating_add(1))?)?;
+    entry.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 == size,
+        "ZIP에 기록된 크기와 파일이 일치하지 않습니다."
+    );
+    *available -= size;
+    Ok(bytes)
+}
+
+fn bundle_files(name: &str, bytes: Vec<u8>) -> Result<Vec<Value>> {
+    // Share the available RAM across nested archives. Never trust a ZIP size for an
+    // unbounded read, or re-expand overlapping compressed blocks.
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let mut available = system.available_memory();
+    let mut pending = vec![(name.to_owned(), bytes)];
+    let mut files = Vec::new();
+    while let Some((title, bytes)) = pending.pop() {
+        let mut zip = match zip::ZipArchive::new(Cursor::new(bytes)) {
+            Ok(zip) => zip,
+            Err(e) => {
+                files.push(json!({"error":format!("{title} · {e}")}));
+                continue;
+            }
+        };
+        match zip.has_overlapping_files() {
+            Ok(false) => {}
+            other => {
+                let message = other
+                    .err()
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "ZIP 항목 데이터가 서로 겹칩니다.".into());
+                files.push(json!({"error":format!("{title} · {message}")}));
+                continue;
+            }
+        }
+        let before = files.len() + pending.len();
+        for i in 0..zip.len() {
+            let info = zip.by_index_data(i)?;
+            if info.is_dir() {
+                continue;
+            }
+            let Some(path) = info.enclosed_name().filter(|_| info.is_file()) else {
+                files.push(json!({"error":format!("{title} · 안전하지 않은 경로나 링크를 제외했습니다. (#{})", i+1)}));
+                continue;
+            };
+            let label = format!("{title} · {}", path.display());
+            let size = info.size();
+            let result = zip
+                .by_index(i)
+                .map_err(anyhow::Error::from)
+                .and_then(|entry| read_member(entry, size, &mut available));
+            match result {
+                Ok(body) if is_bundle(&label, &body) => pending.push((label, body)),
+                Ok(body) => files.push(payload(&label, body)),
+                Err(e) => files.push(json!({"error":format!("{label} · {e}")})),
+            }
+        }
+        if before == files.len() + pending.len() {
+            files.push(json!({"error":format!("{title} · 비어 있는 압축 파일입니다.")}));
+        }
+    }
+    Ok(files)
+}
+
+pub fn attachments(path: &Path) -> Result<Vec<Value>> {
     ensure!(
         path.is_absolute() && path.symlink_metadata()?.is_file(),
         "일반 파일을 선택하세요."
-    );
-    let file = fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_IMAGE + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_IMAGE,
-        "8 MiB 이하의 파일을 선택하세요."
     );
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .context("파일 이름을 읽을 수 없습니다.")?;
-    let title: String = name.chars().take(200).collect();
-    if image_type(&bytes).is_some() {
-        ensure!(allow_image, "이미지 첨부는 Codex에서 지원합니다.");
-        return Ok(
-            json!({"title":title,"text":"[Image]","file":true,"image_base64":STANDARD.encode(bytes)}),
-        );
+    let bytes = fs::read(path)?;
+    if is_bundle(name, &bytes) {
+        return bundle_files(name, bytes)
+            .with_context(|| format!("{name} 압축 파일을 읽을 수 없습니다."));
     }
-    let text = knowledge_engine::attachment_text(name, &bytes)
-        .context("텍스트, PDF, DOCX, XLSX 또는 지원되는 이미지 파일을 선택하세요.")?;
-    let end = text.floor_char_boundary(32_000.min(text.len()));
-    Ok(json!({"title":title,"text":&text[..end],"truncated":end<text.len(),"file":true}))
+    Ok(vec![payload(name, bytes)])
 }
 
 #[cfg(test)]
@@ -129,18 +208,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn files_are_bounded_and_never_include_parent_paths() -> Result<()> {
+    fn files_keep_all_text_and_never_include_parent_paths() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("text.md");
         fs::write(&path, "파일".repeat(10000))?;
-        let text = attachment(&path, false)?;
+        let text = attachments(&path)?.remove(0);
         assert_eq!(text["title"], "text.md");
-        assert_eq!(text["truncated"], true);
-        assert!(text["text"].as_str().unwrap().len() <= 32000);
+        assert_eq!(text["text"], "파일".repeat(10000));
         let png = b"\x89PNG\r\n\x1a\n";
         fs::write(&path, png)?;
-        assert!(attachment(&path, false).is_err());
-        let image = attachment(&path, true)?;
+        let image = attachments(&path)?.remove(0);
         assert_eq!(
             decode_image(image["image_base64"].as_str().unwrap())?.1,
             png

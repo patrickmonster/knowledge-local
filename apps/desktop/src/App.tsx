@@ -1,5 +1,5 @@
 import { clearChatJobs } from './features/chatJobs';
-import { Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { type MouseEvent, Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
 import { dispatch, errorMessage, type ChatHit, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
 import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
@@ -16,7 +16,10 @@ import { AiChat } from './features/AiChat';
 import { Mcp, Settings } from './features/Settings';
 import { LanguageContext, useLanguage } from './i18n';
 import { MenusContext, isMenuRoute, menuKind, readMenus, type CustomMenu } from './menus';
-import { customIcons, footerRoutes, icons, initialRoute, isEntryRoute, navGroups, type Route, type StaticRoute } from './navigation';
+import { customIcons, footerRoutes, icons, isEntryRoute, navGroups, type Route, type StaticRoute } from './navigation';
+import { TabPanel, WorkspaceTabs } from './components/WorkspaceTabs';
+import { tabLimit, useWorkspaceTabs, workspaceShortcuts, type WorkspaceTab } from './workspaceTabs';
+import { TabSession } from './tabSession';
 
 const GraphView = lazy(() => import('./features/Graph'));
 
@@ -70,11 +73,9 @@ function Workspace({ dark, settings, setSettings }: {
   const [renaming, setRenaming] = useState(false);
   const [menuEditor, setMenuEditor] = useState<{ menu?: CustomMenu }>();
   const [projects, setProjects] = useState<Project[]>([]);
-  const [projectId, setProjectId] = useState(() => storageGet('project'));
-  const [route, setRoute] = useState<Route>(initialRoute);
-  const [recordId, setRecordId] = useState<string>();
-  const [chatTarget, setChatTarget] = useState<ChatHit>();
-  const [nodeId, setNodeId] = useState<string>();
+  const { tabs, setTabs, active, select, update, replace, insert, close } = useWorkspaceTabs();
+  const { projectId, route } = active;
+  const limit = tabLimit(settings.tab_limit);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [choosing, setChoosing] = useState(false);
@@ -88,11 +89,11 @@ function Workspace({ dark, settings, setSettings }: {
   const [confirmation, setConfirmation] = useState<Parameters<WorkspaceActions['confirm']>[0]>();
   const [toast, setToast] = useState<{ message: string; error: boolean }>();
   const resolveConfirm = useRef<((value: boolean) => void) | undefined>(undefined);
-  const dirty = useRef(false);
   const project = projects.find((item) => item.id === projectId);
-  const currentIndex = projectId ? indexData[projectId] : undefined;
-  const activeIndexError = projectId ? indexError[projectId] ?? '' : '';
-  const isIndexing = projectId !== undefined && (indexing.includes(projectId) || ['indexing', 'queued', 'running'].includes(currentIndex?.state ?? currentIndex?.status ?? ''));
+  const isIndexing = (id: string) => {
+    const index = indexData[id];
+    return indexing.includes(id) || ['indexing', 'queued', 'running'].includes(index?.state ?? index?.status ?? '');
+  };
 
   const confirm = useCallback<WorkspaceActions['confirm']>((options) => new Promise((resolve) => {
     resolveConfirm.current?.(false);
@@ -105,18 +106,12 @@ function Workspace({ dark, settings, setSettings }: {
     setConfirmation(undefined);
   };
   const notice = useCallback<WorkspaceActions['notice']>((message, error = false) => setToast({ message, error }), []);
-  const registerDirty = useCallback<WorkspaceActions['registerDirty']>((value) => { dirty.current = value; }, []);
-  const actions = useMemo(() => ({ confirm, notice, registerDirty }), [confirm, notice, registerDirty]);
+  const actions = useMemo(() => ({ confirm, notice, registerDirty: () => undefined }), [confirm, notice]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(undefined), 4500);
     return () => window.clearTimeout(timer);
   }, [toast]);
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => { if (dirty.current) event.preventDefault(); };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, []);
 
   const refreshProjects = useCallback(async () => {
     setError('');
@@ -129,9 +124,10 @@ function Workspace({ dark, settings, setSettings }: {
       const stored = storageGet('project');
       const active = records.find((record) => record.id === stored) ?? (records.length === 1 ? records[0] : undefined);
       setProjects(records);
-      setProjectId(active?.id);
+      setTabs(previous => previous.map(tab => records.some(item => item.id === tab.projectId)
+        ? tab : { id: tab.id, route: tab.route, projectId: active?.id, session: tab.projectId ? new TabSession() : tab.session }));
     } catch (reason) { setError(errorMessage(reason)); } finally { setLoading(false); }
-  }, [setSettings]);
+  }, [setSettings, setTabs]);
 
   useEffect(() => { void refreshProjects(); }, [refreshProjects]);
   useEffect(() => { storageSet('route', route); }, [route]);
@@ -152,35 +148,51 @@ function Workspace({ dark, settings, setSettings }: {
     return () => window.clearInterval(timer);
   }, [project, projectId, trackIndex]);
 
-  const guard = async () => !dirty.current || await confirm({ title: t('dirty'), action: t('discard'), danger: true });
+  const guard = async (affected = [active]) => {
+    const unsaved = affected.filter(tab => tab.dirty);
+    return !unsaved.length || await confirm({
+      title: t('dirty'), action: t('discard'), danger: true,
+      description: unsaved.map(tab => tab.documentTitle || known(tab.route)).join(' · '),
+    });
+  };
+  const openTab = (view: Route = 'search', destination?: string) => {
+    setNavigation(false);
+    const existing = tabs.find(tab => tab.route === view && (
+      view === 'settings' || (view === 'documents' && destination && tab.projectId === projectId && tab.documentId === destination)
+    ));
+    if (existing) { select(existing.id); return; }
+    if (tabs.length >= limit) { notice(t('tabLimitReached'), true); return; }
+    insert(view, destination);
+  };
+  const closeTab = async (tab: WorkspaceTab) => {
+    if (tabs.length > 1 && await guard([tab])) close(tab.id);
+  };
   const navigate = async (view: Route, destination?: string) => {
+    setNavigation(false);
     if (view === route && !destination) {
       if (view === 'search') setSearchFocus((value) => value + 1);
-      setNavigation(false);
       return;
     }
-    if (!await guard()) return;
-    setChatTarget(undefined);
-    setRoute(view);
-    setRecordId(view === 'documents' || isMenuRoute(view) || isEntryRoute(view) ? destination : undefined);
-    setNodeId(view === 'graph' ? destination : undefined);
-    setNavigation(false);
+    const existing = tabs.find(tab => tab.route === view && (
+      view === 'settings' || (view === 'graph' && !destination && route === 'documents' && tab.projectId === projectId)
+    ));
+    if (existing) { select(existing.id); return; }
+    if (await guard()) replace(view, destination);
   };
-
+  const navClick = (view: Route) => (event: MouseEvent) => {
+    if (event.ctrlKey || event.metaKey) openTab(view);
+    else void navigate(view);
+  };
   const openChat = (hit: ChatHit) => {
-    if (hit.project_id) setProjectId(hit.project_id);
-    setChatTarget(hit);
-    setRoute('aiChat');
+    replace('aiChat', undefined, hit.project_id ?? projectId, hit);
     setNavigation(false);
   };
   useWorkspaceKey('k', () => void navigate('search'));
+  useWorkspaceKey('t', () => openTab());
+  useWorkspaceKey('w', () => void closeTab(active), tabs.length > 1);
   const activate = async (id: string) => {
     if (id === projectId || !await guard()) return;
-    setChatTarget(undefined);
-    setProjectId(id);
-    setRecordId(undefined);
-    setNodeId(undefined);
-    if (route === 'mcp' || route === 'settings') setRoute('dashboard');
+    replace(route === 'mcp' || route === 'settings' ? 'dashboard' : route, undefined, id);
   };
   const addProject = async () => {
     if (choosing || !await guard()) return;
@@ -189,14 +201,12 @@ function Workspace({ dark, settings, setSettings }: {
       const result = await dispatch('choose_project', {});
       if (!result) return;
       setProjects((previous) => [...previous.filter((item) => item.id !== result.id), result]);
-      setProjectId(result.id);
-      setRecordId(undefined);
-      setNodeId(undefined);
+      replace(route, undefined, result.id);
       setNavigation(false);
     } catch (reason) { notice(errorMessage(reason), true); } finally { setChoosing(false); }
   };
   const indexProject = async () => {
-    if (!projectId || isIndexing) return;
+    if (!projectId || isIndexing(projectId)) return;
     const id = projectId;
     setIndexing((previous) => [...previous, id]);
     setIndexError((previous) => ({ ...previous, [id]: '' }));
@@ -221,14 +231,19 @@ function Workspace({ dark, settings, setSettings }: {
     } catch (reason) { notice(errorMessage(reason), true); }
   };
   const restoreApp = async () => {
-    setRecordId(undefined);
-    setNodeId(undefined);
+    select(active.id);
+    setTabs([{ id: active.id, route: 'settings', session: new TabSession() }]);
     setIndexData({});
     setDataVersion((value) => value + 1);
     await refreshProjects();
   };
   const activeMenu = menus.find((menu) => menuKind(menu) === route);
-  useEffect(() => { if (!loading && isMenuRoute(route) && !activeMenu) setRoute('documents'); }, [activeMenu, loading, route]);
+  useEffect(() => {
+    if (loading) return;
+    const missing = (tab: WorkspaceTab) => isMenuRoute(tab.route) && !menus.some(menu => menuKind(menu) === tab.route);
+    if (tabs.some(missing)) setTabs(previous => previous.map(tab => missing(tab)
+      ? { id: tab.id, projectId: tab.projectId, route: 'documents', session: new TabSession() } : tab));
+  }, [loading, menus, setTabs, tabs]);
   const reloadMenus = async () => {
     const saved = await dispatch('get_settings', {});
     setSettings({ ...settings, ...saved, custom_menus: saved.custom_menus ?? [] });
@@ -243,11 +258,10 @@ function Workspace({ dark, settings, setSettings }: {
   };
   const deleteMenu = async (menu: CustomMenu) => {
     if (!await confirm({ title: t('menuDeleteConfirm'), description: `${menu.name} · ${t('menuDeleteHint')}`, action: t('delete'), danger: true })) return;
-    if (!await guard()) return;
+    if (!await guard(tabs.filter(tab => tab.route === menuKind(menu)))) return;
     try {
       await dispatch('delete_menu', { id: menu.id });
       await reloadMenus();
-      setRoute('documents');
       notice(t('deleted'));
     } catch (reason) { notice(errorMessage(reason), true); }
   };
@@ -257,7 +271,8 @@ function Workspace({ dark, settings, setSettings }: {
     syncAgentChanges.current = async () => {
       const records = await dispatch('list_projects', {});
       setProjects(records);
-      if (projectId && !records.some((item) => item.id === projectId)) setProjectId(undefined);
+      setTabs(previous => previous.map(tab => tab.projectId && !records.some(item => item.id === tab.projectId)
+        ? { id: tab.id, route: tab.route, session: new TabSession() } : tab));
       await reloadMenus();
     };
   });
@@ -288,19 +303,53 @@ function Workspace({ dark, settings, setSettings }: {
   };
   const removeProject = async () => {
     if (!project || !await confirm({ title: t('projectRemoveConfirm'), description: `${project.name} · ${t('projectRemoveHint')}`, action: t('delete'), danger: true })) return;
+    if (!await guard(tabs.filter(tab => tab.projectId === projectId))) return;
     try {
       clearChatJobs(project.id);
       await dispatch('delete_project', { project_id: project.id });
-      dirty.current = false;
-      setRecordId(undefined);
-      setNodeId(undefined);
       await refreshProjects();
       notice(t('deleted'));
     } catch (reason) { notice(errorMessage(reason), true); }
   };
-  const liveKey = `${dataVersion}:${projectId ?? 'local'}`;
   const shortcut = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
   const displayError = /__TAURI|reading ['"]invoke|undefined is not an object/i.test(error) ? t('desktopOnly') : error;
+
+  function renderTab(tab: WorkspaceTab) {
+    const { route, destination, projectId } = tab;
+    const project = projects.find(item => item.id === projectId);
+    const liveKey = `${projectId ?? 'local'}:${route}:${destination ?? ''}`;
+    if (loading && !projects.length) return <Loading />;
+    const openDocument = (id: string) => void navigate('documents', id);
+    const openSettings = () => void navigate('settings');
+    if (route === 'settings') return <Settings updates={updates} settings={settings} onSettings={setSettings}
+      guardRestore={() => guard(tabs)} onRestore={restoreApp} />;
+    if (route === 'search') return <Search key={liveKey} focusKey={searchFocus} projectId={project?.id ?? ''}
+      openChat={openChat} openDocument={openDocument} openGraph={id => void navigate('graph', id)} openSettings={openSettings} />;
+    if (route === 'aiChat') return <AiChat key={project?.id} target={tab.chatTarget} project={project} settings={openSettings} />;
+    if (route === 'mcp') return <Mcp projects={projects} />;
+    if (!project) return <div className="no-project-view">
+      {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={activate} />}
+      <ErrorText error={displayError} onRetry={() => void refreshProjects()} />
+    </div>;
+
+    const index = indexData[project.id];
+    const busy = isIndexing(project.id);
+    if (route === 'dashboard') return <Dashboard key={`${liveKey}:${dataVersion}`} project={project} index={index}
+      indexing={busy} indexError={indexError[project.id] ?? ''} runIndex={indexProject} controlIndex={controlIndex}
+      onImport={() => { setDataVersion(value => value + 1); void trackIndex(project.id); }}
+      openDocument={openDocument} openDecision={id => void navigate('decision', id)}
+      openGraph={() => void navigate('graph')} openDocuments={() => void navigate('documents')} />;
+    if (route === 'documents' || route === 'wiki' || isMenuRoute(route)) return <Documents key={liveKey} projectId={project.id}
+      wiki={route === 'wiki'} menu={menus.find(menu => menuKind(menu) === route)} openId={destination} />;
+    if (route === 'graph') return <Suspense fallback={<Loading />}>
+      <GraphView key={liveKey} projectId={project.id} startNode={destination} indexProject={indexProject} isIndexing={busy}
+        dark={dark} indexRevision={index?.updated_at ?? index?.indexed_at} openDocument={id => openTab('documents', id)}
+        onImport={() => void trackIndex(project.id)} />
+    </Suspense>;
+    if (route === 'rule' || route === 'prompt') return <LibraryEntries key={liveKey} projectId={project.id} kind={route} openId={destination} />;
+    if (isEntryRoute(route)) return <Entries key={liveKey} projectId={project.id} kind={route} openId={destination}
+      openRelated={(target, id) => void navigate(target, id)} />;
+  }
 
   return <ChangesContext.Provider value={changes}><ActionsContext.Provider value={actions}>
     <div className="app-shell">
@@ -311,7 +360,7 @@ function Workspace({ dark, settings, setSettings }: {
         <nav className="nav-scroll">
           {navGroups.map((group) => <Fragment key={group.name}>
             <div className="nav-group"><h2>{t(group.name)}</h2>
-              {group.routes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
+              {group.routes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={navClick(item)} />)}
             </div>
             {group.name === 'workspace' && (
               <div className="nav-group">
@@ -320,7 +369,7 @@ function Workspace({ dark, settings, setSettings }: {
                 {menus.map((menu) => {
                   const Icon = customIcons[menu.icon] ?? customIcons.folder;
                   const kind = menuKind(menu);
-                  return <button className="nav-item" key={menu.id} aria-current={route === kind ? 'page' : undefined} onClick={() => void navigate(kind)}><Icon size={16} strokeWidth={1.8} /><span>{menu.name}</span></button>;
+                  return <button className="nav-item" key={menu.id} aria-current={route === kind ? 'page' : undefined} onClick={navClick(kind)}><Icon size={16} strokeWidth={1.8} /><span>{menu.name}</span></button>;
                 })}
               </div>
             )}
@@ -328,7 +377,7 @@ function Workspace({ dark, settings, setSettings }: {
         </nav>
         <div className="nav-footer">
           {updates.available && route !== 'settings' && <button className="button primary" onClick={() => void navigate('settings')}>{t('updateAvailable')} · v{updates.available}</button>}
-          {footerRoutes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={() => void navigate(item)} />)}
+          {footerRoutes.map((item) => <NavItem route={item} selected={route === item} key={item} navigate={navClick(item)} />)}
           <div className="local-indicator" title={t('localHint')}><i />{t('local')}</div>
         </div>
       </aside>
@@ -346,26 +395,16 @@ function Workspace({ dark, settings, setSettings }: {
             <button className="icon-button help-button" title={t('shortcuts')} aria-label={t('shortcuts')} onClick={() => setShortcuts(true)}><CircleHelp size={17} /></button>
           </div>
         </header>
-        <div className="view-root">
-          {route === 'settings' ? <Settings updates={updates} settings={settings} onSettings={setSettings} onRestore={restoreApp} />
-            : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project?.id ?? ''} openChat={openChat} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
-            : route === 'aiChat' ? <AiChat key={project?.id} target={chatTarget} project={project} settings={() => void navigate('settings')} />
-            : route === 'mcp' ? <Mcp projects={projects} />
-              : !project ? <div className="no-project-view">
-                {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={(id) => void activate(id)} />}
-                <ErrorText error={displayError} onRetry={() => void refreshProjects()} />
-              </div>
-                : route === 'dashboard' ? <Dashboard key={liveKey} project={project} index={currentIndex} indexing={isIndexing} indexError={activeIndexError} onImport={() => { setDataVersion((value) => value + 1); void trackIndex(project.id); }}
-                  runIndex={() => void indexProject()} controlIndex={controlIndex} openDocument={(id) => void navigate('documents', id)} openDecision={(id) => void navigate('decision', id)} openGraph={() => void navigate('graph')} openDocuments={() => void navigate('documents')} />
-                  : route === 'documents' || route === 'wiki' || isMenuRoute(route) ? <Documents key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} wiki={route === 'wiki'} menu={activeMenu} openId={recordId} />
-                      : route === 'graph' ? <Suspense fallback={<Loading />}><GraphView key={`${liveKey}:${nodeId ?? ''}`} projectId={project.id} startNode={nodeId} indexProject={() => void indexProject()} isIndexing={isIndexing} dark={dark} indexRevision={currentIndex?.updated_at ?? currentIndex?.indexed_at} openDocument={(id) => void navigate('documents', id)} onImport={() => void trackIndex(project.id)} /></Suspense>
-                        : (route === 'rule' || route === 'prompt') ? <LibraryEntries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />
-                        : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} openRelated={(target, id) => void navigate(target, id)} />}
+        <WorkspaceTabs tabs={tabs} activeId={active.id} limit={limit} select={select} close={closeTab} add={() => openTab()} />
+        <div className="workspace-panels">
+          {tabs.map(tab => <TabPanel key={tab.id} tab={tab} active={active.id === tab.id} update={update}>
+            {renderTab(tab)}
+          </TabPanel>)}
         </div>
       </div>
       {updates.phase === 'installing' && <UpdateProgress />}
       {shortcuts && <Modal title={t('shortcuts')} onClose={() => setShortcuts(false)}>
-        {([['K', 'keyboardSearch'], ['N', 'keyboardNew'], ['S', 'keyboardSave']] as const).map(([key, label]) =>
+        {workspaceShortcuts.map(([key, label]) =>
           <div className="setting-row" key={key}><span>{t(label)}</span><span className="key-combo"><kbd>{shortcut}</kbd><kbd>{key}</kbd></span></div>)}
       </Modal>}
       {renaming && project && <ProjectName project={project} onSave={renameProject} onClose={() => setRenaming(false)} />}
@@ -380,7 +419,7 @@ function Workspace({ dark, settings, setSettings }: {
   </ActionsContext.Provider></ChangesContext.Provider>;
 }
 
-function NavItem({ route, selected, navigate }: { route: StaticRoute; selected: boolean; navigate: () => void }) {
+function NavItem({ route, selected, navigate }: { route: StaticRoute; selected: boolean; navigate: (event: MouseEvent) => void }) {
   const { t } = useLanguage();
   const Icon = icons[route];
   return <button className="nav-item" aria-current={selected ? 'page' : undefined} onClick={navigate}><Icon size={16} strokeWidth={1.8} /><span>{t(route)}</span></button>;

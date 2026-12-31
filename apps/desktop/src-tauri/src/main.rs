@@ -46,17 +46,27 @@ async fn dispatch(
         "ai_limits" => ai::limits(&args).await,
         "ai_models" => ai::models(&args).await,
         "ai_attach_file" => {
-            let Some(file) = app.dialog().file().blocking_pick_file() else {
+            let Some(files) = app.dialog().file().blocking_pick_files() else {
                 return Ok(Value::Null);
             };
-            let path = file.into_path().map_err(|e| e.to_string())?;
-            let allow_image = args["provider"] == "codex";
-            tokio::task::spawn_blocking(move || {
-                knowledge_host::chat::attachment(&path, allow_image)
+            let paths = files
+                .into_iter()
+                .map(|file| file.into_path())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            let selected = tokio::task::spawn_blocking(move || {
+                let mut results = Vec::new();
+                for path in paths {
+                    match knowledge_host::chat::attachments(&path) {
+                        Ok(files) => results.extend(files),
+                        Err(err) => results.push(json!({"error":format!("{err:#}")})),
+                    }
+                }
+                results
             })
             .await
-            .map_err(|_| "aiFailed")?
-            .map_err(|e| e.to_string())
+            .map_err(|_| "aiFailed")?;
+            Ok(Value::Array(selected))
         }
         "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({

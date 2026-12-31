@@ -1,3 +1,4 @@
+import { useTabSession } from '../tabSession';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dispatch, errorMessage, type Entry, type EntryKind } from '../api';
 import { ErrorText, Loading, Markdown, useActions, useDirty, useExternalChanges, useResource } from '../components/ui';
@@ -39,6 +40,8 @@ function Library({ projectId, kind, openId }: Props) {
   const prompt = kind === 'prompt';
   const categoryLabel = useRuleCategoryLabel();
   const [selected, setSelected] = useState(openId ?? '');
+  const session = useTabSession();
+  useEffect(() => { session?.remember({ record: selected && selected !== 'new' ? selected : undefined }); }, [selected, session]);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [destination, setDestination] = useState('');

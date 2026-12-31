@@ -1,3 +1,4 @@
+import { useTabSession } from '../tabSession';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import cytoscape, { type Core, type StylesheetStyle } from 'cytoscape';
 import { Crosshair, Focus, GitBranch, Maximize, Minimize, Minus, Plus, ScanSearch, Shuffle, Upload, Waypoints } from 'lucide-react';
@@ -20,20 +21,25 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   const { t, known } = useLanguage();
   const { notice } = useActions();
   const l = useRetrievalLanguage();
-  const [view, setView] = useState<'code' | 'documents' | 'concepts' | 'vectors'>('code');
-  const [suggest, setSuggest] = useState(false);
-  const [isolated, setIsolated] = useState(false);
+  const session = useTabSession();
+  const saved = session?.snapshot.graph;
+  const [view, setView] = useState(saved?.view ?? 'code');
+  const [suggest, setSuggest] = useState(saved?.suggest ?? false);
+  const [isolated, setIsolated] = useState(saved?.isolated ?? false);
   const [editingConcepts, setEditingConcepts] = useState<string>();
   const [importing, setImporting] = useState(false);
-  const [search, setSearch] = useState('');
-  const [query, setQuery] = useState('');
-  const [center, setCenter] = useState(startNode);
-  const [depth, setDepth] = useState(2);
-  const [scope, setScope] = useState('');
-  const [edgeKind, setEdgeKind] = useState('');
+  const [search, setSearch] = useState(saved?.search ?? '');
+  const [query, setQuery] = useState(saved?.query ?? '');
+  const [center, setCenter] = useState(saved ? saved.center : startNode);
+  const [depth, setDepth] = useState(saved?.depth ?? 2);
+  const [scope, setScope] = useState(saved?.scope ?? '');
+  const [edgeKind, setEdgeKind] = useState(saved?.edgeKind ?? '');
   const [source, setSource] = useState<{ path: string; line?: number }>();
-  const [expanded, setExpanded] = useState(false);
-  const [selected, setSelected] = useState<GraphNode>();
+  const [expanded, setExpanded] = useState(saved?.expanded ?? false);
+  const [selectedId, setSelectedId] = useState(saved?.selected);
+  useEffect(() => {
+    session?.remember({ graph: { view, suggest, isolated, expanded, search, query, center, depth, scope, edgeKind, selected: selectedId } });
+  }, [session, view, suggest, isolated, expanded, search, query, center, depth, scope, edgeKind, selectedId]);
   const [affected, setAffected] = useState<GraphNode[]>();
   const [impactError, setImpactError] = useState('');
   const [impactBusy, setImpactBusy] = useState(false);
@@ -55,9 +61,10 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
     return (graph.value?.edges ?? []).filter((edge) => ids.has(edge.source) && ids.has(edge.target) && (!edgeKind || edgeKind === edge.kind));
   }, [edgeKind, graph.value, nodes]);
 
+  const selected = nodes.find(node => node.id === selectedId);
   const choose = useCallback((node?: GraphNode) => {
     impactRun.current += 1;
-    setSelected(node);
+    setSelectedId(node?.id);
     setAffected(undefined);
     setImpactError('');
     setImpactBusy(false);
@@ -65,12 +72,15 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   useEffect(() => {
     const container = graphNode.current;
     if (!container || !nodes.length) return;
+    const camera = session?.snapshot.viewport;
+    const restore = camera && nodes.length === Object.keys(camera.positions).length &&
+      nodes.every(node => Object.hasOwn(camera.positions, node.id));
     const instance = cytoscape({
       container,
       minZoom: 0.08,
       maxZoom: 3.5,
       selectionType: 'single',
-      layout,
+      layout: restore ? { name: 'preset', positions: camera.positions, fit: false, pan: camera.pan, zoom: camera.zoom } : layout,
       elements: [
         ...nodes.map((node) => ({ group: 'nodes' as const, data: { ...node, color: kindColor(node.kind) } })),
         ...edges.map((edge, index) => ({ group: 'edges' as const, data: { ...edge, id: `edge-${index}` } })),
@@ -87,12 +97,20 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
       ] satisfies StylesheetStyle[],
     });
     cy.current = instance;
+    const positions = () => Object.fromEntries(instance.nodes().map(node => [node.id(), { ...node.position() }]));
+    let placed = positions();
+    const saveViewport = () => {
+      session?.remember({ viewport: { zoom: instance.zoom(), pan: { ...instance.pan() }, positions: placed } });
+    };
+    saveViewport();
+    instance.on('viewport', saveViewport);
+    instance.on('dragfree layoutstop', () => { placed = positions(); saveViewport(); });
     instance.on('tap', 'node', (event) => choose(event.target.data() as GraphNode));
     instance.on('tap', (event) => { if (event.target === instance) choose(); });
     const observer = new ResizeObserver(() => instance.resize());
     observer.observe(container);
-    return () => { observer.disconnect(); instance.destroy(); cy.current = undefined; };
-  }, [choose, dark, edges, graph.value?.suggestions, nodes, suggest, view]);
+    return () => { observer.disconnect(); instance.off('viewport', saveViewport); instance.destroy(); cy.current = undefined; };
+  }, [choose, dark, edges, graph.value?.suggestions, nodes, session, suggest, view]);
 
   useEffect(() => {
     const instance = cy.current;
@@ -103,7 +121,7 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   }, [affected, selected, nodes, edges, dark]);
 
   const analyze = async (node: GraphNode) => {
-    if (!selected) setSelected(node);
+    if (!selected) setSelectedId(node?.id);
     const run = ++impactRun.current;
     setImpactError('');
     setImpactBusy(true);
@@ -154,7 +172,7 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
       </div></header>
     <div className="segmented" role="group" aria-label={l('그래프 보기', 'Graph view')}>
       {(['code', 'documents', 'concepts', 'vectors'] as const).map((item) => <button key={item} aria-pressed={view === item}
-        onClick={() => { if (view !== item) { graph.clear(); reset(); setView(item); } }}>
+        onClick={() => { if (view !== item) { graph.clear(); reset(); setDepth(value => Math.min(value, item === 'concepts' ? 2 : item === 'documents' ? 3 : 4)); setView(item); } }}>
         {{ code: l('코드', 'Code'), documents: l('문서 관계', 'Document links'), concepts: l('개념', 'Concepts'), vectors: l('벡터', 'Vectors') }[item]}
       </button>)}
     </div>

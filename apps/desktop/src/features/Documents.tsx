@@ -1,3 +1,4 @@
+import { useTabSession } from '../tabSession';
 import { useCallback, useContext, useDeferredValue, useEffect, useId, useRef, useState } from 'react';
 import { ArchiveRestore, ChevronDown, FileText, History, Link2, ListFilter, PanelRight, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { diffLines } from 'diff';
@@ -56,6 +57,10 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
   const [tagFilter, setTagFilter] = useState('');
   const [skipId, setSkipId] = useState<string>();
   const [selection, setSelection] = useState<string | null>(openId ?? null);
+  const session = useTabSession();
+  useEffect(() => {
+    session?.remember({ record: selection && selection !== 'new' && folder !== 'trash' ? selection : undefined });
+  }, [session, selection, folder]);
   const [mobileEditor, setMobileEditor] = useState(Boolean(openId));
   const [details, setDetails] = useState(() => window.innerWidth > 1040 || (window.innerWidth > 750 && window.innerWidth <= 900));
   const [width, setWidth] = useState(280);
@@ -195,7 +200,7 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
   updated: (document: KnowledgeDocument) => void; removed: () => void;
 }) {
   const { t, known, date } = useLanguage();
-  const { notice, confirm } = useActions();
+  const { notice, confirm, reportDocument } = useActions();
   const text = useKnowledgeLanguage();
   const [relation, setRelation] = useState<Relation>('related');
   const [template, setTemplate] = useState('');
@@ -226,6 +231,12 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
       setDraft(toDraft(document.value));
     }
   }, [document.value]);
+  const tabTitle = current?.title || (id === 'new' ? t('newDocument') : undefined);
+  useEffect(() => {
+    if (!reportDocument) return;
+    reportDocument(trash || id === 'new' ? undefined : id, tabTitle);
+    return () => reportDocument();
+  }, [id, reportDocument, tabTitle, trash]);
   useEffect(() => { setChanges(dirty || sectionDirty); }, [dirty, sectionDirty, setChanges]);
   useEffect(() => { if (id === 'new') title.current?.focus(); }, [id]);
 

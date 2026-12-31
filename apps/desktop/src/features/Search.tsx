@@ -60,7 +60,7 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
       query, project_ids: selectedProjects, include_general: includeGeneral, offset, limit,
       regex: exact && regex, case_sensitive: exact && matchCase,
     });
-    return hits.map(hit => ({ id: hit.id + ':' + hit.turn, hit }));
+    return hits.map(hit => ({ id: `chat:${hit.id}:${hit.turn}`, hit }));
   }, [query, selectedProjects, includeGeneral, exact, regex, matchCase]);
   const chatResults = usePages(searchChats);
   const matches = chatResults.value;
@@ -70,8 +70,10 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
   useEffect(() => { inputRef.current?.focus(); }, [focusKey]);
   const rows = chatsOnly ? [] : results.value?.hits ?? [];
   const previewChats = !chatsOnly && rows.length > 0 && !exact;
+  const visibleChats = previewChats ? matches.slice(0, 3) : matches;
+  const selectedChat = visibleChats.find(({ id }) => id === selection)?.hit;
   const searchId = rows.find((row) => row.search_id)?.search_id;
-  const current = rows.find((row) => keyFor(row) === selection) ?? rows[0];
+  const current = selectedChat ? undefined : rows.find((row) => keyFor(row) === selection) ?? rows[0];
   const missingModel = !chatsOnly && !exact && embedding.value?.ready === false && mode === 'semantic';
 
   const begin = () => {
@@ -88,9 +90,10 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
   };
   const changeMode = (next: SearchMode) => {
     setChatsOnly(false);
-    if (mode === next) return;
+    if (!chatsOnly && mode === next) return;
     setSelection('');
     setMobileDetail(false);
+    if (mode === next) return;
     results.setValue(undefined);
     setMode(next);
   };
@@ -133,7 +136,7 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
         report={{ ...report, requested_mode: results.value!.requested_mode }} />)}
     </div>}
     {!query ? <Empty icon={SearchIcon} title={t('searchPrompt')} description={chatsOnly ? l('저장된 질문과 답변을 검색하세요.', 'Search saved questions and answers.') : t('searchHint')} />
-      : <section className={`search-result-grid ${chatsOnly || (matches.length && !rows.length) ? 'chats-only' : ''} ${mobileDetail ? 'mobile-result' : ''}`}>
+      : <section className={`search-result-grid ${chatsOnly && !matches.length ? 'chats-only' : ''} ${mobileDetail && (selectedChat || current) ? 'mobile-result' : ''}`}>
         <div className="search-results">
           {chatResults.loading && !matches.length && <Loading />}
           <ErrorText error={chatResults.error} onRetry={chatResults.refresh} />
@@ -142,12 +145,13 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
               {!previewChats ? <span className="chip neutral">{matches.length}{chatResults.more && '+'}</span>
                 : <button className="text-button" onClick={showChats}>{l('대화만 보기', 'Chats only')} ({matches.length}{chatResults.more && '+'})</button>}
             </div>
-            {matches.slice(0, previewChats ? 3 : matches.length).map(({ id, hit }) =>
-              <button key={id} className="record-row search-row" onClick={() => openChat(hit)}>
+            {visibleChats.map(({ id, hit }) =>
+              <button key={id} className="record-row search-row" aria-current={selection === id ? 'true' : undefined}
+                onClick={() => { setSelection(id); setMobileDetail(true); }}>
                 <MessagesSquare size={18} className="record-icon" />
                 <span className="record-row-content">
                   <strong><Highlight value={hit.title} query={query} /></strong>
-                  <small>{hit.project_id ? projects.value?.find(p => p.id === hit.project_id)?.name : t('aiGeneral')} · {providers[hit.provider]} · {hit.field === 'answer' ? l('답변', 'Answer') : l('질문', 'Question')}</small>
+                  <small>{hit.project_id ? projects.value?.find(p => p.id === hit.project_id)?.name : t('aiGeneral')} · {providers[hit.provider]} · {hit.field === 'answer' ? l('답변', 'Answer') : hit.field === 'title' ? l('제목', 'Title') : l('질문', 'Question')}</small>
                   <small><Highlight value={hit.snippet} query={query} /></small>
                 </span>
               </button>)}
@@ -169,8 +173,9 @@ export function Search({ projectId, focusKey, openChat, openDocument, openGraph,
             </button>)}
           </>}
         </div>
-        {!chatsOnly && (!matches.length || rows.length > 0) && (current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
-          : <Empty icon={FileText} title={t('searchDetail')} />)}
+        {selectedChat ? <ChatResultDetail key={selectedChat.id} hit={selectedChat} query={query} openChat={openChat} back={() => setMobileDetail(false)} />
+          : current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
+          : (!chatsOnly || matches.length > 0) && <Empty icon={matches.length ? MessagesSquare : FileText} title={t('searchDetail')} />}
       </section>}
     {!chatsOnly && !exact && !results.loading && !!results.value?.graph?.related.length && <RelatedDocuments graph={results.value.graph}
       projectId={projectId} activeProject={projectId} hits={rows} openDocument={openDocument} />}
@@ -240,6 +245,33 @@ function DiagnosticsRow({ report, name }: { report: { requested_mode: string; ac
     {report.diagnostics?.code_index_error && <> · {l('코드 색인 검색 오류', 'Code index search failed')}</>}
     {report.diagnostics?.vector_review && <> · {l('벡터 검색 기준 도달', 'Vector review threshold reached')}</>}
     {!!report.expanded_terms?.length && <> · {l('확장', 'Expanded')} {report.expanded_terms.join(', ')}</>}</p>;
+}
+
+function ChatResultDetail({ hit, query, openChat, back }: {
+  hit: ChatHit; query: string; openChat: (hit: ChatHit) => void; back: () => void;
+}) {
+  const { t } = useLanguage();
+  const l = useRetrievalLanguage();
+  const { id, project_id, provider } = hit;
+  const read = useCallback(() => dispatch('get_ai_chat', { id, project_id, provider }), [id, project_id, provider]);
+  const chat = useResource(read);
+  const turn = chat.value?.[hit.turn];
+  return <article key={hit.turn} className="result-detail">
+    <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
+    <header className="list-heading">
+      <div className="document-kicker"><MessagesSquare size={16} />{t('aiHistory')}</div>
+      <button className="button secondary compact" onClick={() => openChat(hit)}>{l('상세', 'Details')}</button>
+    </header>
+    <h2><Highlight value={hit.title} query={query} /></h2>
+    {chat.loading && <Loading />}
+    <ErrorText error={chat.error} onRetry={chat.refresh} />
+    {chat.value && !turn && <p className="muted">{l('해당 문답을 찾을 수 없습니다.', 'This exchange could not be found.')}</p>}
+    {turn && <>
+      <div className="ai-question"><p><Highlight value={turn.question} query={query} /></p></div>
+      <strong className="ai-byline">{providers[provider]}</strong>
+      <Markdown body={turn.answer} />
+    </>}
+  </article>;
 }
 
 function ResultDetail({ projectId, activeProject, row, query, openDocument, openGraph, back }: {
