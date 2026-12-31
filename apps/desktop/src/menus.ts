@@ -1,11 +1,15 @@
 import { createContext } from 'react';
 
-export const fieldTypes = ['text', 'number', 'date', 'select', 'checkbox'] as const;
+export const fieldTypes = ['text', 'number', 'date', 'select', 'checkbox', 'barcode'] as const;
 export type FieldType = typeof fieldTypes[number];
-export type MenuField = { name: string; type: FieldType; options?: string[] };
+// The name is the stable key for front matter, HTML bindings and tools.
+export type MenuField = { name: string; label?: string; type: FieldType; options?: string[] };
 export const menuIcons = ['folder', 'users', 'bug', 'lightbulb', 'star', 'calendar', 'package', 'flag'] as const;
 export type MenuIcon = typeof menuIcons[number];
-export type CustomMenu = { id: string; name: string; icon: MenuIcon; fields: MenuField[]; template: string };
+export const menuLayouts = ['list', 'table', 'cards', 'progress'] as const;
+export type MenuLayout = typeof menuLayouts[number];
+export type MenuTool = { label: string; packages: string[]; code: string };
+export type CustomMenu = { tool?: MenuTool | null; id: string; layout?: MenuLayout; html?: string; name: string; icon: MenuIcon; fields: MenuField[]; template: string };
 export type MenuRoute = `menu:${string}`;
 
 export const MenusContext = createContext<CustomMenu[]>([]);
@@ -19,11 +23,28 @@ export function isMenuRoute(value: string): value is MenuRoute {
   return value.startsWith('menu:');
 }
 
+export function readTool(value: unknown): MenuTool | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { label, packages, code } = value as Partial<MenuTool>;
+  if (typeof label !== 'string' || !label.trim() || label.length > 80 ||
+      typeof code !== 'string' || !code.trim() || code.length > 16000 ||
+      !Array.isArray(packages) || !packages.length || packages.length > 4) return;
+  const names = new Set<string>();
+  for (const spec of packages) {
+    if (typeof spec !== 'string' || spec.length > 180) return;
+    const name = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)@\d{1,9}\.\d{1,9}\.\d{1,9}$/.exec(spec)?.[1];
+    if (!name || names.has(name)) return;
+    names.add(name);
+  }
+  return { label: label.trim(), packages, code };
+}
+
 // 설정 파일은 백업 복원 등으로 달라질 수 있어 형식이 맞는 메뉴만 사용한다.
 export function readMenus(value: unknown): CustomMenu[] {
   if (!Array.isArray(value)) return [];
   return value.filter((menu): menu is CustomMenu => Boolean(menu) && typeof menu.id === 'string'
-    && typeof menu.name === 'string' && typeof menu.template === 'string' && Array.isArray(menu.fields));
+    && typeof menu.name === 'string' && typeof menu.template === 'string' && Array.isArray(menu.fields)
+    && (menu.tool == null || Boolean(readTool(menu.tool))));
 }
 
 export type Property = [name: string, value: string];

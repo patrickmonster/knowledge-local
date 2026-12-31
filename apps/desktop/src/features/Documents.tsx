@@ -10,7 +10,9 @@ import { DesignMarkdown } from './DesignPreview';
 import { KnowledgeDesk, RecheckPanel, WikiSections } from './DocumentKnowledge';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 import type { DecisionSuggestion, Relation } from './knowledgeApi';
-import { MenusContext, menuBody, menuKind, setProperty, splitBody, type CustomMenu, type MenuField } from '../menus';
+import { MenuEntry, PropertyInput } from './MenuCapture';
+import { MenuRows } from './MenuView';
+import { MenusContext, menuBody, menuKind, setProperty, splitBody, type CustomMenu } from '../menus';
 
 const kinds = ['note', 'overview', 'brief', 'planning', 'architecture', 'specification', 'decision', 'history', 'troubleshooting', 'guide', 'wiki', 'glossary', 'artifact', 'issue', 'memory', 'api', 'database', 'meeting'];
 const statuses = ['draft', 'active', 'deprecated', 'archived'];
@@ -76,10 +78,12 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
   useExternalChanges(() => { documents.refresh(); loadedTags.refresh(); due.refresh(); pendingReviews.refresh(); });
   const shown = documents.value.filter((item) => item.id !== skipId);
   const tags = loadedTags.value?.map((item) => item.tag) ?? [];
-  const editorId = selection ?? (!documents.loading ? shown[0]?.id : undefined);
+  const screen = menu && menu.layout && menu.layout !== 'list';
+  const editorId = selection ?? (!screen && !documents.loading ? shown[0]?.id : undefined);
   useEffect(() => { if (!selection && editorId) setSelection(editorId); }, [editorId, selection]);
   const [changes, setChanges] = useState(false);
-  useDirty(changes);
+  const [captureDirty, setCaptureDirty] = useState(false);
+  useDirty(changes || captureDirty);
   const choose = async (id: string | null, area = '') => {
     if (id === editorId && (id !== 'new' || area === initialArea)) {
       setMobileEditor(true);
@@ -94,7 +98,7 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
   };
   const browse = async (next: Folder) => {
     if (next === folder) return;
-    if (changes && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
+    if ((changes || captureDirty) && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
     setChanges(false);
     setSelection(null);
     setMobileEditor(false);
@@ -123,7 +127,8 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
     group.push(doc);
     groups.set(area, group);
   }
-  return <section className={`records ${mobileEditor ? 'mobile-editor' : ''}`} style={widthStyle}>
+  const showEditor = mobileEditor || (screen && changes);
+  return <section className={`records ${screen ? 'menu-screen' : ''} ${showEditor ? 'mobile-editor' : ''}`} style={widthStyle}>
     <div className="record-list">
       <div className="list-head">
         <div className="list-heading"><div><h1>{menu?.name ?? t(wiki ? 'wiki' : 'documents')}</h1><p>{shown.length.toLocaleString()} {t('matching')}</p></div>
@@ -153,10 +158,15 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
           </select></label>}
       </div>
       <div className="list-body">
+        {menu && folder === 'all' &&
+          <MenuEntry key={menu.id} menu={menu} rows={shown} projectId={projectId} refresh={documents.refresh} dirty={setCaptureDirty} />}
+        {menu && !screen && captureDirty && <p className="config-hint">{text(
+          'Your draft is kept in this tab. Switch back to the entry layout to continue.',
+          '이 탭에 입력한 기록이 남아 있습니다. 이전 화면 구성으로 바꾸면 이어서 작성할 수 있습니다.')}</p>}
         {documents.error && <ErrorText error={documents.error} onRetry={documents.refresh} />}
         {documents.loading && <Loading />}
         {!documents.loading && !documents.error && shown.length === 0 && <p className="list-empty">{t(folder === 'trash' ? 'trashEmpty' : filter || tagFilter ? 'noResults' : 'noDocuments')}</p>}
-        {[...groups].map(([area, rows]) => <div key={area}>
+        {screen ? <MenuRows menu={menu} items={shown} open={id => void choose(id)} /> : [...groups].map(([area, rows]) => <div key={area}>
           {wiki && <div className="knowledge-group">{area || unassigned}{folder !== 'trash' && <button className="text-button" onClick={() => void choose('new', area)}>{text('New article', '글 쓰기')}</button>}</div>}
           {rows.map((document) => <button key={document.id} className="record-row" aria-current={editorId === document.id ? 'true' : undefined} onClick={() => void choose(document.id)}>
           <FileText size={17} className="record-icon" />
@@ -176,9 +186,9 @@ export function Documents({ projectId, wiki = false, menu, openId }: { projectId
       }}
       onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); }}
       onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) resize(event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left); }} />
-    {editorId ? <DocumentEditor key={`${folder}:${editorId}:${editorId === 'new' ? initialArea : ''}`} reviewRevision={reviewRevision} initialArea={initialArea} projectId={projectId} id={editorId} wiki={wiki} menu={menu} trash={folder === 'trash'}
+    {screen && !showEditor ? null : editorId ? <DocumentEditor key={`${folder}:${editorId}:${editorId === 'new' ? initialArea : ''}`} reviewRevision={reviewRevision} initialArea={initialArea} projectId={projectId} id={editorId} wiki={wiki} menu={menu} trash={folder === 'trash'}
       documents={shown} suggestions={suggestions} details={details} toggleDetails={() => setDetails(!details)} setChanges={setChanges}
-      back={() => setMobileEditor(false)} open={(id) => void choose(id)}
+      back={() => screen ? void choose(null) : setMobileEditor(false)} open={(id) => void choose(id)}
       updated={(document) => {
         if (document.similar_decisions) setSuggestions(document.similar_decisions);
         setSelection(document.id);
@@ -226,11 +236,12 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
   const links = useResource(readLinks, id !== 'new' && !trash);
   const dirty = JSON.stringify(draft) !== JSON.stringify(current ? toDraft(current) : { ...newDraft(wiki, menu), area: initialArea });
   useEffect(() => {
-    if (document.value) {
-      setCurrent(document.value);
-      setDraft(toDraft(document.value));
-    }
-  }, [document.value]);
+    // Edits or a save can start while a background read is in flight.
+    const incoming = document.value;
+    if (!incoming || dirty || sectionDirty || pending || (current && incoming.revision <= current.revision)) return;
+    setCurrent(incoming);
+    setDraft(toDraft(incoming));
+  }, [document.value, current, dirty, sectionDirty, pending]);
   const tabTitle = current?.title || (id === 'new' ? t('newDocument') : undefined);
   useEffect(() => {
     if (!reportDocument) return;
@@ -321,9 +332,17 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
     } catch (reason) { setError(errorMessage(reason)); } finally { setPending(false); }
   };
   const reload = async () => {
+    if (pending) return;
     if (dirty && !await confirm({ title: t('dirty'), action: t('discard'), danger: true })) return;
-    setError('');
-    document.refresh();
+    setPending(true);
+    try {
+      const latest = await read();
+      setCurrent(latest);
+      setDraft(toDraft(latest));
+      setError('');
+      if (!trash) links.refresh();
+    } catch (reason) { notice(errorMessage(reason), true); }
+    finally { setPending(false); }
   };
   const updateLink = async (targetId: string, remove = false) => {
     if (!targetId || pending) return;
@@ -388,7 +407,7 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
           {current && <p className="document-date">{t('updated')} {date(current.updated_at)}{dirty && <span className="dirty-dot" title={t('dirty')} />}</p>}
           {trash || mode === 'preview' ? <>
             {parts.properties.length > 0 && <dl className="properties">{parts.properties.map(([name, value], index) =>
-              <div key={index}><dt>{name}</dt><dd>{value || '—'}</dd></div>)}</dl>}
+              <div key={index}><dt>{itemMenu?.fields.find(field => field.name === name)?.label ?? name}</dt><dd>{value || '—'}</dd></div>)}</dl>}
             {current?.kind === 'wiki' && !trash && !dirty ? <WikiSections key={current.revision} projectId={projectId} document={current} onDirty={setSectionDirty}
               onSave={(saved) => { setCurrent(saved); setDraft(toDraft(saved)); updated(saved); links.refresh(); }} reload={() => void reload()} />
               : <DesignMarkdown body={parts.content} projectId={projectId} />}
@@ -459,17 +478,6 @@ function DocumentEditor({ projectId, id, wiki, menu, initialArea, reviewRevision
       notice(t('restored'));
     }} dirty={dirty || sectionDirty} />}
   </div>;
-}
-
-function PropertyInput({ field, value, disabled, onChange }: {
-  field: MenuField; value: string; disabled: boolean; onChange: (value: string) => void;
-}) {
-  if (field.type === 'checkbox') return <label className="field check-field"><input type="checkbox" checked={value === 'true'} disabled={disabled} onChange={(event) => onChange(String(event.target.checked))} /><span>{field.name}</span></label>;
-  return <label className="field"><span>{field.name}</span>
-    {field.type === 'select' ? <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)}>
-      {[...new Set(['', ...(field.options ?? []), value])].map((option) => <option value={option} key={option}>{option || '—'}</option>)}
-    </select> : <input type={field.type} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} />}
-  </label>;
 }
 
 function RelatedList({ heading, rows, open, remove, removable, disabled }: {

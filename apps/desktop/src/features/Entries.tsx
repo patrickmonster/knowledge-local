@@ -7,6 +7,7 @@ import { useLanguage } from '../i18n';
 import { ProjectReferences, TaskProjects } from './TaskProjects';
 import { useTabSession } from '../tabSession';
 import { TodoBoard } from './workflow/TodoBoard';
+import { RequestSuggestions } from './RequestSuggestions';
 import { icons } from '../navigation';
 import { IssueConversation, TaskActions, TaskCleanup, TaskTodoSelect, type TodoView, WorkflowFields, lines, todoStatuses, useWorkflowLanguage } from './workflow/Workflow';
 
@@ -57,6 +58,11 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
     [item.title, item.body, w(item.status), String(item.metadata?.category ?? ''), String(item.metadata?.tags ?? ''), String(item.metadata?.resolution_note ?? '')]
       .some((text) => text?.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())));
   const selected = selection ?? (todo ? undefined : shown[0]?.id);
+  const trackEdits = useCallback((dirty: boolean) => {
+    // Pin the implicit first result before filtering can replace its editor.
+    if (dirty && selected) setSelection(selected);
+    setChanges(dirty);
+  }, [selected]);
   const listed = entries.value?.find((item) => item.id === selected);
   // 품질 보고서에서 목록 범위 밖의 기술 결정을 열 수 있다.
   const needsDirect = Boolean(selected && selected !== 'new' && !listed && (kind === 'todo' || selected === openId));
@@ -107,6 +113,8 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
         {kind === 'task' && <TaskCleanup projectId={projectId} refresh={entries.refresh} />}
       </div>
       <div className="list-body">
+        {kind === 'skill' && <RequestSuggestions projectId={projectId} kind="skill" entries={entries.value}
+          added={item => entries.setValue(previous => [...(previous ?? []), item])} />}
         {entries.error && <ErrorText error={entries.error} onRetry={entries.refresh} />}
         {entries.loading && <Loading />}
         {!entries.loading && !entries.error && !shown.length && <p className="list-empty">{t(filter ? 'noResults' : 'noEntries')}</p>}
@@ -118,7 +126,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
     </div>
     {todo && mobileEditor && <button className="todo-scrim" aria-label={t('close')} onClick={back} />}
     {selected === 'new' || current ? <EntryEditor key={selected} initialStatus={todo ? newStatus : undefined} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
-      onDirty={setChanges} back={back} onChange={(item) => {
+      onDirty={trackEdits} back={back} onChange={(item) => {
         entries.setValue((previous) => [item, ...(previous ?? []).filter((entry) => entry.id !== item.id)]);
         setSelection(item.id);
         if (kind === "todo") entries.refresh();

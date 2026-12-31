@@ -226,6 +226,44 @@ test('프로젝트 등록부터 문서 검색과 복원까지 연결한다', asy
   await expect(page.getByRole('heading', { name: '로컬 지식 메모' })).toBeVisible();
 });
 
+test('외부 갱신 응답보다 먼저 편집하면 초안과 기준 버전을 유지하고 명시적으로 다시 읽는다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '새 문서', exact: true }).first().click();
+  await page.getByRole('textbox', { name: '제목', exact: true }).fill('첫 문서');
+  const save = page.getByRole('button', { name: '저장', exact: true });
+  await save.click();
+  await page.getByRole('button', { name: '편집', exact: true }).click();
+  await page.evaluate(() => {
+    const local = window as unknown as {
+      reply?: () => void;
+      __TAURI_INTERNALS__: { invoke: (cmd: string, input: { op: string; args: { revision?: number } }) => Promise<unknown> };
+    };
+    const original = local.__TAURI_INTERNALS__.invoke;
+    local.__TAURI_INTERNALS__.invoke = async (cmd, input) => {
+      if (input.op === 'get_activity') return { changes: 1, approvals: [] };
+      if (input.op === 'get_document') {
+        if (!local.reply) await new Promise<void>(resolve => { local.reply = resolve; });
+        return { ...await original(cmd, input) as KnowledgeDocument, body: '외부 변경', revision: 2 };
+      }
+      if (input.op === 'save_document' && input.args.revision === 1) throw Error('revision conflict');
+      return original(cmd, input);
+    };
+  });
+  await page.waitForFunction(() => 'reply' in window);
+  const body = page.getByRole('textbox', { name: '본문', exact: true });
+  await body.fill('작성 중인 초안');
+  await page.evaluate(() => {
+    (window as unknown as { reply: () => void }).reply();
+    return new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  await expect(body).toHaveValue('작성 중인 초안');
+  await save.click();
+  await page.getByRole('button', { name: '최신 버전 불러오기' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '변경사항 버리기' }).click();
+  await expect(body).toHaveValue('외부 변경');
+});
+
 test('작성 중 이탈을 확인하고 영어와 다크 테마를 즉시 적용한다', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '폴더 선택' }).click();

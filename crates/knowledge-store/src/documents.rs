@@ -122,8 +122,8 @@ pub(super) fn query(connection: &Connection, input: ListInput) -> Result<Vec<Doc
           AND (:status IS NULL OR d.status = :status)
           AND (:author IS NULL OR d.metadata ->> '$.author' = :author)
           AND (:area IS NULL OR coalesce(d.metadata ->> '$.area_id', '') = :area)
-          AND (:since IS NULL OR date(d.updated_at) >= date(:since))
-          AND (:until IS NULL OR date(d.updated_at) <= date(:until))
+          AND (:since IS NULL OR date(d.updated_at, 'localtime') >= date(:since))
+          AND (:until IS NULL OR date(d.updated_at, 'localtime') <= date(:until))
           AND (:favorite = 0 OR d.favorite = 1)
           AND (:tag IS NULL OR EXISTS (
               SELECT 1 FROM document_tags WHERE document_id = d.id AND tag_key = :tag

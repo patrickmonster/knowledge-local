@@ -387,6 +387,7 @@ export const copy = {
   field_number: ['숫자', 'Number'],
   field_date: ['날짜', 'Date'],
   field_select: ['선택', 'Select'],
+  field_barcode: ['바코드·QR', 'Barcode / QR'],
   field_checkbox: ['체크박스', 'Checkbox'],
   purge: ['영구 삭제', 'Delete permanently'],
   documentPurge: ['이 문서를 영구 삭제할까요? 되돌릴 수 없습니다.', 'Delete this document permanently? This cannot be undone.'],
