@@ -4,7 +4,7 @@ import { dispatch, errorMessage, type SearchMode } from '../api';
 import { Empty, ErrorText, Loading, Markdown, SearchForm, useActions, useResource } from '../components/ui';
 import { SourcePreview } from './SourcePreview';
 import { useLanguage } from '../i18n';
-import { useRetrievalLanguage, type RetrievalHit } from './retrievalApi';
+import { useRetrievalLanguage, type Diagnostics, type RelatedGraph, type RetrievalHit } from './retrievalApi';
 import { RetrievalSettings } from './RetrievalSettings';
 import './retrieval.css';
 
@@ -28,6 +28,8 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
   const [context, setContext] = useState(2);
   const [synonyms, setSynonyms] = useState(true);
   const [graph, setGraph] = useState(false);
+  const [minScore, setMinScore] = useState('');
+  const [qualityProject, setQualityProject] = useState(projectId);
   const listProjects = useCallback(() => dispatch('list_projects', {}), []);
   const projects = useResource(listProjects);
   const multiProject = selectedProjects.length !== 1 || selectedProjects[0] !== projectId;
@@ -43,11 +45,11 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
       })))).flat();
       return { hits, requested_mode: 'grep', actual_mode: 'grep' };
     }
-    const options = { query, mode, no_synonyms: !synonyms };
+    const options = { query, mode, graph, no_synonyms: !synonyms, min_score: minScore === '' ? undefined : Number(minScore) };
     return multiProject
       ? dispatch('search_across_projects', { ...options, project_ids: selectedProjects })
-      : dispatch('search_report', { ...options, project_id: projectId, graph });
-  }, [context, exact, graph, matchCase, mode, multiProject, projectId, query, regex, selectedProjects, synonyms]);
+      : dispatch('search_report', { ...options, project_id: projectId });
+  }, [context, exact, graph, matchCase, minScore, mode, multiProject, projectId, query, regex, selectedProjects, synonyms]);
   const results = useResource(search, Boolean(query));
   const readEmbedding = useCallback(() => dispatch('get_embedding_status', {}), []);
   const embedding = useResource(readEmbedding);
@@ -91,12 +93,14 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
           <label>{l('앞뒤 문맥', 'Context lines')} <input type="number" min={0} max={10} value={context} onChange={(event) => setContext(Math.max(0, Math.min(10, Number(event.target.value))))} /></label>
         </> : <>
           <label><input type="checkbox" checked={synonyms} onChange={(event) => setSynonyms(event.target.checked)} /> {l('용어집 동의어', 'Glossary synonyms')}</label>
-          {!multiProject && <label><input type="checkbox" checked={graph} onChange={(event) => setGraph(event.target.checked)} /> {l('관계와 개념으로 확장', 'Expand through links and concepts')}</label>}
+          <label>{l('이번 검색의 점수 하한', 'Minimum score for this search')} <input type="number" min={0} max={2} step="any" value={minScore}
+            onChange={(event) => { if (event.target.validity.valid) setMinScore(event.target.value); }} /></label>
+          <label><input type="checkbox" checked={graph} onChange={(event) => setGraph(event.target.checked)} /> {l('관계와 개념으로 확장', 'Expand through links and concepts')}</label>
         </>}
       </details>
       <SearchForm value={input} onChange={setInput} onSubmit={begin} label={t('searchInput')} button={t('runSearch')} inputRef={inputRef} icon={SearchIcon} />
       {!exact && <div className="segmented search-modes" role="group" aria-label={t('search')}>
-        {modes.filter((item) => !multiProject || item !== 'graph').map((item) => <button aria-pressed={mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
+        {modes.map((item) => <button aria-pressed={mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
       </div>}
       {missingModel && <p className="search-notice">{t('modelNeeded')} <button className="text-button" onClick={openSettings}>{t('settings')}</button></p>}
     </div>
@@ -125,24 +129,61 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
         {current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
           : <Empty icon={FileText} title={t('searchDetail')} />}
       </section>}
-    {!!results.value?.graph?.related.length && <section className="retrieval-section">
-      <h2>{l('그래프로 이어진 문서', 'Related documents')}</h2>
-      {results.value.graph.related.map((doc) => <article key={doc.id}>
-        <button className="text-button" onClick={() => openDocument(doc.id)}>{doc.title}</button>
-        <ul>{doc.via.map((path, index) => <li key={index}>{path.kind === 'concept'
-          ? <>{path.name}{path.evidence && <> · {path.evidence}</>}{path.stale && <> · {l('이전 버전의 근거', 'Stale evidence')}</>}</>
-          : <>{path.relation} · {path.direction === 'outgoing' ? '→' : '←'} <button className="text-button" onClick={() => path.document_id && openDocument(path.document_id)}>
-            {rows.find((hit) => hit.document_id === path.document_id)?.title ?? path.document_id}
-          </button></>}</li>)}</ul>
-      </article>)}
-    </section>}
-    <RetrievalSettings projectId={projectId} onEmbeddingChange={embedding.refresh} />
+    {!exact && !results.loading && !!results.value?.graph?.related.length && <RelatedDocuments graph={results.value.graph}
+      projectId={projectId} activeProject={projectId} hits={rows} openDocument={openDocument} />}
+    {!exact && !results.loading && results.value?.projects?.map((report) => !!report.graph?.related.length &&
+      <RelatedDocuments key={report.project_id} graph={report.graph} projectId={report.project_id} name={report.project_name}
+        activeProject={projectId} hits={rows} openDocument={openDocument} />)}
+    {(projects.value?.length ?? 0) > 1 && <label className="retrieval-options">
+      {l('검색 품질을 설정할 프로젝트', 'Project for retrieval settings')}
+      <select value={qualityProject} onChange={(event) => setQualityProject(event.target.value)}>
+        {projects.value?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+      </select>
+    </label>}
+    <RetrievalSettings key={qualityProject} projectId={qualityProject} onEmbeddingChange={() => {
+      embedding.refresh();
+      results.refresh();
+    }} />
   </div>;
 }
 
 const keyFor = (hit: RetrievalHit) => `${hit.project_id}:${hit.id}:${hit.field ? hit.line : ''}`;
 
-function DiagnosticsRow({ report, name }: { report: { requested_mode: string; actual_mode?: string; diagnostics?: { elapsed_ms: number; vector_review: boolean; fallback?: string; scanned_chunks?: number }; expanded_terms?: string[] }; name?: string }) {
+function RelatedDocuments({ graph, projectId, activeProject, name, hits, openDocument }: {
+  graph: RelatedGraph; projectId: string; activeProject: string; name?: string;
+  hits: RetrievalHit[]; openDocument: (id: string) => void;
+}) {
+  const l = useRetrievalLanguage();
+  const [preview, setPreview] = useState('');
+  const read = useCallback(() => dispatch('inspect_retrieval_document', { project_id: projectId, id: preview }), [preview, projectId]);
+  const document = useResource(read, !!preview);
+  const open = (id: string) => {
+    if (projectId === activeProject) openDocument(id);
+    else setPreview(id);
+  };
+  return <section className="retrieval-section">
+    <h2>{l('그래프로 이어진 문서', 'Related documents')}{name && <> · {name}</>}</h2>
+    {graph.related.map((doc) => <article key={doc.id}>
+      <button className="text-button" onClick={() => open(doc.id)}>{doc.title}</button>
+      <ul>{doc.via.map((path, index) => <li key={index}>
+        {path.kind === 'concept'
+          ? <>{path.name}{path.evidence && <> · {path.evidence}</>}{path.stale && <> · {l('이전 버전의 근거', 'Stale evidence')}</>}</>
+          : <>{path.relation} · {path.direction === 'outgoing' ? '→' : '←'}</>}
+        {path.document_id && <> · <button className="text-button" onClick={() => open(path.document_id!)}>
+          {hits.find((hit) => hit.project_id === projectId && hit.document_id === path.document_id)?.title ?? path.document_id}
+        </button></>}
+      </li>)}</ul>
+    </article>)}
+    {preview && <article>
+      <button className="text-button" onClick={() => setPreview('')}>{l('문서 미리보기 닫기', 'Close document preview')}</button>
+      {document.loading && <Loading />}
+      <ErrorText error={document.error} onRetry={document.refresh} />
+      {document.value?.id === preview && <><h3>{document.value.title}</h3><Markdown body={document.value.body} /></>}
+    </article>}
+  </section>;
+}
+
+function DiagnosticsRow({ report, name }: { report: { requested_mode: string; actual_mode?: string; diagnostics?: Diagnostics; expanded_terms?: string[] }; name?: string }) {
   const l = useRetrievalLanguage();
   const { known } = useLanguage();
   const mode = report.actual_mode === 'keyword_fallback' ? l('키워드 대체', 'Keyword fallback') : known(report.actual_mode ?? '');
@@ -151,6 +192,9 @@ function DiagnosticsRow({ report, name }: { report: { requested_mode: string; ac
     {fallback && <> · {fallback === 'no_vectors' ? l('색인된 벡터 없음', 'No indexed vectors') : fallback === 'model_unavailable' ? l('모델 사용 불가', 'Model unavailable') : l('임베딩 오류', 'Embedding failed')}</>}
     {report.diagnostics && <> · {report.diagnostics.elapsed_ms.toFixed(1)} ms</>}
     {report.diagnostics?.scanned_chunks != null && <> · {report.diagnostics.scanned_chunks} {l('청크 비교', 'chunks compared')}</>}
+    {report.diagnostics?.unindexed_chunks != null && <> · {report.diagnostics.unindexed_chunks}/{report.diagnostics.total_chunks} {l('미색인 청크 (벡터 비교 제외)', 'unindexed chunks (excluded from vector comparison)')}</>}
+    {(report.diagnostics?.score_excluded ?? 0) > 0 && <> · {report.diagnostics?.score_excluded} {l('점수 하한 미달로 제외', 'excluded below minimum score')} ({report.diagnostics?.min_score})</>}
+    {report.diagnostics?.code_index_error && <> · {l('코드 색인 검색 오류', 'Code index search failed')}</>}
     {report.diagnostics?.vector_review && <> · {l('벡터 검색 기준 도달', 'Vector review threshold reached')}</>}
     {!!report.expanded_terms?.length && <> · {l('확장', 'Expanded')} {report.expanded_terms.join(', ')}</>}</p>;
 }
@@ -171,6 +215,7 @@ function ResultDetail({ projectId, activeProject, row, query, openDocument, open
     <button className="text-button mobile-back" onClick={back}>‹ {t('back')}</button>
     <div className="document-kicker">{row.path ? <Code2 size={16} /> : <FileText size={16} />}{sourceKind && known(sourceKind)}</div>
     <h2><Highlight value={row.title} query={query} /></h2>
+    {row.score != null && <p>{l('검색 점수', 'Search score')} {row.score.toPrecision(4)}</p>}
     {row.path && <p className="code-path">{row.path}{row.line ? `:${row.line}` : ''}</p>}
     <div className="button-row">
       {documentId && <button className="button secondary" onClick={() => projectId === activeProject ? openDocument(documentId) : setFullDocument(true)}>{t('openDocument')}</button>}
@@ -178,6 +223,10 @@ function ResultDetail({ projectId, activeProject, row, query, openDocument, open
       {row.node_id && projectId === activeProject && <button className="button secondary" onClick={() => openGraph(row.node_id)}><Waypoints size={16} />{t('openGraph')}</button>}
     </div>
     {source && path && <SourcePreview projectId={projectId} path={path} line={row.line ?? row.source?.line} close={() => setSource(false)} />}
+    {(row.graph_path?.length ?? 0) > 1 && <details>
+      <summary>{l('그래프 연결 경로', 'Graph path')}</summary>
+      <ol>{row.graph_path?.map((node, index) => <li key={node}>{row.graph_edges?.[index - 1]?.kind && <>{row.graph_edges[index - 1].kind} · </>}{node}</li>)}</ol>
+    </details>}
     {row.field && <p>{row.field === 'title' ? l('제목 일치', 'Title match') : `${l('줄', 'Line')} ${row.line}`}</p>}
     {document.loading && fullDocument && <Loading />}
     <ErrorText error={document.error} onRetry={document.refresh} />

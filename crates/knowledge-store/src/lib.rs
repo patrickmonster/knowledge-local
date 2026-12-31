@@ -140,6 +140,7 @@ impl Store {
             | "retrieval_revisions"
             | "retrieval_superseded"
             | "list_concept_queue"
+            | "get_document_concepts"
             | "save_document_concepts"
             | "retrieval_dataset"
             | "list_benchmark_runs"

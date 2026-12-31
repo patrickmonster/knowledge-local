@@ -338,25 +338,31 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "search_knowledge",
         "문서와 코드 검색. mode는 keyword, semantic, hybrid, graph",
-        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind",
+        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind min_score",
         false,
     ),
     (
         "search_across_projects",
         "허용된 프로젝트 통합 검색",
-        "query* mode project_ids no_synonyms limit status kind",
+        "query* mode project_ids no_synonyms graph graph_limit limit status kind min_score",
         false,
     ),
     (
         "get_document_graph",
         "문서 관계 그래프",
-        "project_id* center_id depth status kinds limit suggest min_similarity",
+        "project_id* center_id depth status kinds limit isolated suggest min_similarity",
         false,
     ),
     (
         "list_concept_queue",
         "개념 추출 대기열",
         "project_id* kinds limit",
+        false,
+    ),
+    (
+        "get_document_concepts",
+        "문서와 저장된 개념, 관계 및 근거 조회",
+        "project_id* document_id*",
         false,
     ),
     (
@@ -410,7 +416,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "set_search_thresholds",
         "검색 검토 기준 변경",
-        "project_id* vector_p95_ms scanned_chunks",
+        "project_id* vector_p95_ms scanned_chunks min_score",
         true,
     ),
     (
@@ -877,11 +883,11 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             }
             "preview" | "remove" | "merge" | "helpful" | "blocking" | "trash" | "apply"
             | "regex" | "case_sensitive" | "no_synonyms" | "diagnostics" | "graph" | "suggest"
-            | "enabled" => {
+            | "isolated" | "enabled" => {
                 json!({"type":"boolean"})
             }
             "metadata" | "arguments" | "sections" => json!({"type":"object"}),
-            "min_similarity" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
+            "min_similarity" | "min_score" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
             | "latency_increase" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         };

@@ -7,15 +7,16 @@ export function useRetrievalLanguage() {
 }
 
 type RetrievalProject = { project_id: string };
-export type SearchOptions = { query: string; mode: SearchMode; no_synonyms?: boolean; graph?: boolean };
+export type SearchOptions = { query: string; mode: SearchMode; no_synonyms?: boolean; graph?: boolean; min_score?: number };
 export type RetrievalHit = SearchResult & {
-  project_id: string; project_name?: string; revision?: number; field?: string; before?: string[]; after?: string[];
+  project_id: string; project_name?: string; revision?: number; graph_path?: string[]; graph_edges?: { kind: string }[]; field?: string; before?: string[]; after?: string[];
 };
-export type Diagnostics = { elapsed_ms: number; lexical_ms: number; embed_ms?: number; vector_ms?: number; scanned_chunks?: number; fallback?: string; vector_review: boolean };
+export type Diagnostics = { elapsed_ms: number; lexical_ms: number; embed_ms?: number; vector_ms?: number; scanned_chunks?: number | null; total_chunks?: number | null; unindexed_chunks?: number | null; min_score?: number; score_excluded?: number; code_index_error?: boolean; fallback?: string; vector_review: boolean };
+export type RelatedGraph = { related: { id: string; title: string; via: { kind: string; name?: string; relation?: string; direction?: string; document_id?: string; evidence?: string; stale?: boolean }[] }[] };
 type Report = {
   hits: RetrievalHit[]; requested_mode: string; actual_mode?: string; expanded_terms?: string[]; diagnostics?: Diagnostics;
-  projects?: { project_id: string; actual_mode: string; diagnostics: Diagnostics; expanded_terms: string[] }[];
-  graph?: { related: { id: string; title: string; via: { kind: string; name?: string; relation?: string; direction?: string; document_id?: string; evidence?: string; stale?: boolean }[] }[] };
+  projects?: { project_id: string; project_name: string; actual_mode: string; diagnostics: Diagnostics; expanded_terms: string[]; graph?: RelatedGraph | null }[];
+  graph?: RelatedGraph | null;
 };
 export type ConceptSource = { document_id: string; title: string; evidence?: string; stale: boolean };
 export type RetrievalNode = GraphNode & { degree?: number; documents?: number; stale?: number; sources?: ConceptSource[]; description?: string };
@@ -27,16 +28,24 @@ export type RetrievalGraph = Graph & {
 type Config = { mode: SearchMode; no_synonyms?: boolean; reranker?: 'bm25'; chunk_size?: number };
 export type BenchmarkMetric = Config & { recall_at_5: number; mrr_at_5: number; mean_ms: number; p95_ms: number; recommended?: boolean };
 type BenchmarkRun = { id: string; name: string; created_at: string; sample_count: number; metrics: BenchmarkMetric[]; dataset_hash: string };
+export type DocumentConcept = { name: string; type?: string; description?: string; evidence?: string };
+export type ConceptRelation = { source: string; target: string; relation: string; evidence?: string };
+export type DocumentConcepts = {
+  id: string; title: string; body: string; status: string; revision: number; extracted_revision: number | null;
+  concepts: DocumentConcept[]; relations: ConceptRelation[];
+};
 type VectorPoint = RetrievalHit & { coordinates: number[] };
 type Monitor = { state: string; transition?: string; next_at?: number; interval_hours?: number; baseline_id?: string; last_run_id?: string };
-type Thresholds = { vector_p95_ms: number; scanned_chunks: number };
+type Thresholds = { vector_p95_ms: number; scanned_chunks: number; min_score: number };
 
 declare module '../api' {
   interface Operations {
     search_report: [RetrievalProject & SearchOptions, Report];
     search_across_projects: [SearchOptions & { project_ids: string[] }, Report];
     grep_documents: [RetrievalProject & { query: string; regex: boolean; case_sensitive: boolean; context: number }, RetrievalHit[]];
-    get_document_graph: [RetrievalProject & { suggest?: boolean; query?: string; center_id?: string; depth?: number; limit?: number }, RetrievalGraph];
+    get_document_graph: [RetrievalProject & { suggest?: boolean; isolated?: boolean; query?: string; center_id?: string; depth?: number; limit?: number }, RetrievalGraph];
+    get_document_concepts: [RetrievalProject & { document_id: string }, DocumentConcepts];
+    save_document_concepts: [RetrievalProject & { document_id: string; revision: number; concepts: DocumentConcept[]; relations: ConceptRelation[] }, unknown];
     get_concept_graph: [RetrievalProject & { concept_id?: string; document_id?: string; depth?: number; limit?: number }, RetrievalGraph];
     get_concept: [RetrievalProject & { concept_id: string }, RetrievalNode & { relations: { source: string; target: string; kind: string; sources: ConceptSource[] }[] }];
     list_concept_queue: [RetrievalProject, { id: string; title: string; revision: number; extracted_revision?: number }[]];

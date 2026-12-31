@@ -111,6 +111,7 @@ impl Host {
         let mut store = Store::open(&root)?;
         let mut engine = Engine::open(&root)?;
         let mut vectors = Vectors::open(&root, resources.join(RUNTIME.0))?;
+        vectors.attach_content_index(&Engine::database_path(&root))?;
         let settings = store.call("get_settings", json!({}))?;
         if vectors.invoke("configure", settings).is_err() {
             eprintln!("저장된 성능 설정이 유효하지 않아 균형 모드를 사용합니다.");
