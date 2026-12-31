@@ -137,7 +137,7 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
             && uuid::Uuid::parse_str(&turn.request).is_ok()
             && question.len() <= 40_000
             && turn.answer.len() <= 2 * 1024 * 1024
-            && turn.activities.len() <= 32
+            && turn.activities.len() <= 128
             && turn
                 .activities
                 .iter()
@@ -252,6 +252,23 @@ pub(super) fn context(db: &Connection, dir: &Path, args: Value) -> Result<Value>
         "description":clip(project["description"].as_str().unwrap_or_default(),700),
         "document_count":project["document_count"],"documents":documents,"indexed_files":files,"snippets":snippets}),
     )
+}
+
+/// 도구 결과의 모든 문자열에서 인증 정보와 로컬 경로를 가린다.
+pub(super) fn clean(db: &Connection, dir: &Path, mut args: Value) -> Result<Value> {
+    fn walk(text: &portable::PortableText, value: &mut Value) {
+        match value {
+            Value::String(s) => *s = text.clean(s),
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(text, item)),
+            Value::Object(map) => map.values_mut().for_each(|item| walk(text, item)),
+            _ => {}
+        }
+    }
+    let project = args["project_id"].as_str().context("프로젝트 누락")?;
+    let text = portable::PortableText::new(db, dir, project)?;
+    let mut value = args["value"].take();
+    walk(&text, &mut value);
+    Ok(value)
 }
 
 // Use the same redaction as the project snapshot before any text reaches a provider.

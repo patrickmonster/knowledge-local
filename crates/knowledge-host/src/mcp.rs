@@ -17,7 +17,7 @@ use rmcp::{
 use subtle::ConstantTimeEq;
 
 // 도구 설명과 권한 판정에 동일한 목록을 사용한다. 별표는 필수 인자다.
-const TOOLS: &[(&str, &str, &str, bool)] = &[
+pub(super) const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "get_search_stats",
         "프로젝트 검색 통계",
@@ -867,7 +867,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
 ];
 
-fn schema(fields: &str) -> serde_json::Map<String, Value> {
+pub(super) fn schema(fields: &str) -> serde_json::Map<String, Value> {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     for field in fields.split_whitespace() {
@@ -921,7 +921,7 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
 }
 
 /// 항목 도구의 이름에서 동작과 항목 종류를 정한다.
-fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
+pub(super) fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
     let (verb, noun) = match name {
         "save_memory" => return Some(("create", "memory")),
         "forget_memory" => return Some(("delete", "memory")),
@@ -960,8 +960,18 @@ fn fill(args: &mut Value, current: &Value) {
 
 impl Host {
     pub async fn tool(&self, name: &str, args: Value) -> Result<Value> {
+        self.tool_in(name, args, None).await
+    }
+
+    /// only는 이 호출에만 적용하는 프로젝트 범위다. 앱에서 설정한 범위를 넓히지 않는다.
+    pub(super) async fn tool_in(
+        &self,
+        name: &str,
+        args: Value,
+        only: Option<&str>,
+    ) -> Result<Value> {
         let id = args["project_id"].clone();
-        let response = self.invoke_tool(name, args).await?;
+        let response = self.invoke_tool(name, args, only).await?;
         if name == "search_across_projects" {
             for project in response["projects"].as_array().into_iter().flatten() {
                 let _ = self
@@ -983,7 +993,7 @@ impl Host {
         Ok(response)
     }
 
-    async fn invoke_tool(&self, name: &str, mut args: Value) -> Result<Value> {
+    async fn invoke_tool(&self, name: &str, mut args: Value, only: Option<&str>) -> Result<Value> {
         let &(_, _, fields, write) = TOOLS
             .iter()
             .find(|t| t.0 == name)
@@ -1019,7 +1029,11 @@ impl Host {
             ensure!(map.contains_key(key), "필수 인자 누락: {key}");
         }
         let access = self.0.access.read().await;
-        let scope = &access["project_id"];
+        let only = json!(only);
+        let scope = match &access["project_id"] {
+            Value::Null => &only,
+            set => set,
+        };
         if matches!(
             name,
             "list_projects" | "resolve_project" | "search_across_projects"

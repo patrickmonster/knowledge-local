@@ -2644,6 +2644,7 @@ dependencies = [
 name = "knowledge-local"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "knowledge-host",
  "serde_json",
  "tauri",

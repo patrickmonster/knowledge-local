@@ -99,6 +99,7 @@ test.beforeEach(async ({ page }) => {
             streams.get(JSON.parse(String(call?.args.prompt)).question)?.cancel();
             return null;
           }
+          case 'ai_confirm': return true;
           case 'ai_ask': {
             if (local.streamAi) {
               const { question } = JSON.parse(String(args.prompt));
@@ -107,7 +108,9 @@ test.beforeEach(async ({ page }) => {
                 activities.push({ index: 0, tool: 'list_rules', reason: 'context', status: 'done', count: 1, titles: ['한국어로 답변'] });
                 activities.push({ index: 1, tool: 'get_skill', reason: 'topic', status: 'done', count: 1, titles: ['배포 점검'], guide: '체크리스트를 작성하세요.' });
                 for (const item of activities) input.onDelta!.onmessage(item);
-                input.onDelta!.onmessage({ index: 2, tool: 'search_knowledge', reason: 'model', status: 'running' });
+                input.onDelta!.onmessage((window as unknown as { confirmDelete?: boolean }).confirmDelete
+                  ? { index: 2, tool: 'delete_todo', reason: 'model', status: 'confirm', titles: ['우유 사기'] }
+                  : { index: 2, tool: 'search_knowledge', reason: 'model', status: 'running' });
               }
               return new Promise((resolve, reject) => {
                 streams.set(question, {
@@ -721,7 +724,7 @@ test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고
   await expect(page.getByText('codex 답변')).toBeVisible();
   const toggle = page.getByRole('checkbox', { name: '프로젝트 컨텍스트' });
   await expect(toggle).toBeChecked();
-  await expect(page.getByText(/프로젝트 요약과 색인에서 찾은 관련 발췌문/)).toBeVisible();
+  await expect(page.getByText(/프로젝트 요약과 관련 발췌문.*삭제는 승인 후 실행/)).toBeVisible();
   await toggle.uncheck();
   const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
   await ask.fill('컨텍스트 끔');
@@ -1328,4 +1331,23 @@ test('내부 도구 진행 상태와 스킬 선택 근거를 표시하고 다음
     .testRequests.filter(item => item.op === 'ai_ask').at(-1)!.args);
   expect(last.prompt).not.toContain('체크리스트');
   expect(last.prompt).not.toContain('activities');
+});
+
+test('AI가 요청한 삭제는 실제 제목을 보여 주고 승인 여부를 전달한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.evaluate(() => { Object.assign(window, { streamAi: true, confirmDelete: true }); });
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('우유 할 일 삭제');
+  await ask.press('Enter');
+  const approval = page.getByRole('group', { name: '삭제 승인' });
+  await expect(approval).toContainText('할 일 삭제 · 우유 사기');
+  await approval.getByRole('button', { name: '삭제', exact: true }).click();
+  await expect(approval.getByRole('button', { name: '유지' })).toBeDisabled();
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
+  const request = calls.find(item => item.op === 'ai_ask')!.args.request;
+  expect(calls.filter(item => item.op === 'ai_confirm').map(item => item.args)).toEqual([{ request, index: 2, approve: true }]);
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('우유 할 일 삭제'));
+  await expect(approval).toHaveCount(0);
 });
