@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit, type SavedFile, type ImportKind } from '../api';
+import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit } from '../api';
 import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
@@ -50,10 +50,7 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
 }
 
 type HistoryData = { target?: ChatHit; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
-type Attachment = { excerpt: Excerpt; image?: string; saved?: SavedFile };
-type OpenFile = (file: SavedFile) => void;
-const destinations = ['auto', 'skill', 'rule', 'prompt', 'memory', 'document', 'chat'] as const;
-type Destination = typeof destinations[number];
+type Attachment = { excerpt: Excerpt; image?: string };
 const effortLabels: Record<string, [string, string]> = {
   none: ['없음', 'None'], minimal: ['최소', 'Minimal'], low: ['낮음', 'Low'], medium: ['중간', 'Medium'],
   high: ['높음', 'High'], xhigh: ['매우 높음', 'Extra High'], max: ['최대', 'Max'],
@@ -135,8 +132,7 @@ function ModelPicker({ provider, available, model, effort, disabled, changeProvi
   </div>;
 }
 
-function Conversation({ initial, project, available, settings, openFile }: {
-  openFile: OpenFile;
+function Conversation({ initial, project, available, settings }: {
   initial: HistoryData; project?: Project; available: AiId[]; settings: () => void;
 }) {
   const { confirm, notice } = useActions();
@@ -163,8 +159,6 @@ function Conversation({ initial, project, available, settings, openFile }: {
   const scopedProject = scope && project?.id === scope ? project : undefined;
   const [context, setContext] = useState(true);
   const [input, setInput] = useState('');
-  const [destination, setDestination] = useState<Destination>('auto');
-  const category = (kind: ImportKind) => t(kind === 'document' ? 'documents' : kind);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attach, setAttach] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -176,7 +170,7 @@ function Conversation({ initial, project, available, settings, openFile }: {
   const latest = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const compositionEnded = useRef(-Infinity);
-  const dirty = Boolean(input.trim() || attachments.some(item => !item.saved));
+  const dirty = Boolean(input.trim() || attachments.length);
   const locked = busy || picking;
   const incompatibleImages = provider !== 'codex' && provider !== 'claude' && attachments.some((item) => item.image);
   useDirty(locked || dirty);
@@ -258,17 +252,13 @@ function Conversation({ initial, project, available, settings, openFile }: {
     setPicking(true);
     setError('');
     try {
-      const target = scopedProject ? destination : 'chat';
-      const files = await dispatch('ai_attach_file', {
-        project_id: target !== 'chat' && scopedProject ? scopedProject.id : null, destination: target,
-      });
+      const files = await dispatch('ai_attach_file', {});
       const errors: string[] = [];
       const selected: Attachment[] = [];
       for (const file of files ?? []) {
         if ('error' in file) { errors.push(file.error); continue; }
-        const { title, text, image_base64, saved, save_error } = file;
-        if (save_error) errors.push(title + ' · ' + t('aiImportFailed') + ' · ' + save_error);
-        selected.push({ excerpt: { title, text, file: true }, image: image_base64, saved });
+        const { title, text, image_base64 } = file;
+        selected.push({ excerpt: { title, text, file: true }, image: image_base64 });
       }
       setAttachments(items => [...items, ...selected]);
       setError(errors.join('\n'));
@@ -347,7 +337,7 @@ function Conversation({ initial, project, available, settings, openFile }: {
         }}>{t('discard')}</button>
       </div>}
       {!connected && active && <p className="config-hint">{t('aiReadOnly')}</p>}
-      {(!!available.length || scopedProject) && <div className="ai-compose">
+      {!!available.length && <div className="ai-compose">
         {sending && sending.queue.length > 0 && <div className="button-row ai-attachments ai-queue">
           <small>{t('aiQueued')}</small>
           {sending.queue.map((message, i) => <button key={i} className="chip" title={message.question}
@@ -355,29 +345,16 @@ function Conversation({ initial, project, available, settings, openFile }: {
             <span>{message.question}</span><X size={13} />
           </button>)}
         </div>}
-        {scopedProject && <div className="button-row ai-file-options">
-          {connected && <label className="ai-context">
-            <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
-              onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
-          </label>}
-          <label>{t('aiFileDestination')}
-            <select value={destination} disabled={locked} onChange={e => setDestination(e.target.value as Destination)}>
-              {destinations.map(key => <option key={key} value={key}>
-                {key === 'auto' ? t('aiClassify') : key === 'chat' ? t('aiOnlyChat') : category(key)}
-              </option>)}
-            </select>
-          </label>
-        </div>}
-        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, saved }, i) =>
-          <div key={i} className="ai-picked">
-            {saved && <button className="text-button" type="button" disabled={locked} onClick={() => openFile(saved)}
-              title={saved.title}>{category(saved.kind)} · {saved.duplicate ? t('aiAlreadySaved') : t('aiFileSaved')} ↗</button>}
-            <button className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
-              title={saved ? t('aiRemoveFromChat') : excerpt.title}
-              aria-label={t('delete') + ' ' + excerpt.title}><span>{saved?.title ?? excerpt.title}</span><X size={13} /></button>
-          </div>)}</div>}
+        {scopedProject && <label className="ai-context">
+          <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
+            onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
+        </label>}
+        {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt }, i) =>
+          <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
+            title={excerpt.title}
+            aria-label={t('delete') + ' ' + excerpt.title}><span>{excerpt.title}</span><X size={13} /></button>)}</div>}
         {incompatibleImages && <p className="config-hint">{t('aiImagesNeedCodex')}</p>}
-        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t('aiPrompt')} aria-describedby="ai-privacy"
+        {connected && <textarea aria-label={t('aiPrompt')} placeholder={t(attachments.length ? 'aiFileRequest' : 'aiPrompt')} aria-describedby="ai-privacy"
           rows={2} readOnly={locked} maxLength={10000} value={input}
           onChange={(event) => setInput(event.target.value)}
           onCompositionStart={() => { composing.current = true; }}
@@ -395,23 +372,23 @@ function Conversation({ initial, project, available, settings, openFile }: {
         <div className="ai-compose-toolbar">
           <div className="button-row">
             {connected && <ChatUsage provider={provider} settings={settings} />}
-            {(connected || (scopedProject && destination !== 'chat')) && <button className="button secondary compact" title={t('aiFileTypes')}
+            {connected && <button className="button secondary compact" title={t('aiFileTypes')}
               disabled={locked} onClick={() => void pickFile()}>
               <Paperclip size={14} />{t('aiAttachFile')}</button>}
             {scopedProject && connected && <button className="button secondary compact"
               disabled={locked} onClick={() => setAttach(true)}>{t('aiAttach')}</button>}
           </div>
-          {!!available.length && <div className="ai-send-controls">
+          <div className="ai-send-controls">
             <ModelPicker provider={provider} available={available} model={model} effort={effort} disabled={locked}
               changeProvider={changeProvider} changeModel={(next) => { setModel(next); setEffort(undefined); }} changeEffort={setEffort} />
             {sending?.state === 'asking' && <button className="button secondary compact"
               onClick={() => void dispatch('ai_cancel', { request: sending.request }).catch(() => setError('aiFailed'))}>{t('cancel')}</button>}
             {connected && <button className="button primary ai-send" aria-label={t(waiting ? 'aiQueue' : 'aiAsk')}
               title={t(waiting ? 'aiQueue' : 'aiAsk')} disabled={!canSend} onClick={submit}><ArrowUp size={19} /></button>}
-          </div>}
+          </div>
         </div>
       </div>}
-      <p className="config-hint ai-privacy" id="ai-privacy">{scopedProject && destination !== 'chat' && <>{t('aiImportHint')} </>}{t('aiPrivacy')}{scopedProject && context && <> {t('aiContextPrivacy')}</>}{recentContext.summary && <> {t('aiCompressed')}</>}</p>
+      <p className="config-hint ai-privacy" id="ai-privacy">{t('aiPrivacy')}{scopedProject && context && <> {t('aiContextPrivacy')}</>}{recentContext.summary && <> {t('aiCompressed')}</>}</p>
     </section>
     <aside className={showHistory ? 'ai-history is-open' : 'ai-history'} id="ai-history" aria-label={t('aiHistory')}>
       <div className="ai-history-heading">
@@ -442,7 +419,7 @@ function Conversation({ initial, project, available, settings, openFile }: {
   </>;
 }
 
-export function AiChat({ project, settings, target, openFile }: { openFile: OpenFile; project?: Project; target?: ChatHit; settings: () => void }) {
+export function AiChat({ project, settings, target }: { project?: Project; target?: ChatHit; settings: () => void }) {
   const status = useResource(readProviders);
   const readHistory = useCallback(async () => {
     const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
@@ -459,6 +436,6 @@ export function AiChat({ project, settings, target, openFile }: { openFile: Open
     {(status.loading || records.loading) && <Loading />}
     <ErrorText error={status.error} onRetry={status.refresh} />
     <ErrorText error={records.error} onRetry={records.refresh} />
-    {records.value && !status.loading && <Conversation openFile={openFile} initial={records.value} project={project} available={available.map((item) => item.id)} settings={settings} />}
+    {records.value && !status.loading && <Conversation initial={records.value} project={project} available={available.map((item) => item.id)} settings={settings} />}
   </main>;
 }

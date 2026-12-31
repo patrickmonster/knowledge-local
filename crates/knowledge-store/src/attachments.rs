@@ -19,7 +19,7 @@ pub(super) struct Input {
     data_base64: Option<String>,
 }
 
-pub(super) fn classify<'a>(name: &str, bytes: &'a [u8]) -> Result<(&'static str, Option<&'a str>)> {
+fn classify<'a>(name: &str, bytes: &'a [u8]) -> Result<(&'static str, Option<&'a str>)> {
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
     } else if bytes.starts_with(b"\xff\xd8\xff") {

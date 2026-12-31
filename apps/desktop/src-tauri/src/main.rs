@@ -66,23 +66,7 @@ async fn dispatch(
             })
             .await
             .map_err(|_| "aiFailed")?;
-            let mut results = Vec::new();
-            for mut file in selected {
-                if args["project_id"].is_string()
-                    && args["destination"] != "chat"
-                    && file["error"].is_null()
-                {
-                    let mut input = file.clone();
-                    input["project_id"] = args["project_id"].clone();
-                    input["destination"] = args["destination"].clone();
-                    match host.dispatch("ai_import_file", input).await {
-                        Ok(record) => file["saved"] = record,
-                        Err(error) => file["save_error"] = json!(error.to_string()),
-                    }
-                }
-                results.push(file);
-            }
-            Ok(Value::Array(results))
+            Ok(Value::Array(selected))
         }
         "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({

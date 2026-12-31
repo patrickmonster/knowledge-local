@@ -123,7 +123,7 @@ fn skill_files(bytes: &[u8], name: &str) -> Result<Vec<Value>> {
             .checked_sub(body.len() as u64)
             .context("스킬 패키지의 압축 해제 용량이 너무 큽니다.")?;
         let text = knowledge_engine::attachment_text("SKILL.md", &body)?;
-        files.push(json!({"title":"SKILL.md","package_name":package,"text":text,"file":true}));
+        files.push(json!({"title":format!("{name} · {package}/SKILL.md"),"text":text,"file":true}));
     }
     ensure!(
         !files.is_empty(),

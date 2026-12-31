@@ -349,7 +349,7 @@ function Workspace({ dark, settings, setSettings }: {
         <div className="view-root">
           {route === 'settings' ? <Settings updates={updates} settings={settings} onSettings={setSettings} onRestore={restoreApp} />
             : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project?.id ?? ''} openChat={openChat} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
-            : route === 'aiChat' ? <AiChat openFile={file => void navigate(file.kind === 'document' ? 'documents' : file.kind, file.id)} key={project?.id} target={chatTarget} project={project} settings={() => void navigate('settings')} />
+            : route === 'aiChat' ? <AiChat key={project?.id} target={chatTarget} project={project} settings={() => void navigate('settings')} />
             : route === 'mcp' ? <Mcp projects={projects} />
               : !project ? <div className="no-project-view">
                 {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={(id) => void activate(id)} />}

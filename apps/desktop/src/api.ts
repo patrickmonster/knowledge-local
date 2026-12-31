@@ -141,9 +141,7 @@ export type AiLimits = {
   report?: string;
 };
 
-export type ImportKind = 'skill' | 'rule' | 'prompt' | 'memory' | 'document';
-export type SavedFile = { id: string; kind: ImportKind; title: string; duplicate: boolean };
-type PickedFile = { title: string; text: string; image_base64?: string; saved?: SavedFile; save_error?: string } | { error: string };
+type PickedFile = { title: string; text: string; image_base64?: string } | { error: string };
 export type AiExcerpt = { title: string; text: string; file?: boolean };
 export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiActivity = {
@@ -172,7 +170,7 @@ export interface Operations {
   ai_cancel_login: [{ request: string }, null];
   ai_limits: [{ provider: AiId }, AiLimits];
   ai_models: [{ provider: AiId }, AiModel[]];
-  ai_attach_file: [{ project_id: string | null; destination: 'auto' | ImportKind | 'chat' }, PickedFile[] | null];
+  ai_attach_file: [Empty, PickedFile[] | null];
   ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];

@@ -481,50 +481,34 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await expect(page.getByText('한도 정보를 제공하지 않습니다.')).toBeVisible();
 });
 
-test('프로젝트 채팅에서 여러 파일을 즉시 분류해 저장하고 대화 전용 첨부로 바꿀 수 있다', async ({ page }) => {
+test('파일 선택은 프로젝트를 변경하지 않고 전송할 때 요청과 첨부를 함께 전달한다', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '폴더 선택' }).click();
   await page.getByRole('button', { name: 'AI 채팅' }).click();
-  const destination = page.getByRole('combobox', { name: '파일 첨부 시' });
-  await expect(destination).toHaveValue('auto');
-  const attach = page.getByRole('button', { name: '파일 첨부', exact: true });
-  await page.evaluate(() => {
-    Object.assign(window, { nextFiles: Array.from({ length: 6 }, (_, i) => ({
-      title: 'SKILL.md', text: '내용 ' + i, saved: { kind: 'skill', title: '등록 ' + i, id: 'skill-' + i, duplicate: false },
-    })) });
-  });
-  await attach.click();
-  await expect(page.getByRole('button', { name: /스킬 · 저장됨/ })).toHaveCount(6);
-  await expect(attach).toBeEnabled();
-  await destination.selectOption('chat');
-  await page.evaluate(() => { Object.assign(window, { nextFiles: [{ title: 'local.txt', text: '임시' }] }); });
-  await attach.click();
-  await expect(page.locator('.ai-picked')).toHaveCount(7);
-  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: unknown }[] }).testRequests
-    .filter(item => ['ai_attach_file', 'ai_ask'].includes(item.op)).map(item => item.args));
-  expect(calls).toEqual([{ project_id: 'project', destination: 'auto' }, { project_id: null, destination: 'chat' }]);
   const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
-  await ask.fill('첨부 확인');
+  const question = '이 스킬은 배포용이야. 현재 프로젝트 구성에 맞춰 어떤 부분을 바꾸면 될까?';
+  await ask.fill(question);
+  const files = ['SKILL.md', 'AGENTS.md', 'main.rs', 'setup.ts', '설계.txt', '메모.md', '제외.txt']
+    .map((title, i) => ({ title, text: '내용 ' + i }));
+  await page.evaluate(nextFiles => { Object.assign(window, { nextFiles }); }, files);
+  const calls = () => page.evaluate(() => (window as unknown as {
+    testRequests: { op: string; args: Record<string, unknown> }[];
+  }).testRequests.filter(item => /^(ai_attach_file|ai_ask|ai_import_file|create_entry|create_document|save_ai_turn)$/.test(item.op)));
+  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
+  await expect(page.getByRole('button', { name: '삭제 SKILL.md' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: '파일 첨부 시' })).toHaveCount(0);
+  await page.getByRole('button', { name: '삭제 제외.txt' }).click();
+  await expect(ask).toHaveValue(question);
+  expect(await calls()).toEqual([{ op: 'ai_attach_file', args: {} }]);
   await ask.press('Enter');
   await expect(page.getByText('codex 답변')).toBeVisible();
-  await expect(page.locator('.ai-question details')).toHaveCount(7);
-});
-
-test('AI 로그인 전에도 프로젝트에 스킬을 바로 등록할 수 있다', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: '폴더 선택' }).click();
-  await page.evaluate(() => {
-    sessionStorage.setItem('noCli', 'yes');
-    Object.assign(window, { nextFiles: [
-      { title: 'review.md', text: '검토', saved: { kind: 'skill', title: '검토', id: 'review', duplicate: false } },
-      { error: '잘못된 스킬 패키지' },
-    ] });
+  await expect(page.locator('.ai-question details')).toHaveCount(6);
+  const requests = await calls();
+  expect(requests.map(item => item.op)).toEqual(['ai_attach_file', 'ai_ask', 'save_ai_turn']);
+  expect(requests[1].args.project_id).toBe('project');
+  expect(JSON.parse(String(requests[1].args.prompt))).toEqual({
+    history: [], question, excerpts: files.slice(0, -1).map(file => ({ ...file, file: true })),
   });
-  await page.getByRole('button', { name: 'AI 채팅' }).click();
-  await page.getByRole('combobox', { name: '파일 첨부 시' }).selectOption('skill');
-  await page.getByRole('button', { name: '파일 첨부', exact: true }).click();
-  await expect(page.getByRole('button', { name: /스킬 · 저장됨/ })).toBeVisible();
-  await expect(page.getByText('잘못된 스킬 패키지')).toBeVisible();
 });
 
 test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고 일반 대화는 프로젝트를 보내지 않는다', async ({ page }) => {
