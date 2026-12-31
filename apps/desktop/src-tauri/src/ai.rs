@@ -223,7 +223,11 @@ fn codex_windows(result: &Value) -> Value {
             }));
         }
     }
-    json!({"windows":windows, "plan":limits["planType"].as_str()})
+    let mut result = json!({"windows":windows});
+    if let Some(plan) = limits["planType"].as_str() {
+        result["plan"] = json!(plan);
+    }
+    result
 }
 
 async fn codex_rpc(path: &Path, request: Value) -> Response {

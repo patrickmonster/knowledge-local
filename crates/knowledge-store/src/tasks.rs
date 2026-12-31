@@ -484,38 +484,38 @@ pub(super) fn finish(connection: &mut Connection, mut input: FinishInput) -> Res
         "UPDATE task_runs SET finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), finish_input=?2 WHERE id = ?1",
         params![entry.id, fingerprint],
     )?;
-    if let Some(todo) = &info.todo_id {
-        if status == "completed" || (status == "partial" && !prs.is_empty()) {
-            let todo = entries::read(&tx, &entry.project_id, todo)?;
-            if !matches!(todo.status.as_str(), "checklist" | "completed")
-                && (todo.status != "pending_release"
-                    || (todo.metadata.get("release_auto") == Some(&Value::Bool(true))
-                        && todo
-                            .metadata
-                            .get("release_task_id")
-                            .is_none_or(Value::is_null)))
-            {
-                let next = if prs.is_empty() {
-                    "completed"
-                } else {
-                    "pending_release"
-                };
-                let mut changes = Map::new();
-                if !prs.is_empty() {
-                    changes.insert("release_task_id".into(), json!(entry.id));
-                    changes.insert("release_auto".into(), json!(true));
-                    changes.insert("release_session_id".into(), json!(info.session_id));
-                    if todo
+    if let Some(todo) = &info.todo_id
+        && (status == "completed" || (status == "partial" && !prs.is_empty()))
+    {
+        let todo = entries::read(&tx, &entry.project_id, todo)?;
+        if !matches!(todo.status.as_str(), "checklist" | "completed")
+            && (todo.status != "pending_release"
+                || (todo.metadata.get("release_auto") == Some(&Value::Bool(true))
+                    && todo
                         .metadata
-                        .get("branch")
-                        .and_then(Value::as_str)
-                        .is_none_or(str::is_empty)
-                    {
-                        changes.insert("branch".into(), json!(info.branch));
-                    }
+                        .get("release_task_id")
+                        .is_none_or(Value::is_null)))
+        {
+            let next = if prs.is_empty() {
+                "completed"
+            } else {
+                "pending_release"
+            };
+            let mut changes = Map::new();
+            if !prs.is_empty() {
+                changes.insert("release_task_id".into(), json!(entry.id));
+                changes.insert("release_auto".into(), json!(true));
+                changes.insert("release_session_id".into(), json!(info.session_id));
+                if todo
+                    .metadata
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty)
+                {
+                    changes.insert("branch".into(), json!(info.branch));
                 }
-                workflow::patch(&tx, todo, Some(next.into()), changes)?;
             }
+            workflow::patch(&tx, todo, Some(next.into()), changes)?;
         }
     }
     tx.execute("DELETE FROM todo_leases WHERE task_id=?1", [&entry.id])?;
