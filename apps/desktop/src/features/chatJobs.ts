@@ -4,7 +4,7 @@ import { dispatch, errorMessage, type AiTurn, type ChatSummary, type AiRequest, 
 import { splitReply } from './chatFollowUp';
 import { conversationContext } from './conversationContext';
 
-type Message = Pick<AiTurn, 'question' | 'excerpts'> &
+type Message = Pick<AiTurn, 'question' | 'excerpts' | 'asked_at'> &
   Pick<AiRequest, 'model' | 'effort' | 'images' | 'project_id'> & { encoded?: (string | undefined)[] };
 
 type Job = {
@@ -13,6 +13,7 @@ type Job = {
   message: Message;
   request: string;
   answer: string;
+  answered_at?: string;
   interruption?: AiTurn['interruption'];
   follow_up?: string;
   activities: AiActivity[];
@@ -78,13 +79,14 @@ export function sendMessage(chat: ChatSummary, turns: AiTurn[], message: Message
 }
 
 function start(chat: ChatSummary, turns: AiTurn[], message: Message, queue: Message[]) {
+  message = { ...message, asked_at: new Date().toISOString() };
   const job: Job = { chat, turns, message, request: crypto.randomUUID(), answer: '', activities: [], state: 'asking', queue };
   publish([job, ...jobs.filter(item => item.chat.id !== chat.id)]);
   void ask(job);
 }
 
 async function ask({ request, message, chat, turns }: Job) {
-  const { question, excerpts, encoded, ...options } = message;
+  const { question, excerpts, encoded, asked_at, ...options } = message;
   // Keep raw binary data in the outgoing request only, just like native image inputs.
   const outgoing = excerpts.map((item, i) => encoded?.[i] ? { ...item, base64: encoded[i] } : item);
   const prompt = JSON.stringify({ ...conversationContext(turns), excerpts: outgoing, question });
@@ -133,13 +135,13 @@ async function ask({ request, message, chat, turns }: Job) {
   }
 
   function persist(reply: Pick<Job, 'answer' | 'activities' | 'follow_up' | 'interruption'>) {
-    const pending = update(request, { ...reply, state: 'saving', message: { question, excerpts, project_id: options.project_id } });
+    const pending = update(request, { ...reply, answered_at: new Date().toISOString(), state: 'saving', message: { asked_at, question, excerpts, project_id: options.project_id } });
     if (pending) void save(pending);
   }
 }
 
-async function save({ request, chat, turns, message, answer, follow_up, activities, interruption }: Job) {
-  const turn = { question: message.question, excerpts: message.excerpts, answer, follow_up, activities, interruption };
+async function save({ request, chat, turns, message, answer, follow_up, activities, interruption, answered_at }: Job) {
+  const turn = { asked_at: message.asked_at, answered_at, question: message.question, excerpts: message.excerpts, answer, follow_up, activities, interruption };
   try {
     const { id, provider, project_id } = chat;
     const saved = await dispatch('save_ai_turn', { id, provider, project_id, ...turn, request });

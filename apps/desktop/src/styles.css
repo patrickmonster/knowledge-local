@@ -545,7 +545,11 @@ button.stat-card:hover { border-color: var(--accent-line); }
 .ai-history-list { min-height: 0; overflow: auto; }
 .ai-history-list > p { margin: 6px 8px; }
 .ai-history-row { display: flex; align-items: center; gap: 3px; margin-bottom: 3px; }
-.ai-history-row > .icon-button { flex: none; }
+.ai-history-actions { display: grid; gap: 3px; }
+.ai-history-actions [aria-pressed="true"] { color: var(--accent-strong); background: var(--accent-soft); }
+.ai-message-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 4px; }
+.ai-question .ai-message-meta { justify-content: flex-end; }
+.ai-history .filter { flex: none; min-width: 0; }
 .ai-record { display: grid; gap: 4px; flex: 1; min-width: 0; border: none; background: transparent; border-radius: 6px; padding: 8px 10px; text-align: left; overflow-wrap: anywhere; }
 .ai-record small { color: var(--muted); }
 .ai-record:hover { background: var(--soft); }

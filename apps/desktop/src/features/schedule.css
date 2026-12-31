@@ -1,0 +1,68 @@
+.view-tabs > button, .schedule-title, .schedule-order button, .gantt-bar, .calendar-day > button {
+  appearance: none; padding: 0; background: transparent; border: 0;
+}
+.gantt-bar[data-editable=false] { cursor: pointer; }
+.view-tabs, .view-colors { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.view-tabs { flex-basis: 100%; min-width: 0; }
+.view-tabs > button { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); padding: 6px 8px; border-bottom: 2px solid transparent; }
+.view-tabs > button:hover { background: var(--soft); }
+.view-tabs > button[aria-pressed=true] { color: var(--accent-strong); border-color: var(--accent); font-weight: 650; }
+.view-settings { display: grid; gap: 10px; margin: 12px 0; }
+.view-settings .field { margin: 0; }
+.view-fields { display: grid; align-items: center; grid-template-columns: repeat(auto-fit,minmax(min(170px,100%),1fr)); gap: 8px 12px; }
+.view-fields > label { min-width: 0; }
+.view-colors { gap: 10px; }
+.view-colors label { display: inline-flex; align-items: center; gap: 4px; }
+.view-colors input[type=color] { padding: 0; width: 24px; height: 24px; cursor: pointer; }
+.view-settings select, .schedule-toolbar select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+.schedule { position: relative; min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 230px; gap: 10px; }
+.schedule > output { position: absolute; bottom: 8px; left: 50%; z-index: 6; border-radius: 6px; padding: 5px 8px; color: var(--accent-contrast); background: var(--accent); pointer-events: none; }
+.schedule-add { margin-left: auto; }
+.gantt-scroll, .calendar-scroll { min-height: 0; flex: 1; overflow: auto; isolation: isolate; border: 1px solid var(--border); border-radius: var(--corner); background: var(--surface); }
+.gantt-plane { --name: clamp(155px, 22vw, 245px); position: relative; width: calc(var(--name) + var(--width)); min-height: 100%; overflow: clip; }
+.gantt-row[data-group-start=true] { box-shadow: inset 0 2px 0 var(--accent-line); }
+.gantt-row[data-group-start=true] .gantt-name { border-top: 2px solid var(--accent-line); }
+.gantt-row, .gantt-heading { display: flex; height: 54px; border-bottom: 1px solid var(--border); }
+.gantt-heading { position: sticky; top: 0; z-index: 5; height: 38px; background: var(--soft); }
+.gantt-name { position: sticky; left: 0; z-index: 4; display: flex; align-items: center; flex: none; width: var(--name); padding: 0 10px; gap: 7px; border-right: 1px solid var(--border); background: var(--surface); }
+.gantt-heading .gantt-name { background: var(--soft); }
+.gantt-dates { display: flex; overflow: hidden; }
+.gantt-dates span { flex: none; display: grid; place-items: center; font-size: 12px; color: var(--muted); border-right: 1px solid var(--border); overflow: hidden; white-space: nowrap; }
+.gantt-dates [aria-current=date] { color: var(--accent-contrast); background: var(--accent); font-weight: bold; }
+.gantt-today { position: absolute; top: 0; bottom: 0; width: var(--unit); background: var(--accent-soft); border-left: 1px solid var(--accent); pointer-events: none; }
+.schedule-title { flex: 1; min-width: 0; text-align: left; }
+.schedule-title strong, .schedule-title small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-title small { color: var(--muted); margin-top: 2px; }
+.schedule-title:hover, .schedule-order button:hover { color: var(--accent-strong); }
+.schedule-order { display: grid; color: var(--quiet); gap: 2px; }
+.schedule-order button { display: grid; place-items: center; width: 16px; height: 16px; }
+.gantt-lane { position: relative; flex: 1; background-image: linear-gradient(to left, var(--border) 1px, transparent 1px); background-size: var(--unit) 100%; overflow: hidden; touch-action: pan-y; user-select: none; }
+.gantt-lane:hover { background-color: color-mix(in srgb,var(--accent) 4%, transparent); }
+.gantt-bar, .gantt-selection { position: absolute; top: 12px; height: 30px; min-width: 5px; border-radius: 6px; }
+.gantt-bar { display: flex; align-items: center; justify-content: flex-start; overflow: hidden; cursor: grab; touch-action: none; color: white; font-weight: 600; text-shadow: 0 1px 3px #0009; font-size: 12px; }
+.gantt-bar:hover { box-shadow: inset 0 0 0 2px var(--text); }
+.gantt-selection { pointer-events: none; background: var(--accent-soft); border: 1px solid var(--accent); }
+.gantt-progress { position: absolute; inset: 0 auto 0 0; background: #0003; }
+.gantt-caption { position: relative; margin: 0 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.gantt-diamond { margin-left: 4px; font-size: 16px; }
+.gantt-bar i { position: absolute; top: 0; bottom: 0; width: min(8px, 25%); cursor: ew-resize; }
+.gantt-bar i:hover { background: #0003; }
+.gantt-bar i:first-of-type { left: 0; }
+.gantt-bar i:last-of-type { right: 0; }
+.gantt-links { pointer-events: none; position: absolute; left: var(--name); top: 38px; stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); min-width: 560px; }
+.calendar-grid > strong { text-align: center; background: var(--soft); padding: 6px; position: sticky; top: 0; }
+.calendar-day { border: solid var(--border); border-width: 1px 1px 0 0; min-height: 93px; padding: 5px; }
+.calendar-day[data-outside=true] { background: var(--list-bg); color: var(--muted); }
+.calendar-day[aria-current=date] { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
+.calendar-day > button:first-child { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 2px; }
+.calendar-day > button:first-child:disabled { opacity: 1; }
+.calendar-day .calendar-event { display: block; width: 100%; border-left: 4px solid; background: var(--soft); margin-top: 3px; padding: 3px 5px; border-radius: 3px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.calendar-day .calendar-event:hover { background: var(--accent-soft); }
+.menu-preview .schedule { height: 215px; }
+.menu-screen .list-head { max-height: 46%; overflow: auto; }
+.schedule-screen .list-head > .knowledge-actions { display: none; }
+.schedule-screen .list-head > details { flex-basis: auto; }
+.schedule-screen .list-head > details[open] { flex-basis: 100%; }
+.menu-screen .list-body:has(> .schedule) { display: flex; flex-direction: column; }
+.menu-screen .list-body > .schedule { flex: 1; }

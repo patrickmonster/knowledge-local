@@ -2248,3 +2248,57 @@ fn repeated_requests_keep_literal_case_but_fold_prose() {
     assert_eq!(items[0]["count"], 3);
     assert_eq!(items[0]["command"], "SET THE LABEL TO `OK`!");
 }
+
+#[test]
+fn chat_pins_and_message_times_survive_reopen_and_search_is_scoped() {
+    let root = tempdir().unwrap();
+    let mut store = Store::open(root.path()).unwrap();
+    let p = project(&mut store, "/chat-history");
+    let id = uuid::Uuid::new_v4().to_string();
+    let first = json!({"provider":"codex","project_id":p,"id":id,"question":"원문","answer":"Answer%","excerpts":[],
+        "request":uuid::Uuid::new_v4().to_string(),"asked_at":"2026-12-31T01:00:00Z","answered_at":"2026-12-31T01:01:00Z"});
+    let initial = call(&mut store, "save_ai_turn", first.clone());
+    let mut second = first.clone();
+    second["id"] = json!(uuid::Uuid::new_v4().to_string());
+    second["request"] = second["id"].clone();
+    second["answer"] = json!("다른 답변");
+    call(&mut store, "save_ai_turn", second.clone());
+    let scope = json!({"project_id":p});
+    assert_eq!(
+        call(&mut store, "list_ai_chats", scope.clone())[0]["id"],
+        second["id"]
+    );
+    let mut pin = json!({"id":id,"project_id":p,"provider":"codex","pinned":true});
+    assert!(
+        store
+            .call(
+                "pin_ai_chat",
+                json!({"id":id,"provider":"codex","pinned":true})
+            )
+            .is_err()
+    );
+    call(&mut store, "pin_ai_chat", pin.clone());
+    drop(store);
+    let mut store = Store::open(root.path()).unwrap();
+    let list = call(&mut store, "list_ai_chats", scope.clone());
+    assert_eq!(list[0]["id"], id);
+    assert_eq!(list[0]["pinned"], true);
+    assert_eq!(list[0]["updated_at"], initial["updated_at"]);
+    let turns = call(&mut store, "get_ai_chat", first.clone());
+    assert_eq!(turns[0]["asked_at"], first["asked_at"]);
+    assert_eq!(turns[0]["answered_at"], first["answered_at"]);
+    assert_eq!(
+        call(
+            &mut store,
+            "list_ai_chats",
+            json!({"project_id":p,"query":"answer%"})
+        ),
+        json!([list[0]])
+    );
+    pin["pinned"] = json!(false);
+    call(&mut store, "pin_ai_chat", pin);
+    assert_eq!(
+        call(&mut store, "list_ai_chats", scope)[0]["id"],
+        second["id"]
+    );
+}

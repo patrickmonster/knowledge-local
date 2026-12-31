@@ -1,3 +1,4 @@
+import { copyText } from './copyText';
 import { clearChatJobs } from './chatJobs';
 import { useCallback, useEffect, useState } from 'react';
 import { ArchiveRestore, Copy, DatabaseBackup, Download, Gauge, HardDrive, Keyboard, Monitor, Plug, RefreshCw, Settings2 } from 'lucide-react';
@@ -9,30 +10,6 @@ import { OAuthSettings } from './OAuth';
 import { tabLimit, workspaceShortcuts } from '../workspaceTabs';
 import { useLanguage } from '../i18n';
 import { clientFiles, mcpConfig, type Client, type Transport } from './mcp-config';
-
-async function copyText(value: string) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(value);
-      return;
-    } catch {
-      // 일부 네이티브 WebView에서 Clipboard API를 제공하지 않아 선택 복사를 시도한다.
-    }
-  }
-  const field = document.createElement('textarea');
-  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-  field.value = value;
-  field.className = 'clipboard-field';
-  field.setAttribute('readonly', '');
-  document.body.append(field);
-  field.select();
-  try {
-    if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
-  } finally {
-    field.remove();
-    focused?.focus();
-  }
-}
 
 export function Settings({ settings, onSettings, onRestore, guardRestore, updates }: {
   updates: ReturnType<typeof useUpdates>;

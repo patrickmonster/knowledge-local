@@ -24,7 +24,10 @@ stdio 클라이언트는 knowledge-mcp를 인자 없이 실행한다. HTTP는 12
 
 화면을 요청받으면 어떤 동작으로 무엇을 기록할지, 한 건의 기준과 나중에 찾을 값을 먼저 파악한다. `list_menus`로 기존 구성을 확인하고 사용자에게 바로 쓸 수 있는 안을 제시한다. 결과가 달라지는 질문만 추천 답변과 함께 하나씩 묻는다.
 
-- `layout`은 기존 문서 목록인 `list`, 비교용 `table`, 개별 요약용 `cards`, 첫 번째 선택 필드의 순서를 표시하는 `progress` 중에서 정한다.
+- `layout`은 기존 문서 목록인 `list`, 비교용 `table`, 개별 요약용 `cards`, 첫 번째 선택 필드의 순서를 표시하는 `progress`, 가로 일정 `gantt`, 월간 일정 `calendar` 중에서 정한다.
+- `create_menu`와 `update_menu`의 `layout`과 `layoutConfig`는 기본 보기, `views`는 추가 보기별 설정이다. 예를 들어 `{"layout":"gantt","layoutConfig":{"titleField":"작업명","startField":"시작일","endField":"종료일","subtitleField":"브랜치","statusField":"상태","colors":{"완료":"#10B981"},"defaultZoom":"day","editable":true},"views":{"table":{},"calendar":{"startField":"시작일","endField":"종료일"}}}`로 같은 항목을 세 가지 방식으로 표시한다. 일정에는 별도 실행 도구가 필요 없다. 날짜는 YYYY-MM-DD이고 종료일을 포함한다. 종료일이 없으면 하루 일정이다. `defaultZoom`은 `day`, `week`, `month`를 지원한다.
+- 설정은 필드의 저장 키를 사용한다. `filterField`와 `filterValue`는 부분 일치 필터, `sortField`와 `descending`은 정렬, `groupField`는 그룹에 사용한다. 간트의 `assigneeField`, `progressField`, `milestoneField`, `parentField`, `dependencyField`, `todoField`, `taskField`는 각각 담당자, 진행률(0~100), 마일스톤 여부, 상위 문서 ID 또는 작업명, 쉼표로 나눈 선행 문서 ID 또는 작업명, 할 일 ID, 작업 이력 ID다.
+- 설정 객체를 전달하면 해당 객체 전체가 교체되므로 먼저 `list_menus`로 읽고 변경할 값만 수정해 전달한다. `views`를 생략하고 기본 레이아웃만 변경하면 이전 보기도 남는다. 기존 문서의 종류나 필드 키는 그대로 유지한다.
 - 표·카드·단계형은 첫 필드를 제목으로 새 기록을 추가한다. `fields`의 각 필드에는 이름과 유형을 지정한다. `barcode`는 내장 스캐너를 호출해 읽은 값을 문자열로 저장한다. 같은 값을 다시 추가하면 별도 기록이 생긴다.
 - 필드의 `name`은 문서 본문, HTML 배치, 계산 도구에서 공유하는 저장 키다. 기존 필드의 표시 이름을 변경할 때는 `name`을 유지하고 `label`만 바꾼다. 예를 들어 `{"name":"수량","label":"입고 수량","type":"number"}`는 기존 수량 값을 그대로 보여 준다.
 - `html`은 입력 도구를 배치하는 선택 설정이다. `section`, `div`, `h2`, `h3`, `p`, `span`, `strong`, `small`, `br`, `hr`과 `<menu-field name="필드 이름"></menu-field>`를 조합한다. `div`에 `data-columns="2"` 또는 `"3"`을 지정할 수 있다. 빠진 필드는 마지막에 자동으로 붙는다. 스크립트, 이벤트 속성과 외부 라이브러리 주소는 실행하지 않는다. `template`은 각 기록의 Markdown 본문이다.

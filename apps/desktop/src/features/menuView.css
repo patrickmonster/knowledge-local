@@ -1,5 +1,5 @@
 .menu-layout { margin-top: 12px; }
-.menu-layout .button[aria-pressed="true"] { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent-line); }
+.view-select .button[aria-pressed="true"], .menu-layout .button[aria-pressed="true"] { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent-line); }
 .menu-preview { max-height: 240px; overflow: auto; margin: 8px 0; font-size: 12px; }
 .menu-table { overflow: auto; }
 .menu-table table { width: 100%; border-spacing: 0; text-align: left; background: var(--surface); }

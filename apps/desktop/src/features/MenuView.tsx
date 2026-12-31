@@ -1,20 +1,23 @@
-import { Check, Columns3, List, Route, Table2 } from 'lucide-react';
+import { Schedule } from './Schedule';
+import { useLayoutLabels } from './MenuViews';
+import { iso, today } from './scheduleModel';
+import { CalendarDays, ChartGantt, Check, Columns3, List, Route, Table2 } from 'lucide-react';
 import type { KnowledgeDocument } from '../api';
 import { useLanguage } from '../i18n';
-import { joinBody, menuLayouts, splitBody, type CustomMenu, type MenuField, type MenuLayout } from '../menus';
+import { scheduled, joinBody, menuLayouts, splitBody, type CustomMenu, type MenuField, type MenuLayout } from '../menus';
 import { useKnowledgeLanguage } from './knowledgeLanguage';
 import './menuView.css';
 
 type Item = Pick<KnowledgeDocument, 'id' | 'title' | 'body' | 'favorite'>;
-type View = Pick<CustomMenu, 'fields' | 'layout'>;
-const icons = { list: List, table: Table2, cards: Columns3, progress: Route };
+type View = Pick<CustomMenu, 'fields' | 'layout' | 'layoutConfig'>;
+const icons = { list: List, table: Table2, cards: Columns3, progress: Route, gantt: ChartGantt, calendar: CalendarDays };
 
 export function LayoutPicker({ value, change }: { value: MenuLayout; change: (value: MenuLayout) => void }) {
   const text = useKnowledgeLanguage();
-  const labels = {
-    list: text('List', '목록'), table: text('Table', '표'), cards: text('Cards', '카드'), progress: text('Progress', '단계형'),
-  };
+  const labels = useLayoutLabels();
   const hints = {
+    gantt: text('Compare date ranges on a timeline.', '작업 기간을 가로 타임라인에서 비교해요.'),
+    calendar: text('See one month at a time.', '일정을 월간 달력에 표시해요.'),
     list: text('Open documents from a compact list.', '목록에서 긴 문서를 하나씩 열어봐요.'),
     table: text('Compare the same fields across items.', '여러 항목의 값을 나란히 비교해요.'),
     cards: text('Scan a summary of each item.', '항목마다 주요 정보를 카드 한 장에 모아 봐요.'),
@@ -50,6 +53,7 @@ function Stages({ field, value }: { field: MenuField; value: string }) {
 export function MenuRows({ menu, items, open }: { menu: View; items: Item[]; open?: (id: string) => void }) {
   const { t } = useLanguage();
   const text = useKnowledgeLanguage();
+  if (scheduled(menu.layout)) return <Schedule menu={menu} items={items} open={open} />;
   const rows = items.map(item => {
     const values = new Map(splitBody(item.body ?? '').properties);
     return { ...item, title: (item.favorite ? '★ ' : '') + item.title, get: (field: MenuField) => {
@@ -95,7 +99,7 @@ export function MenuPreview({ menu }: { menu: View }) {
     body: joinBody(menu.fields.map(field => {
       const sample = {
         barcode: '000' + (index + 1), select: field.options?.[index] ?? field.options?.[0] ?? '', text: text('Example', '예시'),
-        date: '2027-01-0' + (index + 1), number: String((index + 1) * 10), checkbox: String(!index),
+        date: iso(today() + index + (field === menu.fields.find(f => f.type === 'date') ? 0 : 3)), number: String((index + 1) * 10), checkbox: String(!index),
       };
       return [field.name, sample[field.type]];
     }), ''),

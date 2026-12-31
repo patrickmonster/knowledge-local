@@ -6,10 +6,20 @@ export type FieldType = typeof fieldTypes[number];
 export type MenuField = { name: string; label?: string; type: FieldType; options?: string[] };
 export const menuIcons = ['folder', 'users', 'bug', 'lightbulb', 'star', 'calendar', 'package', 'flag'] as const;
 export type MenuIcon = typeof menuIcons[number];
-export const menuLayouts = ['list', 'table', 'cards', 'progress'] as const;
+export const menuLayouts = ['list', 'table', 'cards', 'progress', 'gantt', 'calendar'] as const;
 export type MenuLayout = typeof menuLayouts[number];
 export type MenuTool = { label: string; packages: string[]; code: string };
-export type CustomMenu = { tool?: MenuTool | null; id: string; layout?: MenuLayout; html?: string; name: string; icon: MenuIcon; fields: MenuField[]; template: string };
+export type Zoom = 'day' | 'week' | 'month';
+export const bindings = ['titleField', 'startField', 'endField', 'statusField', 'subtitleField', 'assigneeField',
+  'progressField', 'milestoneField', 'parentField', 'dependencyField', 'todoField', 'taskField',
+  'filterField', 'sortField', 'groupField'] as const;
+export type Binding = typeof bindings[number];
+export type LayoutConfig = Partial<Record<Binding, string>> & {
+  defaultZoom?: Zoom; editable?: boolean; colors?: Record<string, string>;
+  filterValue?: string; descending?: boolean; order?: string[];
+};
+export type MenuViews = Partial<Record<MenuLayout, LayoutConfig>>;
+export type CustomMenu = { layoutConfig?: LayoutConfig; views?: MenuViews; tool?: MenuTool | null; id: string; layout?: MenuLayout; html?: string; name: string; icon: MenuIcon; fields: MenuField[]; template: string };
 export type MenuRoute = `menu:${string}`;
 
 export const MenusContext = createContext<CustomMenu[]>([]);
@@ -44,7 +54,13 @@ export function readMenus(value: unknown): CustomMenu[] {
   if (!Array.isArray(value)) return [];
   return value.filter((menu): menu is CustomMenu => Boolean(menu) && typeof menu.id === 'string'
     && typeof menu.name === 'string' && typeof menu.template === 'string' && Array.isArray(menu.fields)
-    && (menu.tool == null || Boolean(readTool(menu.tool))));
+    && (menu.tool == null || Boolean(readTool(menu.tool)))
+    && menu.fields.every((field: MenuField) => typeof field?.name === 'string')
+    && (menu.layout == null || menuLayouts.includes(menu.layout))
+    && (menu.layoutConfig == null || Boolean(readConfig(menu.layoutConfig, menu.fields)))
+    && (menu.views == null || (typeof menu.views === 'object' && !Array.isArray(menu.views)
+      && Object.entries(menu.views).every(([key, config]) => menuLayouts.includes(key as MenuLayout)
+        && key !== (menu.layout ?? 'list') && readConfig(config, menu.fields)))));
 }
 
 export type Property = [name: string, value: string];
@@ -77,4 +93,39 @@ export function setProperty(body: string, name: string, value: string): string {
 
 export function menuBody(menu: CustomMenu): string {
   return joinBody(menu.fields.map((field) => [field.name, '']), menu.template);
+}
+
+export function scheduled(layout?: MenuLayout) {
+  return layout === 'gantt' || layout === 'calendar';
+}
+
+export function viewConfigs(menu: Pick<CustomMenu, 'layout' | 'layoutConfig' | 'views'>): MenuViews {
+  return { [menu.layout ?? 'list']: menu.layoutConfig ?? {}, ...menu.views };
+}
+
+export function selectDefault(views: MenuViews, layout: MenuLayout): { layout: MenuLayout; layoutConfig: LayoutConfig; views: MenuViews } {
+  const { [layout]: config, ...others } = views;
+  return { layout, layoutConfig: config ?? {}, views: others };
+}
+
+export function readConfig(value: unknown, fields: MenuField[]): LayoutConfig | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
+    if (bindings.includes(key as Binding)) {
+      if (entry !== '' && !fields.some(field => field.name === entry)) return;
+    } else if (key === 'colors') {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
+        !Object.values(entry).every(color => typeof color === 'string' && /^#[\da-f]{6}$/i.test(color))) return;
+    } else if (key === 'defaultZoom') {
+      if (!['day', 'week', 'month'].includes(entry)) return;
+    } else if (key === 'editable' || key === 'descending') {
+      if (typeof entry !== 'boolean') return;
+    } else if (key === 'filterValue') {
+      if (typeof entry !== 'string') return;
+    } else if (key === 'order') {
+      if (!Array.isArray(entry) || !entry.every(id => typeof id === 'string')) return;
+    } else return;
+  }
+  return value as LayoutConfig;
 }

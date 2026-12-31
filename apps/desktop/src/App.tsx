@@ -341,6 +341,7 @@ function Workspace({ dark, settings, setSettings }: {
       openDocument={openDocument} openDecision={id => void navigate('decision', id)}
       openGraph={() => void navigate('graph')} openDocuments={() => void navigate('documents')} />;
     if (route === 'documents' || route === 'wiki' || isMenuRoute(route)) return <Documents key={liveKey} projectId={project.id}
+      saveMenu={saveMenu} openRelated={(kind, id) => void navigate(kind, id)}
       wiki={route === 'wiki'} menu={menus.find(menu => menuKind(menu) === route)} openId={destination} />;
     if (route === 'graph') return <Suspense fallback={<Loading />}>
       <GraphView key={liveKey} projectId={project.id} startNode={destination} indexProject={indexProject} isIndexing={busy}
