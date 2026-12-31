@@ -27,6 +27,25 @@ use crate::office::Format;
 use crate::parser::SourceParser;
 use crate::scan::{MAX_IMPORT_BYTES, Scanner};
 
+/// Extract a user-selected attachment with the same bounded Office/PDF parser as indexing.
+pub fn attachment_text(name: &str, bytes: &[u8]) -> Result<String> {
+    if let Some(format) = Format::from_path(Path::new(name)) {
+        let source = format.extract(name, bytes, "")?;
+        return Ok(source
+            .chunks
+            .into_iter()
+            .map(|c| c.body)
+            .collect::<Vec<_>>()
+            .join("\n"));
+    }
+    let text = std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}');
+    ensure!(
+        !text.contains('\0') && !text.trim().is_empty(),
+        "텍스트가 없는 첨부 파일"
+    );
+    Ok(text.to_owned())
+}
+
 /// SQLite와 프로젝트별 분석 결과를 전용 작업 스레드에서 사용하는 로컬 엔진이다.
 pub struct Engine {
     dir: PathBuf,
@@ -76,6 +95,17 @@ impl Engine {
         match op {
             "index_project" => self.index(&project, serde_json::from_value(args)?),
             "get_index_status" => self.status(&project),
+            "chat_outline" => {
+                let mut statement = self.conn.prepare("SELECT source_key,
+                  (SELECT json_extract(payload,'$.body') FROM chunks c WHERE c.project_id=s.project_id
+                    AND c.source_scope='file' AND c.source_key=s.source_key ORDER BY line LIMIT 1)
+                  FROM sources s WHERE project_id=?1 AND scope='file'
+                  ORDER BY CASE WHEN lower(source_key) LIKE 'readme%' THEN 0
+                    WHEN lower(source_key) IN ('package.json','cargo.toml','pyproject.toml','go.mod','build.gradle','pom.xml') THEN 1
+                    WHEN instr(source_key,'/')=0 THEN 2 ELSE 3 END,length(source_key),source_key LIMIT 60")?;
+                let rows=statement.query_map([project],|r|Ok(json!({"path":r.get::<_,String>(0)?,"body":r.get::<_,Option<String>>(1)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(json!(rows))
+            }
             "chunk_page" => {
                 let after = args["after"].as_i64().unwrap_or_default();
                 let mut query=self.conn.prepare_cached("SELECT seq,payload FROM chunks WHERE project_id=?1 AND seq>?2 ORDER BY seq LIMIT 128")?;

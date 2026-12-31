@@ -33,7 +33,61 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "submit_feedback",
         "검색 결과 평가",
-        "project_id* search_id* helpful* body",
+        "project_id* search_id* helpful* body document_id revision",
+        true,
+    ),
+    (
+        "get_usage_stats",
+        "프로젝트 활동 및 할 일 통계",
+        "project_id* days",
+        false,
+    ),
+    (
+        "list_project_upstreams",
+        "연결된 상위 프로젝트",
+        "project_id*",
+        false,
+    ),
+    (
+        "request_project_upstream",
+        "로컬 프로젝트를 상위 기준으로 연결",
+        "project_id* upstream_id*",
+        true,
+    ),
+    (
+        "remove_project_upstream",
+        "상위 프로젝트 연결 해제",
+        "project_id* upstream_id*",
+        true,
+    ),
+    (
+        "create_upstream_issue",
+        "연결된 상위 프로젝트에 질의",
+        "project_id* upstream_id* title* body*",
+        true,
+    ),
+    (
+        "add_project_repository",
+        "저장소 주소 추가",
+        "project_id* repository*",
+        true,
+    ),
+    (
+        "remove_project_repository",
+        "저장소 주소 해제",
+        "project_id* repository*",
+        true,
+    ),
+    (
+        "import_github_issues",
+        "앱에서 연결한 저장소 이슈 가져오기 (페이지당 100개)",
+        "project_id* page",
+        true,
+    ),
+    (
+        "check_task_deployments",
+        "연결된 저장소의 PR 병합·배포 확인",
+        "project_id*",
         true,
     ),
     ("check_health", "로컬 서비스 상태", "", false),
@@ -107,13 +161,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_rule",
         "규칙 추가",
-        "project_id* title* body status",
+        "project_id* title* body status category",
         true,
     ),
     (
         "update_rule",
         "규칙 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision category",
         true,
     ),
     ("delete_rule", "규칙 삭제", "project_id* id* revision", true),
@@ -138,13 +192,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_task_prompt",
         "작업 프롬프트 추가",
-        "project_id* title* body status",
+        "project_id* title* body status metadata",
         true,
     ),
     (
         "update_task_prompt",
         "작업 프롬프트 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision metadata",
         true,
     ),
     (
@@ -180,7 +234,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "update_issue",
         "이슈 수정. 전달한 속성만 변경",
-        "project_id* id* title body status blocking revision",
+        "project_id* id* title body status revision issue_kind area_id assignee_label tags document_id task_id todo_id blocking",
         true,
     ),
     (
@@ -203,8 +257,8 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ),
     (
         "import_project",
-        "이 PC의 가져오기 JSON 파일(절대 경로)을 문서와 항목이 없는 프로젝트에 가져옴",
-        "project_id* path*",
+        "JSON·Markdown ZIP 가져오기. preview로 확인 후 기존 프로젝트에는 merge로 중복 건너뛰기",
+        "project_id* path* preview merge",
         true,
     ),
     (
@@ -229,7 +283,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_documents",
         "문서 목록",
-        "project_id* query tag kind limit offset trash",
+        "project_id* query tag kind status author area_id updated_since updated_until limit offset trash",
         false,
     ),
     ("get_document", "문서 열기", "project_id* id*", false),
@@ -248,13 +302,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_document",
         "지식 문서 작성",
-        "project_id* title* body* kind tags",
+        "project_id* title* body* kind tags status metadata",
         true,
     ),
     (
         "update_document",
         "현재 버전을 확인하고 문서 수정",
-        "project_id* id* revision* title body tags kind status",
+        "project_id* id* revision* title body tags kind status metadata",
         true,
     ),
     (
@@ -266,7 +320,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "link_documents",
         "문서 연결",
-        "project_id* id* target_id*",
+        "project_id* id* target_id* relation",
         true,
     ),
     (
@@ -278,22 +332,135 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "grep_documents",
         "정확한 문자열 검색",
-        "project_id* query*",
+        "project_id* query pattern regex case_sensitive context status kind tags limit offset",
         false,
     ),
     (
         "search_knowledge",
         "문서와 코드 검색. mode는 keyword, semantic, hybrid, graph",
-        "project_id* query* mode budget depth",
+        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind",
         false,
     ),
     (
         "search_across_projects",
         "허용된 프로젝트 통합 검색",
-        "query* mode",
+        "query* mode project_ids no_synonyms limit status kind",
         false,
     ),
-    ("list_rules", "저장한 프로젝트 규칙", "project_id*", false),
+    (
+        "get_document_graph",
+        "문서 관계 그래프",
+        "project_id* center_id depth status kinds limit suggest min_similarity",
+        false,
+    ),
+    (
+        "list_concept_queue",
+        "개념 추출 대기열",
+        "project_id* kinds limit",
+        false,
+    ),
+    (
+        "save_document_concepts",
+        "문서 개념과 근거 저장",
+        "project_id* document_id* revision* concepts* relations",
+        true,
+    ),
+    (
+        "get_concept_graph",
+        "개념 관계 그래프",
+        "project_id* concept_id depth document_id type limit",
+        false,
+    ),
+    (
+        "get_concept",
+        "개념 근거와 관계",
+        "project_id* concept_id*",
+        false,
+    ),
+    (
+        "vector_projection",
+        "벡터 PCA 좌표",
+        "project_id* dimensions limit",
+        false,
+    ),
+    (
+        "vector_neighbors",
+        "청크와 코사인 이웃",
+        "project_id* id* limit",
+        false,
+    ),
+    (
+        "retry_embeddings",
+        "실패한 임베딩 재시도",
+        "project_id*",
+        true,
+    ),
+    (
+        "reindex_project_embeddings",
+        "임베딩 재생성",
+        "project_id*",
+        true,
+    ),
+    (
+        "get_search_thresholds",
+        "검색 검토 기준",
+        "project_id*",
+        false,
+    ),
+    (
+        "set_search_thresholds",
+        "검색 검토 기준 변경",
+        "project_id* vector_p95_ms scanned_chunks",
+        true,
+    ),
+    (
+        "retrieval_dataset",
+        "검색 피드백 평가 표본",
+        "project_id*",
+        false,
+    ),
+    (
+        "benchmark_retrieval",
+        "평가 표본 하나 검색",
+        "project_id* query* mode no_synonyms relevant* reranker chunk_size",
+        false,
+    ),
+    (
+        "run_retrieval_benchmark",
+        "검색 설정 비교 및 저장",
+        "project_id* name configurations*",
+        true,
+    ),
+    (
+        "list_benchmark_runs",
+        "검색 평가 이력",
+        "project_id* limit offset",
+        false,
+    ),
+    (
+        "recommend_retrieval_settings",
+        "검색 설정 추천",
+        "project_id* run_id priority max_p95_ms",
+        false,
+    ),
+    (
+        "get_benchmark_monitor",
+        "검색 품질 예약 상태",
+        "project_id*",
+        false,
+    ),
+    (
+        "set_benchmark_monitor",
+        "검색 품질 평가 예약",
+        "project_id* enabled run_id interval_hours quality_drop latency_increase",
+        true,
+    ),
+    (
+        "list_rules",
+        "저장한 프로젝트 규칙",
+        "project_id* category",
+        false,
+    ),
     ("list_skills", "스킬 목록", "project_id* query", false),
     ("get_skill", "스킬 상세", "project_id* id*", false),
     (
@@ -308,34 +475,145 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "project_id* query",
         false,
     ),
-    ("get_task_prompt", "프롬프트 원문", "project_id* id*", false),
+    (
+        "get_task_prompt",
+        "이름이나 요청으로 활성 프롬프트 선택 및 변수 적용",
+        "project_id* id prompt_id name request arguments",
+        false,
+    ),
+    (
+        "list_callable_triggers",
+        "활성 프롬프트의 호출 문구와 변수",
+        "project_id*",
+        false,
+    ),
+    (
+        "copy_rules",
+        "다른 프로젝트로 규칙 복사",
+        "project_id* target_project_id* ids category",
+        true,
+    ),
+    (
+        "get_document_templates",
+        "표준 문서 양식",
+        "project_id",
+        false,
+    ),
+    (
+        "create_templated_document",
+        "필수 절을 검증하고 문서 작성",
+        "project_id* kind* title* body sections status tags metadata",
+        true,
+    ),
+    (
+        "review_document",
+        "초안 승인 또는 반려",
+        "project_id* id* revision* outcome* reason*",
+        true,
+    ),
+    (
+        "get_document_reviews",
+        "문서 검토 이력",
+        "project_id* id*",
+        false,
+    ),
+    (
+        "assign_recheck_owner",
+        "재확인 담당과 주기 설정",
+        "project_id* id* assignee interval_days remove",
+        true,
+    ),
+    (
+        "confirm_recheck",
+        "문서 재확인 기록",
+        "project_id* id* revision* note",
+        true,
+    ),
+    (
+        "get_recheck",
+        "재확인 일정과 기록",
+        "project_id* id*",
+        false,
+    ),
+    (
+        "list_due_rechecks",
+        "기한이 지난 재확인 목록",
+        "project_id*",
+        false,
+    ),
+    (
+        "save_wiki_section",
+        "현재 위키 버전의 UTF-8 바이트 범위 편집",
+        "project_id* id* revision* start* end* original* replacement* reason",
+        true,
+    ),
+    (
+        "list_attachments",
+        "문서 또는 이슈 첨부 목록",
+        "project_id* owner_kind* owner_id*",
+        false,
+    ),
+    (
+        "upload_attachment",
+        "서식 없는 텍스트 또는 이미지 첨부",
+        "project_id* owner_kind* owner_id* name* data_base64*",
+        true,
+    ),
+    (
+        "download_attachment",
+        "첨부 파일의 base64 데이터",
+        "project_id* owner_kind* owner_id* id*",
+        false,
+    ),
+    (
+        "delete_attachment",
+        "첨부 파일 삭제",
+        "project_id* owner_kind* owner_id* id*",
+        true,
+    ),
+    (
+        "reextract_attachment",
+        "첨부 텍스트 다시 추출",
+        "project_id* owner_kind* owner_id* id*",
+        true,
+    ),
     (
         "start_task",
         "작업 시작과 맥락 조회. 재시도 시 같은 request_key 사용",
-        "project_id* title* body request_key* branch worktree paths graph_nodes session_id agent todo_id context_mode token_budget",
+        "project_id* title* body request_key* branch worktree paths graph_nodes session_id agent todo_id context_mode token_budget related_project_ids",
         true,
     ),
     (
         "get_task_context",
         "기존 작업 맥락 조회",
-        "project_id* id*",
+        "project_id* id* related_project_ids",
         false,
     ),
     ("get_task_run", "작업 상세", "project_id* id*", false),
     (
         "list_task_runs",
         "작업 이력",
-        "project_id* query status",
+        "project_id* query status todo_id older_than_days limit",
         false,
     ),
-    ("resume_task", "중단 작업 인계", "project_id* id*", true),
     (
-        "finish_task",
-        "결과와 이력 저장",
-        "project_id* id* body* status",
+        "resume_task",
+        "작업 재개. 실행 중인 작업을 인계하려면 takeover_session_id로 현재 세션을 지정하세요. 이후 변경 시 반환된 session_id를 사용하세요",
+        "project_id* id* revision takeover_session_id",
         true,
     ),
-    ("cancel_task", "작업 취소", "project_id* id* body", true),
+    (
+        "finish_task",
+        "결과와 이력 저장. 할 일에 연결했거나 인계한 작업은 현재 session_id가 필요합니다",
+        "project_id* id* body* status revision session_id documents pull_requests decisions used_sources misleading_sources missing_knowledge",
+        true,
+    ),
+    (
+        "cancel_task",
+        "작업 취소. 할 일에 연결했거나 인계한 작업은 현재 session_id가 필요합니다",
+        "project_id* id* body session_id revision",
+        true,
+    ),
     ("list_memories", "기억 목록", "project_id* query", false),
     ("search_memory", "기억 검색", "project_id* query*", false),
     ("save_memory", "기억 추가", "project_id* title* body*", true),
@@ -349,43 +627,133 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_todos",
         "할 일 목록",
-        "project_id* status query",
+        "project_id* status query priority category limit",
         false,
     ),
     (
         "create_todo",
         "할 일 등록",
-        "project_id* title* body status",
+        "project_id* title* body status priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
         true,
     ),
     (
         "update_todo",
         "할 일 수정",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status revision priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
         true,
     ),
     (
         "list_issues",
         "이슈 목록",
-        "project_id* status query",
+        "project_id* status query issue_kind area_id assignee_label todo_id task_id limit",
         false,
     ),
     (
         "create_issue",
         "이슈 등록",
-        "project_id* title* body* blocking",
+        "project_id* title* body* issue_kind area_id assignee_label tags document_id task_id todo_id blocking",
         true,
     ),
     (
         "answer_issue",
         "이슈 답변 추가",
-        "project_id* id* body*",
+        "project_id* id* body* assignee_label revision",
         true,
     ),
     ("resolve_issue", "이슈 해결", "project_id* id* body", true),
+    (
+        "save_todo",
+        "할 일 저장",
+        "project_id* id todo_id title body status revision priority category progress start_date due_date branch parent_id blocked_by resolution resolution_note",
+        true,
+    ),
+    (
+        "move_todo",
+        "할 일 이동 및 정렬",
+        "project_id* id* status priority before_id branch resolution resolution_note revision",
+        true,
+    ),
+    (
+        "list_stale_todos",
+        "오래된 할 일 목록",
+        "project_id* older_than_days limit",
+        false,
+    ),
+    (
+        "comment_issue",
+        "이슈 댓글 추가",
+        "project_id* id* body* assignee_label revision",
+        true,
+    ),
+    (
+        "link_issue_todo",
+        "이슈 할 일 연결 또는 해제",
+        "project_id* id* todo_id* revision",
+        true,
+    ),
+    (
+        "publish_issue_answer",
+        "해결한 질의응답을 문서로 저장",
+        "project_id* id* revision",
+        true,
+    ),
+    ("list_work_areas", "작업 영역 조회", "project_id*", false),
+    (
+        "set_work_area",
+        "작업 영역과 담당자 저장",
+        "project_id* id name* description assignee_label",
+        true,
+    ),
+    (
+        "delete_work_area",
+        "작업 영역 삭제",
+        "project_id* id* move_to_area_id",
+        true,
+    ),
+    (
+        "link_task_todo",
+        "작업에 할 일 연결 또는 해제",
+        "project_id* id* todo_id session_id revision",
+        true,
+    ),
+    (
+        "heartbeat_task",
+        "작업 세션 활동 신호",
+        "project_id* id* session_id",
+        true,
+    ),
+    (
+        "refresh_task_context",
+        "작업 맥락 새로 고침",
+        "project_id* id* session_id revision",
+        true,
+    ),
+    (
+        "close_task_run",
+        "작업 중단",
+        "project_id* id* reason* session_id revision",
+        true,
+    ),
+    (
+        "cleanup_stale_task_runs",
+        "오래된 작업 미리보기 및 정리",
+        "project_id* older_than_days limit apply reason",
+        true,
+    ),
+    (
+        "record_context_feedback",
+        "작업 맥락 피드백 저장",
+        "project_id* id* session_id used_sources misleading_sources missing_knowledge",
+        true,
+    ),
     ("get_index_status", "색인 상태", "project_id*", false),
     ("get_graph_status", "그래프 상태", "project_id*", false),
-    ("get_embedding_status", "로컬 모델 상태", "", false),
+    (
+        "get_embedding_status",
+        "로컬 모델 상태",
+        "project_id",
+        false,
+    ),
     (
         "query_graph",
         "연관 그래프 탐색",
@@ -454,13 +822,37 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
             required.push(name);
         }
         let item = match name {
-            "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
-            | "depth" | "line" => {
+            "page" | "days" | "token_budget" | "limit" | "offset" | "revision"
+            | "expected_revision" | "budget" | "depth" | "line" | "progress"
+            | "older_than_days" | "start" | "end" | "interval_days" | "context" | "graph_limit"
+            | "dimensions" | "scanned_chunks" | "chunk_size" | "interval_hours" => {
                 json!({"type":"integer","minimum":0})
             }
-            "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
-            "fields" => json!({"type":"array","items":{"type":"object"}}),
-            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
+            "related_project_ids"
+            | "kinds"
+            | "project_ids"
+            | "ids"
+            | "tags"
+            | "paths"
+            | "graph_nodes"
+            | "blocked_by"
+            | "pull_requests"
+            | "used_sources"
+            | "misleading_sources"
+            | "missing_knowledge" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
+            "fields" | "concepts" | "relations" | "relevant" | "configurations" | "documents" => {
+                json!({"type":"array","items":{"type":"object"}})
+            }
+            "preview" | "remove" | "merge" | "helpful" | "blocking" | "trash" | "apply"
+            | "regex" | "case_sensitive" | "no_synonyms" | "diagnostics" | "graph" | "suggest"
+            | "enabled" => {
+                json!({"type":"boolean"})
+            }
+            "metadata" | "arguments" | "sections" => json!({"type":"object"}),
+            "min_similarity" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
+            | "latency_increase" => json!({"type":"number"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -473,21 +865,6 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
     ])
 }
 
-/// 앱의 파일 선택 가져오기와 같은 제한을 적용한다. 파일 내용은 오류에 담지 않는다.
-fn read_import(path: &Path) -> Result<Value> {
-    ensure!(path.is_absolute(), "가져올 파일의 절대 경로가 필요합니다");
-    let meta = path
-        .symlink_metadata()
-        .context("가져올 파일을 찾을 수 없습니다")?;
-    ensure!(
-        meta.is_file() && meta.len() <= 128 * 1024 * 1024,
-        "128MB 이하 일반 파일을 선택해주세요"
-    );
-    serde_json::from_slice(&fs::read(path)?)
-        .ok()
-        .context("JSON 형식의 가져오기 파일이 아닙니다")
-}
-
 /// 항목 도구의 이름에서 동작과 항목 종류를 정한다.
 fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
     let (verb, noun) = match name {
@@ -495,7 +872,8 @@ fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
         "forget_memory" => return Some(("delete", "memory")),
         "search_memory" => return Some(("list", "memory")),
         "get_skill_guide" => return Some(("list", "skill")),
-        "list_task_runs" => return Some(("list", "task")),
+        "list_task_runs" | "list_todos" | "list_issues" | "answer_issue" | "get_issue"
+        | "get_todo" => return None,
         _ => name.split_once('_')?,
     };
     let kind = match noun {
@@ -511,7 +889,7 @@ fn entry_tool(name: &str) -> Option<(&str, &'static str)> {
     };
     matches!(
         verb,
-        "list" | "get" | "create" | "update" | "delete" | "answer" | "resolve"
+        "list" | "get" | "create" | "update" | "delete" | "resolve"
     )
     .then_some((verb, kind))
 }
@@ -526,7 +904,20 @@ fn fill(args: &mut Value, current: &Value) {
 }
 
 impl Host {
-    pub async fn tool(&self, name: &str, mut args: Value) -> Result<Value> {
+    pub async fn tool(&self, name: &str, args: Value) -> Result<Value> {
+        let id = args["project_id"].clone();
+        let response = self.invoke_tool(name, args).await?;
+        if id.is_string() {
+            let _ = self
+                .0
+                .store
+                .call("record_activity", json!({"project_id":id,"tool":name}))
+                .await;
+        }
+        Ok(response)
+    }
+
+    async fn invoke_tool(&self, name: &str, mut args: Value) -> Result<Value> {
         let &(_, _, fields, write) = TOOLS
             .iter()
             .find(|t| t.0 == name)
@@ -537,8 +928,10 @@ impl Host {
         for (key, v) in map {
             let valid = match properties[key]["type"].as_str() {
                 Some("string") => v.is_string(),
+                Some("object") => v.is_object(),
                 Some("boolean") => v.is_boolean(),
                 Some("integer") => v.is_u64(),
+                Some("number") => v.is_number(),
                 Some("array") => v.as_array().is_some_and(|vs| {
                     let item = &properties[key]["items"]["type"];
                     vs.iter().all(|v| {
@@ -571,16 +964,17 @@ impl Host {
                 return Ok(Value::Array(projects));
             }
             if name == "search_across_projects" {
-                let mut results = Vec::new();
-                for p in projects {
-                    args["project_id"] = p["id"].clone();
-                    let hits = self.search(args.clone()).await?;
-                    results.push(json!({"project_id":p["id"],"results":hits}));
-                }
-                return Ok(Value::Array(results));
+                return self.search_projects(args, projects).await;
             }
+            let repo = args["repository"]
+                .as_str()
+                .and_then(knowledge_store::repository_key);
             projects.retain(|p| {
-                (args["project_id"].is_string() && p["id"] == args["project_id"])
+                repo.as_ref().is_some_and(|key| {
+                    p["repositories"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(|r| r == key))
+                }) || (args["project_id"].is_string() && p["id"] == args["project_id"])
                     || p["paths"].as_array().is_some_and(|paths| {
                         paths.iter().any(|item| {
                             let by_path = args["path"]
@@ -594,20 +988,73 @@ impl Host {
                                 });
                             by_path
                                 || (args["repository"].is_string()
-                                    && item["git_remote"] == args["repository"])
+                                    && (item["git_remote"] == args["repository"]
+                                        || repo.is_some()
+                                            && item["git_remote"]
+                                                .as_str()
+                                                .and_then(knowledge_store::repository_key)
+                                                == repo))
                         })
                     })
             });
             return Ok(if projects.len() == 1 {
-                json!({"matched":true,"project":projects[0]})
+                {
+                    let id = &projects[0]["id"];
+                    let mut result = json!({"matched":true,"project":projects[0]});
+                    let mut rules = self
+                        .0
+                        .store
+                        .call(
+                            "list_entries",
+                            json!({"project_id":id,"kind":"rule","status":"active"}),
+                        )
+                        .await?;
+                    if let Some(items) = rules.as_array_mut() {
+                        items.retain(|row| row["metadata"]["enabled"] != false);
+                    }
+                    result["rules"] = rules;
+                    result["task_prompts"] = self
+                        .0
+                        .store
+                        .call("list_callable_triggers", json!({"project_id":id}))
+                        .await?;
+                    result
+                }
             } else {
                 json!({"matched":false,"candidates":projects})
             });
         }
-        if fields.contains("project_id*") {
+        if args["project_id"].is_string() {
             ensure!(
                 scope.is_null() || *scope == args["project_id"],
                 "허용되지 않은 프로젝트입니다"
+            );
+        }
+        if !scope.is_null() {
+            ensure!(
+                args["upstream_id"].is_null() && args["related_project_ids"].is_null(),
+                "다른 프로젝트에 접근할 수 없습니다"
+            );
+            if name == "list_project_upstreams" {
+                return Ok(json!([]));
+            }
+            if matches!(
+                name,
+                "start_task"
+                    | "refresh_task_context"
+                    | "get_task_context"
+                    | "get_task_run"
+                    | "resume_task"
+                    | "finish_task"
+                    | "cancel_task"
+            ) {
+                args["_scoped"] = json!(true);
+            }
+        }
+        if name == "copy_rules" {
+            ensure!(
+                scope.is_null() || *scope == args["target_project_id"],
+                "허용되지 않은 대상 프로젝트입니다"
             );
         }
         let op = match name {
@@ -631,7 +1078,8 @@ impl Host {
         }
         let mut op = op;
         if name == "import_project" {
-            args["data"] = read_import(Path::new(args["path"].as_str().unwrap_or_default()))?;
+            args["data"] =
+                archive::read_import(Path::new(args["path"].as_str().unwrap_or_default()))?;
             args.as_object_mut()
                 .context("객체 인자가 필요합니다")?
                 .remove("path");
@@ -640,7 +1088,9 @@ impl Host {
             let current = self.0.store.call("get_document", args.clone()).await?;
             fill(&mut args, &current);
         }
-        if let Some((verb, kind)) = entry_tool(name) {
+        if name != "get_task_prompt"
+            && let Some((verb, kind)) = entry_tool(name)
+        {
             args["kind"] = json!(kind);
             op = match verb {
                 "list" => "list_entries",
@@ -663,16 +1113,11 @@ impl Host {
                         _ => {
                             args["title"] = item["title"].clone();
                             args["revision"] = item["revision"].clone();
-                            args["status"] = json!(if verb == "answer" {
-                                "answered"
-                            } else {
-                                "resolved"
-                            });
-                            args["body"] = json!(format!(
-                                "{}\n\n{}",
-                                item["body"].as_str().unwrap_or_default(),
-                                args["body"].as_str().unwrap_or_default()
-                            ));
+                            args["status"] = json!("resolved");
+                            if let Some(note) = args["body"].as_str() {
+                                args["resolution_note"] = json!(note);
+                            }
+                            args["body"] = item["body"].clone();
                             "save_entry"
                         }
                     }
@@ -689,8 +1134,9 @@ impl Host {
         if name == "get_graph_status" {
             op = "get_index_status";
         }
+        let preview = name == "import_project" && args["preview"] == true;
         let mut result = self.dispatch(op, args).await?;
-        if write {
+        if write && !preview {
             self.0.changes.fetch_add(1, Ordering::Relaxed);
         }
         if name == "get_embedding_status"

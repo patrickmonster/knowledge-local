@@ -1,10 +1,11 @@
+mod history;
 use super::{
     ProjectId, documents, encode, entries as stored_entries, nonempty, projects, require_project,
     tasks,
 };
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
-use rusqlite::{Connection, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::{
@@ -16,6 +17,9 @@ use uuid::Uuid;
 
 const FORMAT: &str = "knowledge-project";
 const VERSION: u32 = 1;
+fn default_relation() -> String {
+    "related".to_owned()
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +30,8 @@ pub(super) struct Bundle {
     entries: Vec<Record<EntryRevision>>,
     links: Vec<Link>,
     task_runs: Vec<TaskRun>,
+    #[serde(default)]
+    history: history::History,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +76,8 @@ struct EntryRevision {
 struct Link {
     source_id: String,
     target_id: String,
+    #[serde(default = "default_relation")]
+    relation: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,7 +93,12 @@ struct TaskRun {
 #[serde(deny_unknown_fields)]
 pub(super) struct ImportInput {
     project_id: String,
-    data: Bundle,
+    data: Value,
+    #[serde(default)]
+    merge: bool,
+    #[serde(default)]
+    preview: bool,
+    expected: Option<Value>,
 }
 
 pub(super) struct PortableText {
@@ -190,6 +203,26 @@ impl PortableText {
         // 앱에서 지식의 의미를 보존하는 필드만 프로젝트 간에 이동한다.
         let strings = [
             "author",
+            "review_reason",
+            "area_id",
+            "assignee_label",
+            "knowledge_document_id",
+            "source_url",
+            "area",
+            "assignee",
+            "issue_kind",
+            "answer",
+            "parent_id",
+            "document_id",
+            "category",
+            "start_date",
+            "due_date",
+            "resolution",
+            "resolution_note",
+            "priority",
+            "branch",
+            "name",
+            "description",
             "summary",
             "importance",
             "source_type",
@@ -206,13 +239,64 @@ impl PortableText {
             "history_document_id",
         ];
         let booleans = ["enabled", "confirmed", "blocking"];
-        let numbers = ["priority", "importance", "confidence", "token_budget"];
+        let numbers = [
+            "source_revision",
+            "progress",
+            "position",
+            "priority",
+            "importance",
+            "confidence",
+            "token_budget",
+        ];
         let mut portable = Map::new();
         for (key, value) in metadata {
             if strings.contains(&key.as_str())
                 && let Some(text) = value.as_str()
             {
                 portable.insert(key.clone(), json!(self.clean(text)));
+            } else if matches!(key.as_str(), "arguments" | "comments" | "answer") {
+                let clean_object = |obj: &Value| {
+                    let fields: &[&str] = if key == "arguments" {
+                        &["name", "description"]
+                    } else {
+                        &["id", "kind", "author_label", "body", "created_at"]
+                    };
+                    let mut item = Map::new();
+                    for field in fields {
+                        if let Some(s) = obj[*field].as_str() {
+                            item.insert((*field).to_string(), json!(self.clean(s)));
+                        }
+                    }
+                    if key == "arguments"
+                        && let Some(required) = obj["required"].as_bool()
+                    {
+                        item.insert("required".into(), json!(required));
+                    }
+                    Value::Object(item)
+                };
+                if key == "answer" && value.is_object() {
+                    portable.insert(key.clone(), clean_object(value));
+                } else if key != "answer"
+                    && let Some(items) = value.as_array()
+                {
+                    portable.insert(
+                        key.clone(),
+                        Value::Array(items.iter().map(clean_object).collect()),
+                    );
+                }
+            } else if matches!(key.as_str(), "tags" | "blocked_by" | "triggers")
+                && let Some(values) = value.as_array()
+            {
+                portable.insert(
+                    key.clone(),
+                    json!(
+                        values
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .map(|s| self.clean(s))
+                            .collect::<Vec<_>>()
+                    ),
+                );
             } else if (booleans.contains(&key.as_str()) && value.is_boolean())
                 || (numbers.contains(&key.as_str()) && value.is_number())
             {
@@ -270,6 +354,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
         |row| {
             let action: String = row.get(2)?;
             let mut version: DocumentRevision = read_version(row, Some(&action))?;
+            version.action = text.clean(&version.action);
             version.title = text.clean(&version.title);
             version.body = text.clean(&version.body);
             version.kind = text.clean(&version.kind);
@@ -295,7 +380,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
         },
     )?;
     let mut links_statement = tx.prepare(
-        "SELECT link.document_id, link.target_id FROM document_links link
+        "SELECT link.document_id, link.target_id, link.relation FROM document_links link
          JOIN documents source ON source.id = link.document_id JOIN documents target ON target.id = link.target_id
          WHERE source.project_id = ?1 AND target.project_id = ?1 ORDER BY link.document_id, link.target_id",
     )?;
@@ -304,6 +389,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
             Ok(Link {
                 source_id: row.get(0)?,
                 target_id: row.get(1)?,
+                relation: row.get(2)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -322,6 +408,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(task_statement);
     drop(links_statement);
+    let history = history::History::export(&tx, project_id, &text)?;
     tx.commit()?;
     encode(Bundle {
         format: FORMAT.into(),
@@ -330,6 +417,7 @@ pub(super) fn export(connection: &mut Connection, dir: &Path, input: ProjectId) 
         entries,
         links,
         task_runs,
+        history,
     })
 }
 
@@ -370,6 +458,7 @@ fn remap_metadata(
     metadata: &mut Map<String, Value>,
     documents: &BTreeMap<String, String>,
     entries: &BTreeMap<String, String>,
+    areas: &BTreeMap<String, String>,
 ) -> Result<()> {
     ensure!(
         *metadata == text.metadata(metadata),
@@ -377,6 +466,10 @@ fn remap_metadata(
     );
     for (field, ids) in [
         ("history_document_id", documents),
+        ("knowledge_document_id", documents),
+        ("area_id", areas),
+        ("document_id", documents),
+        ("parent_id", entries),
         ("task_id", entries),
         ("todo_id", entries),
     ] {
@@ -387,7 +480,49 @@ fn remap_metadata(
             }
         }
     }
+    if let Some(Value::Array(blocked)) = metadata.get_mut("blocked_by") {
+        *blocked = blocked
+            .iter()
+            .filter_map(|v| entries.get(v.as_str()?).map(|id| json!(id)))
+            .collect();
+    }
     Ok(())
+}
+
+// The source identity survives an edited destination. Never overwrite local edits on retry.
+fn map_existing(
+    db: &Connection,
+    project: &str,
+    old: &str,
+    ids: &mut BTreeMap<String, String>,
+    table: &str,
+    fields: (&str, &str, &str),
+) -> Result<bool> {
+    let (kind, title, body) = fields;
+    let existing = db
+        .query_row(
+            &format!(
+                "SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND id IN
+            (?3, (SELECT local_id FROM imported_records WHERE project_id=?1 AND original_id=?3))
+            ORDER BY id=?3 DESC LIMIT 1"
+            ),
+            params![project, kind, old],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    let existing = if existing.is_some() {
+        existing
+    } else {
+        db.query_row(
+            &format!("SELECT id FROM {table} WHERE project_id=?1 AND kind=?2 AND title=?3 AND body=?4 ORDER BY id LIMIT 1"),
+            params![project,kind,title,body], |r|r.get::<_,String>(0)
+        ).optional()?
+    };
+    if let Some(id) = existing {
+        ids.insert(old.into(), id);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput) -> Result<Value> {
@@ -401,7 +536,7 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
         |row| row.get(0),
     )?;
     ensure!(
-        !has_data,
+        !has_data || input.merge,
         "문서와 항목이 없는 프로젝트에서만 가져올 수 있습니다"
     );
     let Bundle {
@@ -411,18 +546,49 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
         entries,
         links,
         task_runs,
-    } = input.data;
+        history,
+    } = super::decode::<Bundle>(super::server_export::convert(input.data)?)?;
     ensure!(
         format == FORMAT && version == VERSION,
         "지원하지 않는 프로젝트 내보내기 형식입니다"
     );
-    let document_ids = allocate(&documents)?;
-    let entry_ids = allocate(&entries)?;
+    let mut document_ids = allocate(&documents)?;
+    let mut entry_ids = allocate(&entries)?;
+    let mut skipped = BTreeSet::new();
+    if input.merge && has_data {
+        for record in &documents {
+            let last = record.versions.last().context("문서 이력 누락")?;
+            if map_existing(
+                &tx,
+                project_id,
+                &record.source_id,
+                &mut document_ids,
+                "documents",
+                (&last.kind, &last.title, &last.body),
+            )? {
+                skipped.insert(record.source_id.clone());
+            }
+        }
+        for record in &entries {
+            let last = record.versions.last().context("항목 이력 누락")?;
+            if map_existing(
+                &tx,
+                project_id,
+                &record.source_id,
+                &mut entry_ids,
+                "entries",
+                (&last.kind, &last.title, &last.body),
+            )? {
+                skipped.insert(record.source_id.clone());
+            }
+        }
+    }
     ensure!(
         !document_ids.keys().any(|id| entry_ids.contains_key(id)),
         "문서와 항목의 식별자가 중복되었습니다"
     );
     let text = PortableText::new(&tx, dir, project_id)?;
+    let area_ids = history.areas(&tx, project_id, &text)?;
     let mut imported_kinds = BTreeMap::new();
     for mut record in documents {
         let id = &document_ids[&record.source_id];
@@ -435,9 +601,14 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
             )?;
             nonempty(&version.title, "문서 제목")?;
             nonempty(&version.kind, "문서 종류")?;
-            for value in [&version.title, &version.body, &version.kind]
-                .into_iter()
-                .chain(&version.tags)
+            for value in [
+                &version.title,
+                &version.body,
+                &version.kind,
+                &version.action,
+            ]
+            .into_iter()
+            .chain(&version.tags)
             {
                 text.check(value)?;
             }
@@ -446,14 +617,31 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
                     version.status.as_str(),
                     "draft" | "active" | "deprecated" | "archived"
                 ) && matches!(
-                    version.action.as_str(),
-                    "create" | "update" | "delete" | "restore" | "restore_version"
+                    version
+                        .action
+                        .split_once(": ")
+                        .map_or(version.action.as_str(), |(action, _)| action),
+                    "approve"
+                        | "reject"
+                        | "create"
+                        | "update"
+                        | "delete"
+                        | "restore"
+                        | "restore_version"
                 ),
                 "문서 이력 상태가 올바르지 않습니다"
             );
-            remap_metadata(&text, &mut version.metadata, &document_ids, &entry_ids)?;
+            remap_metadata(
+                &text,
+                &mut version.metadata,
+                &document_ids,
+                &entry_ids,
+                &area_ids,
+            )?;
         }
-        import_document(&tx, project_id, id, &record.versions)?;
+        if !skipped.contains(&record.source_id) {
+            import_document(&tx, project_id, id, &record.versions)?;
+        }
     }
     for mut record in entries {
         let id = &entry_ids[&record.source_id];
@@ -479,7 +667,17 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
             for value in [&version.title, &version.status, &version.body] {
                 text.check(value)?;
             }
-            remap_metadata(&text, &mut version.metadata, &document_ids, &entry_ids)?;
+            remap_metadata(
+                &text,
+                &mut version.metadata,
+                &document_ids,
+                &entry_ids,
+                &area_ids,
+            )?;
+        }
+        if skipped.contains(&record.source_id) {
+            imported_kinds.insert(record.source_id, kind);
+            continue;
         }
         import_entry(&tx, project_id, id, &record.versions)?;
         if matches!(kind.as_str(), "rule" | "skill" | "prompt")
@@ -493,7 +691,8 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
         }
         imported_kinds.insert(record.source_id, kind);
     }
-    let link_count = links.len();
+    history.restore(&tx, &text, &document_ids, &skipped)?;
+    let mut link_count = 0;
     for link in links {
         let source = document_ids
             .get(&link.source_id)
@@ -502,13 +701,22 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
             .get(&link.target_id)
             .context("연결할 대상 문서가 없습니다")?;
         ensure!(source != target, "문서를 자기 자신과 연결할 수 없습니다");
-        tx.execute(
-            "INSERT INTO document_links (document_id, target_id) VALUES (?1, ?2)",
-            params![source, target],
+        super::knowledge::validate_relation(
+            &tx,
+            &documents::read(&tx, project_id, source)?,
+            &documents::read(&tx, project_id, target)?,
+            &link.relation,
+        )?;
+        link_count+=tx.execute(
+            "INSERT INTO document_links (document_id, target_id, relation) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            params![source, target, link.relation],
         )?;
     }
     let mut restored_runs = BTreeSet::new();
     for run in task_runs {
+        if skipped.contains(&run.source_id) {
+            continue;
+        }
         ensure!(
             imported_kinds
                 .get(&run.source_id)
@@ -542,11 +750,29 @@ pub(super) fn import(connection: &mut Connection, dir: &Path, input: ImportInput
             run.finished_at.as_deref(),
         )?;
     }
-    tx.commit()?;
-    Ok(
-        json!({"document_count": document_ids.len(), "entry_count": entry_ids.len(),
-              "link_count": link_count, "task_count": restored_runs.len()}),
-    )
+    for (source, id) in document_ids.iter().chain(&entry_ids) {
+        tx.execute(
+            "INSERT INTO imported_records(project_id,original_id,local_id) VALUES (?1,?2,?3)
+            ON CONFLICT(project_id,original_id) DO UPDATE SET local_id=excluded.local_id",
+            params![project_id, source, id],
+        )?;
+    }
+    let mut result = json!({"document_count":document_ids.keys().filter(|id|!skipped.contains(*id)).count(),
+        "entry_count":entry_ids.keys().filter(|id|!skipped.contains(*id)).count(),
+        "link_count":link_count,"task_count":restored_runs.len()});
+    if input.merge || input.preview {
+        result["skipped"] = json!(skipped.len());
+    }
+    if let Some(expected) = input.expected {
+        ensure!(
+            expected == result,
+            "프로젝트가 변경되었습니다. 다시 확인하세요"
+        );
+    }
+    if !input.preview {
+        tx.commit()?;
+    }
+    Ok(result)
 }
 
 fn import_document(

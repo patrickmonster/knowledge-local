@@ -28,9 +28,25 @@ async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     match op.as_str() {
+        "ai_login" => ai::login(&args).await,
+        "ai_cancel_login" => Ok(ai::cancel_login(&args)),
         "ai_status" => Ok(ai::status().await),
         "ai_limits" => ai::limits(&args).await,
-        "ai_ask" => ai::ask(&args).await,
+        "ai_models" => ai::models(&args).await,
+        "ai_attach_file" => {
+            let Some(file) = app.dialog().file().blocking_pick_file() else {
+                return Ok(Value::Null);
+            };
+            let path = file.into_path().map_err(|e| e.to_string())?;
+            let allow_image = args["provider"] == "codex";
+            tokio::task::spawn_blocking(move || {
+                knowledge_host::chat::attachment(&path, allow_image)
+            })
+            .await
+            .map_err(|_| "aiFailed")?
+            .map_err(|e| e.to_string())
+        }
+        "ai_ask" => ai::ask(&args, Some(&host)).await,
         "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),
@@ -52,22 +68,35 @@ async fn dispatch(
             host.register(path).await.map_err(|e| e.to_string())
         }
         "export_project" => {
+            let markdown = args["markdown"] == true;
+            let (name, ext) = if markdown {
+                ("knowledge.zip", "zip")
+            } else {
+                ("knowledge.json", "json")
+            };
             let Some(file) = app
                 .dialog()
                 .file()
-                .set_file_name("knowledge.json")
-                .add_filter("JSON", &["json"])
+                .set_file_name(name)
+                .add_filter(ext, &[ext])
                 .blocking_save_file()
             else {
                 return Ok(Value::Null);
             };
             let path = file.into_path().map_err(|e| e.to_string())?;
-            let data = host.dispatch(&op, args).await.map_err(|e| e.to_string())?;
-            let contents = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
+            let data = host
+                .dispatch(&op, json!({"project_id":args["project_id"]}))
+                .await
+                .map_err(|e| e.to_string())?;
+            let contents = knowledge_host::archive::export_bytes(&data, markdown)
+                .map_err(|e| e.to_string())?;
             if path.is_symlink() {
                 return Err("링크에 내보낼 수 없습니다".into());
             }
-            std::fs::write(&path, contents).map_err(|e| e.to_string())?;
+            let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("저장 폴더 누락")?)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::write_all(&mut temp, &contents).map_err(|e| e.to_string())?;
+            temp.persist(&path).map_err(|e| e.to_string())?;
             Ok(json!(path))
         }
         "import_graphify" => {
@@ -91,21 +120,47 @@ async fn dispatch(
             let Some(file) = app
                 .dialog()
                 .file()
-                .add_filter("JSON", &["json"])
+                .add_filter("Knowledge", &["json", "zip"])
                 .blocking_pick_file()
             else {
                 return Ok(Value::Null);
             };
             let path = file.into_path().map_err(|e| e.to_string())?;
-            let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
-            if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
-                return Err("128MB 이하 일반 파일을 선택해주세요".into());
+            let data = knowledge_host::archive::read_import(&path).map_err(|e| e.to_string())?;
+            let mut input =
+                json!({"project_id":args["project_id"],"data":data,"merge":true,"preview":true});
+            let preview = host
+                .dispatch(&op, input.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            let counts = (
+                &preview["document_count"],
+                &preview["entry_count"],
+                &preview["link_count"],
+                &preview["skipped"],
+            );
+            let message = if args["language"] == "en" {
+                format!(
+                    "Import {} documents, {} entries and {} links? {} duplicates will be skipped.",
+                    counts.0, counts.1, counts.2, counts.3
+                )
+            } else {
+                format!(
+                    "문서 {}개, 항목 {}개, 링크 {}개를 가져올까요? 중복 {}개는 건너뜁니다.",
+                    counts.0, counts.1, counts.2, counts.3
+                )
+            };
+            if !app
+                .dialog()
+                .message(message)
+                .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                return Ok(Value::Null);
             }
-            let mut args = args;
-            args["data"] =
-                serde_json::from_reader(std::fs::File::open(path).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            host.dispatch(&op, args).await.map_err(|e| e.to_string())
+            input["preview"] = json!(false);
+            input["expected"] = preview;
+            host.dispatch(&op, input).await.map_err(|e| e.to_string())
         }
         "get_autostart" | "set_autostart" => {
             let requested = if op == "set_autostart" {

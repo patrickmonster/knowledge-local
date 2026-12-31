@@ -1,15 +1,24 @@
 //! 로컬 지식베이스의 SQLite 저장소.
 
+mod activity;
+mod connections;
+pub use connections::repository_key;
+mod attachments;
 mod backup;
 mod chats;
 mod documents;
 mod entries;
+mod knowledge;
+mod library;
 mod portable;
 mod projects;
 mod quality;
+mod retrieval;
+mod server_export;
 mod similarity;
 mod tasks;
 mod wiki;
+mod workflow;
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
@@ -29,6 +38,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/003_search_quality.sql"),
     include_str!("../migrations/004_wiki_mentions.sql"),
     include_str!("../migrations/005_ai_chats.sql"),
+    include_str!("../migrations/006_workflow.sql"),
+    include_str!("../migrations/007_knowledge.sql"),
+    include_str!("../migrations/008_retrieval.sql"),
+    include_str!("../migrations/009_integrations.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -57,17 +70,39 @@ impl Store {
             backup::create_backup(&connection, &dir.join("backups"), "migration")?;
         }
         migrate(&mut connection)?;
+        tasks::expire_all(&mut connection)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         Ok(Self { connection, dir })
     }
 
     pub fn call(&mut self, op: &str, args: Value) -> Result<Value> {
         ensure!(args.is_object(), "연산 인자는 JSON 객체여야 합니다");
+        if matches!(
+            op,
+            "refresh_task_context"
+                | "start_task"
+                | "get_task_run"
+                | "get_task_context"
+                | "resume_task"
+                | "finish_task"
+        ) {
+            return self.task_call(op, args);
+        }
         match op {
+            "ai_context" => chats::context(&self.connection, &self.dir, args),
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),
             "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),
             "delete_ai_chat" => chats::delete(&self.connection, decode(args)?),
+            "record_activity" => activity::record(&self.connection, args),
+            "get_usage_stats" => activity::stats(&self.connection, args),
+            "add_project_repository"
+            | "remove_project_repository"
+            | "list_project_upstreams"
+            | "request_project_upstream"
+            | "remove_project_upstream"
+            | "create_upstream_issue" => connections::manage(&mut self.connection, op, args),
+            "ingest_github_issues" => connections::import_issues(&mut self.connection, args),
             "list_projects" => projects::list(&self.connection),
             "register_project" => projects::register(&mut self.connection, decode(args)?),
             "update_project" => projects::update(&mut self.connection, decode(args)?),
@@ -75,12 +110,41 @@ impl Store {
                 projects::get(&self.connection, &decode::<ProjectId>(args)?.project_id)
             }
             "register_project_path" => projects::register_path(&mut self.connection, decode(args)?),
-            "list_documents" => documents::list(&self.connection, decode(args)?),
-            "search_documents" | "grep_documents" => {
-                let mut input: documents::ListInput = decode(args)?;
-                input.literal |= op == "grep_documents";
-                documents::list(&self.connection, input)
+            "get_document_templates" => Ok(knowledge::templates()),
+            "create_templated_document" => knowledge::create_template(&mut self.connection, args),
+            "review_document" => knowledge::review(&mut self.connection, decode(args)?),
+            "get_document_reviews" => knowledge::reviews(&self.connection, decode(args)?),
+            "assign_recheck_owner" | "confirm_recheck" | "get_recheck" => {
+                knowledge::recheck(&mut self.connection, decode(args)?, op)
             }
+            "list_due_rechecks" => knowledge::due(&self.connection, decode(args)?),
+            "save_wiki_section" => knowledge::save_section(&mut self.connection, args),
+            "upload_attachment"
+            | "list_attachments"
+            | "download_attachment"
+            | "delete_attachment"
+            | "reextract_attachment" => attachments::run(&self.connection, op, decode(args)?),
+            "get_design_css" => attachments::css(&self.connection, decode(args)?),
+            "list_callable_triggers" => library::callable(&self.connection, decode(args)?),
+            "get_task_prompt" => library::prompt(&self.connection, decode(args)?),
+            "copy_rules" => library::copy_rules(&mut self.connection, decode(args)?),
+            "list_documents" => documents::list(&self.connection, decode(args)?),
+            "search_documents" => documents::list(&self.connection, decode(args)?),
+            "grep_documents"
+            | "retrieval_glossary"
+            | "retrieval_graph_data"
+            | "retrieval_revisions"
+            | "retrieval_superseded"
+            | "list_concept_queue"
+            | "save_document_concepts"
+            | "retrieval_dataset"
+            | "list_benchmark_runs"
+            | "retrieval_save_run"
+            | "get_search_thresholds"
+            | "set_search_thresholds"
+            | "get_benchmark_monitor"
+            | "retrieval_save_monitor"
+            | "retrieval_monitor_state" => retrieval::call(&mut self.connection, op, args),
             "save_document" | "create_document" | "update_document" => {
                 documents::save(&mut self.connection, decode(args)?)
             }
@@ -114,11 +178,35 @@ impl Store {
             "get_entry" => entries::get(&self.connection, decode(args)?),
             "delete_entry" => entries::delete(&mut self.connection, decode(args)?),
             "entry_history" => entries::history(&self.connection, decode(args)?),
-            "start_task" => tasks::start(&mut self.connection, decode(args)?),
-            "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
-            "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
-            "get_task_run" => tasks::get(&self.connection, decode(args)?),
-            "get_task_context" => tasks::get_context(&self.connection, decode(args)?),
+            "get_todo" => workflow::get_todo(&self.connection, decode(args)?),
+            "list_todos" => workflow::list_todos(&self.connection, decode(args)?, false),
+            "list_stale_todos" => workflow::list_todos(&self.connection, decode(args)?, true),
+            "save_todo" => workflow::save_todo(&mut self.connection, args),
+            "move_todo" => workflow::move_todo(&mut self.connection, decode(args)?),
+            "list_work_areas" => workflow::list_areas(&self.connection, decode(args)?),
+            "set_work_area" => workflow::set_area(&self.connection, decode(args)?),
+            "delete_work_area" => workflow::delete_area(&mut self.connection, decode(args)?),
+            "list_issues" => workflow::list_issues(&self.connection, decode(args)?),
+            "get_issue" => workflow::get_issue(&self.connection, decode(args)?),
+            "comment_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "comment")
+            }
+            "answer_issue" => {
+                workflow::issue_message(&mut self.connection, decode(args)?, "answer")
+            }
+            "publish_issue_answer" => workflow::publish_issue(&mut self.connection, decode(args)?),
+            "link_issue_todo" => workflow::link_issue(&mut self.connection, decode(args)?),
+            "heartbeat_task" => tasks::heartbeat(&mut self.connection, decode(args)?),
+            "link_task_todo" => tasks::link_todo(&mut self.connection, decode(args)?),
+            "close_task_run" => tasks::close(&mut self.connection, decode(args)?),
+            "list_task_runs" => tasks::list_runs(&mut self.connection, decode(args)?),
+            "cleanup_stale_task_runs" => tasks::cleanup(&mut self.connection, decode(args)?),
+            "record_context_feedback" => tasks::feedback(&mut self.connection, decode(args)?),
+            "list_tracked_prs" => tasks::list_prs(&self.connection, decode(args)?),
+            "reconcile_pr_releases" => {
+                tasks::reconcile_releases(&mut self.connection, decode(args)?)
+            }
+            "record_pr_status" => tasks::record_pr(&mut self.connection, decode(args)?),
             "record_search" => quality::record(&self.connection, &self.dir, decode(args)?),
             "submit_feedback" => quality::feedback(&self.connection, &self.dir, decode(args)?),
             "get_search_stats" => quality::stats(&self.connection, decode(args)?),
@@ -142,10 +230,45 @@ impl Store {
             "export_project" => portable::export(&mut self.connection, &self.dir, decode(args)?),
             "import_project" => portable::import(&mut self.connection, &self.dir, decode(args)?),
             "list_backups" => backup::list(&self.connection, &self.dir),
+            "expire_todo_leases" => tasks::expire_all(&mut self.connection),
             "backup_if_due" => backup::automatic(&self.connection, &self.dir),
             "restore_backup" => backup::restore(&mut self.connection, &self.dir, decode(args)?),
             _ => bail!("지원하지 않는 저장소 연산입니다: {op}"),
         }
+    }
+    fn task_call(&mut self, op: &str, mut args: Value) -> Result<Value> {
+        let object = args.as_object_mut().context("작업 인자 누락")?;
+        let scoped = object.remove("_scoped") == Some(Value::Bool(true));
+        let related = object.remove("related_project_ids").unwrap_or(json!([]));
+        ensure!(
+            related.as_array().is_some_and(|ids| ids.len() <= 20),
+            "관련 프로젝트는 최대 20개입니다"
+        );
+        for id in related.as_array().into_iter().flatten() {
+            require_project(&self.connection, id.as_str().context("프로젝트 ID 누락")?)?;
+        }
+        if op == "start_task" {
+            args["related_project_ids"] = related.clone();
+        }
+        let mut source_args = json!({"project_id":args["project_id"],"id":args.get("id").unwrap_or(&args["task_id"]),"related_project_ids":related});
+        let mut response = match op {
+            "refresh_task_context" => tasks::refresh(&mut self.connection, decode(args)?),
+            "start_task" => tasks::start(&mut self.connection, decode(args)?),
+            "finish_task" => tasks::finish(&mut self.connection, decode(args)?),
+            "resume_task" => tasks::resume(&mut self.connection, decode(args)?),
+            "get_task_run" => tasks::get(&self.connection, decode(args)?),
+            "get_task_context" => tasks::get_context(&self.connection, decode(args)?),
+            _ => unreachable!(),
+        }?;
+        if !scoped && op != "finish_task" {
+            if let Some(id) = response.get("id") {
+                source_args["id"] = id.clone();
+            }
+            if let Some(context) = response["context"].as_object_mut() {
+                connections::attach_sources(&self.connection, source_args, context)?;
+            }
+        }
+        Ok(response)
     }
 }
 
@@ -157,7 +280,12 @@ struct ProjectId {
 #[derive(serde::Deserialize)]
 struct ResourceId {
     project_id: String,
-    #[serde(alias = "document_id", alias = "task_id", alias = "entry_id")]
+    #[serde(
+        alias = "document_id",
+        alias = "task_id",
+        alias = "entry_id",
+        alias = "issue_id"
+    )]
     id: String,
     #[serde(default, alias = "expected_revision")]
     revision: Option<i64>,
@@ -305,6 +433,42 @@ fn validate_schema(
             ["ai_chats", "ai_turns"]
                 .into_iter()
                 .filter(|_| version >= 5),
+        )
+        .chain(
+            ["todo_leases", "task_pull_requests", "work_areas"]
+                .into_iter()
+                .filter(|_| version >= 6),
+        )
+        .chain(
+            [
+                "document_reviews",
+                "document_rechecks",
+                "document_confirmations",
+                "attachments",
+            ]
+            .into_iter()
+            .filter(|_| version >= 7),
+        )
+        .chain(
+            [
+                "retrieval_concepts",
+                "retrieval_runs",
+                "retrieval_settings",
+                "retrieval_feedback_documents",
+            ]
+            .into_iter()
+            .filter(|_| version >= 8),
+        )
+        .chain(
+            [
+                "project_repositories",
+                "upstreams",
+                "activity",
+                "imported_records",
+                "github_issues",
+            ]
+            .into_iter()
+            .filter(|_| version >= 9),
         )
     {
         let exists: bool = connection.query_row(

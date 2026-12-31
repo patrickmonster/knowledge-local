@@ -38,11 +38,11 @@ Windows 설치 스크립트는 x64 아키텍처와 사용자 데이터 드라이
 
 | 이벤트 | 빌드와 검사 | 설치 파일 위치 |
 | --- | --- | --- |
-| `main` 대상 PR 생성·갱신·다시 열기 | macOS ARM64와 Windows x64 일반판 | 해당 Actions 실행의 Artifacts |
-| PR을 `main`에 병합 | 병합 커밋으로 두 일반판을 새로 빌드하고 Windows 오프라인 인수 검사 실행 | 모두 통과하면 [GitHub Releases](https://github.com/patrickmonster/knowledge-local/releases) |
-| `main` 직접 푸시 또는 Actions 수동 실행 | 두 일반판과 Windows 오프라인 인수 검사 | 해당 Actions 실행의 Artifacts |
+| PR 생성·갱신·다시 열기 또는 병합 없이 닫기 | 실행하지 않음 | 없음 |
+| `main` 직접 푸시 | 병합된 PR과 일치하는지만 확인 | 없음 |
+| PR을 `main`에 병합 | 병합 커밋으로 macOS ARM64와 Windows x64 일반판 빌드 및 Windows 오프라인 인수 검사 실행 | 모두 통과하면 [GitHub Releases](https://github.com/patrickmonster/knowledge-local/releases) |
 
-일반 기능 브랜치에 푸시하면 열린 PR을 통해 검사한다. 같은 PR을 갱신하면 이전 PR 검사는 취소한다. 서로 다른 병합 커밋은 각자 실행되며, 새 병합이 진행 중인 릴리스를 취소하지 않는다.
+빌드 전에 `main`에 푸시된 커밋 SHA를 GitHub의 PR 병합 기록과 대조한다. 서로 다른 병합 커밋은 각각 빌드하며, 새 병합이 진행 중인 릴리스를 취소하지 않는다. 수동 실행은 지원하지 않는다.
 
 - Mac은 DMG를 마운트해 로컬 서명과 내장 브리지를 확인한다. Windows는 MSVC로 네이티브 빌드하고 임시 한글 경로에 설치해 앱과 브리지 동작 및 제거를 확인한다. 두 플랫폼에서 프런트엔드와 Rust, HTTP 및 두 stdio 연결을 검사한다.
 - Windows Server 2025의 새 러너가 모델과 VC++을 준비하고 앱과 설치 프로그램의 인터넷 통신을 제한한다. 설치, CPU 검색, 데이터 보존, 재설치, 로그인 자동 실행 설정, 창 숨김 및 복원을 확인한다. Windows 10/11 일반 사용자 환경의 로그인 시험은 [별도 절차](TEST_PLAN.md)를 따른다.
@@ -50,7 +50,7 @@ Windows 설치 스크립트는 x64 아키텍처와 사용자 데이터 드라이
 
 ### 자동 게시와 재시도
 
-병합 커밋 SHA와 GitHub의 병합된 PR 기록을 대조한다. [게시 스크립트](../scripts/release.sh)는 같은 실행에서 만든 설치 파일의 SHA-256을 대조한 뒤 아래 파일 다섯 개를 공개한다.
+[게시 스크립트](../scripts/release.sh)는 같은 실행에서 만든 설치 파일의 SHA-256을 대조한 뒤 아래 파일 다섯 개를 공개한다.
 
 - `Knowledge-Local-arm64.dmg`
 - `Knowledge-Setup-x64.exe` (Windows 업데이트에도 사용)
@@ -62,6 +62,6 @@ Windows 설치 스크립트는 x64 아키텍처와 사용자 데이터 드라이
 
 업데이트 서명에는 Tauri 전용 키를 사용한다. GitHub Actions 저장소 비밀값 `KL_UPDATER_PRIVATE_KEY`에는 비밀번호 없이 생성한 전용 개인 키를, `tauri.conf.json`의 `plugins.updater.pubkey`에는 대응하는 공개 키를 사용한다. 개인 키는 저장소 밖에 안전하게 백업한다. 키를 분실하면 기존 앱에서 새 키로 서명한 업데이트를 받을 수 없으므로 수동 재설치가 필요하다. 공개 배포 인증서나 별도 개인 액세스 토큰은 필요하지 않다.
 
-PR 빌드는 임시 키로 패키지를 검사한다. `npm run package` 후 `cargo test --release --locked -p knowledge-local verify_update_bundle -- --ignored`로 같은 검사를 실행할 수 있다. 실제 키는 main 병합 검증 후 게시 작업의 서명 단계에서만 참조한다. `bash scripts/test-release.sh`는 임시 키와 모의 GitHub 명령으로 게시 조건과 두 플랫폼의 업데이트 정보를 검사한다.
+병합 후 빌드 단계에서는 임시 키로 패키지를 검사한다. `npm run package` 후 `cargo test --release --locked -p knowledge-local verify_update_bundle -- --ignored`로 같은 검사를 실행할 수 있다. 실제 키는 게시 작업의 서명 단계에서만 참조한다. `bash scripts/test-release.sh`는 임시 키와 모의 GitHub 명령으로 게시 조건과 두 플랫폼의 업데이트 정보를 검사한다.
 
 게시 실패 시 원래 병합 실행에서 실패한 작업을 다시 실행한다. 설치 파일 보관 기간이 지났다면 해당 실행 전체를 다시 실행한다. 같은 태그로 게시된 파일은 덮어쓰지 않으며 다른 커밋의 태그와 충돌하면 중단한다. 대용량 모델을 포함한 공용 오프라인 ZIP은 위의 별도 절차로 만든다.

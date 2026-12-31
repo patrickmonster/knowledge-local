@@ -4,6 +4,7 @@ import type { ChatSummary, AiTurn, SaveTurn, Entry, KnowledgeDocument, QualityRe
 test.beforeEach(async ({ page }) => {
   // 운영 IPC와 같은 호출 형태로 사용자 흐름을 검증한다.
   await page.addInitScript(() => {
+    const repositories: string[] = [];
     const project = { id: 'project', name: '한글 프로젝트', path: 'C:\\작업 폴더\\지식' };
     let projects: typeof project[] = [];
     let documents: (KnowledgeDocument & { deleted?: boolean })[] = [];
@@ -51,15 +52,31 @@ test.beforeEach(async ({ page }) => {
             sessionStorage.setItem('testChats', JSON.stringify(chats));
             return null;
           }
+          case 'ai_login':
+            if (args.provider !== 'claude') throw new Error('wrong provider');
+            await new Promise<void>((resolve, reject) => {
+              local.finishLogin = resolve;
+              local.cancelLogin = () => reject('aiCancelled');
+            });
+            local.claudeSignedOut = false;
+            return { id: 'claude', state: 'aiReady', version: '2.1.358' };
+          case 'ai_cancel_login': (local.cancelLogin as () => void)(); return null;
           case 'ai_status': return sessionStorage.getItem('noCli') ? [] : [
             { id: 'codex', state: 'aiReady', version: '0.180.0' },
-            { id: 'claude', state: 'aiReady', version: '2.1.358' },
+            { id: 'claude', state: local.claudeSignedOut ? 'aiSignIn' : 'aiReady', version: '2.1.358' },
             { id: 'agy', state: 'aiMissing' },
           ];
           case 'ai_limits': return { windows: args.provider === 'codex' ? [
             { minutes: 300, remaining: 0, reset: 1799205777 }, { minutes: 10080, remaining: 42 },
           ] : [] };
-          case 'ai_ask': return String(args.provider) + ' 답변';
+          case 'ai_models': return args.provider === 'codex'
+            ? [{ id: 'test-model', name: 'Test Model', efforts: ['high', 'xhigh'], default_effort: 'high', is_default: true }]
+            : [];
+          case 'ai_attach_file': return local.nextAttachment ?? null;
+          case 'ai_ask': {
+            if (local.pauseAi) await new Promise<void>((resolve) => { local.releaseAi = resolve; });
+            return String(args.provider) + ' 답변';
+          }
           case 'list_projects': return projects;
           case 'get_activity': return { changes: 0, approvals: [] };
           case 'save_menu': settings = { ...settings, custom_menus: [...(settings.custom_menus ?? []), args as never] }; return args;
@@ -67,7 +84,16 @@ test.beforeEach(async ({ page }) => {
           case 'get_oauth': return { public_url: '', url: 'http://127.0.0.1:8765/mcp', clients: [] };
           case 'create_oauth_client': return { client_id: 'kl-test', client_secret: 'secret-test' };
           case 'choose_project': projects = [project]; return project;
-          case 'get_project': return { ...project, document_count: documents.length };
+          case 'get_project': return { ...project, document_count: documents.length, repositories };
+          case 'list_project_upstreams': return [];
+          case 'add_project_repository': repositories.push(String(args.repository)); return {};
+          case 'remove_project_repository': repositories.splice(repositories.indexOf(String(args.repository)), 1); return {};
+          case 'export_project': return args.markdown ? 'knowledge.zip' : 'knowledge.json';
+          case 'get_usage_stats': return {
+            daily: [{ day: '2026-12-31', calls: 2, views: 9, searches: 1, documents: 1 }],
+            tools: [{ label: 'get_document', count: 2 }], documents: [], misses: [], query_logging: false,
+            todos: { total: 4, completed: 1, average_days: 2, backlog: [] },
+          };
           case 'get_index_status': return null;
           case 'import_graphify': return { state: 'ready', nodes: 2, edges: 1 };
           case 'get_graph': return { nodes: [graphNode, graphFile], edges: [{ source: graphFile.id, target: graphNode.id, kind: 'contains' }] };
@@ -94,8 +120,15 @@ test.beforeEach(async ({ page }) => {
           case 'list_documents': return documents.filter((doc) => Boolean(doc.deleted) === Boolean(args.trash));
           case 'list_tags': return [];
           case 'get_document': return documents.find((doc) => doc.id === args.id);
+          case 'list_due_rechecks':
+          case 'get_document_reviews':
+          case 'get_document_templates': return [];
           case 'get_document_links': return { links: [], backlinks: [], unresolved: [] };
           case 'document_history': return history;
+          case 'search_report': return { requested_mode: args.mode, actual_mode: args.mode, search_id: 'query',
+            diagnostics: { elapsed_ms: 1 }, hits: documents.filter((doc) => !doc.deleted && doc.title.includes(String(args.query)))
+              .map((doc) => ({ ...doc, source_type: 'document', document_id: doc.id, search_id: 'query' })) };
+          case 'rate_retrieval_result': return {};
           case 'search': return documents.filter((doc) => !doc.deleted && doc.title.includes(String(args.query)))
             .map((doc) => ({ ...doc, source_type: 'document', document_id: doc.id, search_id: 'query' }));
           case 'submit_feedback': return {};
@@ -178,6 +211,17 @@ test('그래프의 노드 상세·소스와 MCP 구성 미리 보기를 연다',
   await page.getByRole('button', { name: 'Cursor', exact: true }).click();
   await expect(page.locator('.config-code')).toContainText('Bearer ••••••••');
   await expect(page.locator('.config-code')).not.toContainText('fixture-token');
+});
+
+test('검색어 기록은 직접 켰을 때만 활성화된다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const optIn = page.getByRole('checkbox', { name: /검색어 기록/ });
+  await expect(optIn).not.toBeChecked();
+  await optIn.check();
+  await expect(optIn).toBeChecked();
+  await optIn.uncheck();
+  await expect(optIn).not.toBeChecked();
 });
 
 test('성능 모드를 전환하고 범위 내 사용자 지정 값만 저장한다', async ({ page }) => {
@@ -361,12 +405,14 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('codex 답변')).toBeVisible();
   await ask.fill('추가 질문');
-  await ask.press('Control+Enter');
+  await ask.press('Enter');
   await expect(page.getByText('codex 답변')).toHaveCount(2);
-  await page.getByRole('combobox', { name: 'AI 선택' }).selectOption('claude');
+  await ask.fill('독립 질문');
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  await page.getByRole('button', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '새 대화' }).click();
   await expect(page.getByText('codex 답변')).toHaveCount(0);
-  await ask.fill('독립 질문');
+  await expect(ask).toHaveValue('독립 질문');
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('claude 답변')).toBeVisible();
   const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests);
@@ -386,7 +432,7 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await expect(page.getByText('한도 정보를 제공하지 않습니다.')).toBeVisible();
 });
 
-test('검색 후 직접 첨부한 본문만 AI에 보낸다', async ({ page }) => {
+test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고 일반 대화는 프로젝트를 보내지 않는다', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '폴더 선택' }).click();
   await page.getByRole('button', { name: '새 문서', exact: true }).first().click();
@@ -403,8 +449,24 @@ test('검색 후 직접 첨부한 본문만 AI에 보낸다', async ({ page }) =
   await page.getByRole('textbox', { name: '질문을 입력하세요' }).fill('요약');
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('codex 답변')).toBeVisible();
-  const prompt = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests.find((item) => item.op === 'ai_ask')?.args.prompt);
-  expect(JSON.parse(prompt!)).toEqual({ history: [], question: '요약', excerpts: [{ title: '자료 제목', text: '선택한 본문' }] });
+  const toggle = page.getByRole('checkbox', { name: '프로젝트 컨텍스트' });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText(/프로젝트 요약과 색인에서 찾은 관련 발췌문/)).toBeVisible();
+  await toggle.uncheck();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('컨텍스트 끔');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toHaveCount(2);
+  await page.getByRole('button', { name: '프로젝트 없이 새 대화' }).click();
+  await expect(toggle).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '프로젝트에서 첨부' })).toHaveCount(0);
+  await ask.fill('일반 질문');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toHaveCount(1);
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string; project_id: string | null } }[] }).testRequests
+    .filter((item) => item.op === 'ai_ask').map((item) => item.args));
+  expect(calls.map((args) => args.project_id)).toEqual(['project', null, null]);
+  expect(JSON.parse(calls[0].prompt)).toEqual({ history: [], question: '요약', excerpts: [{ title: '자료 제목', text: '선택한 본문' }] });
 });
 
 test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 삭제를 지원한다', async ({ page }) => {
@@ -420,8 +482,6 @@ test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 �
   await ask('별도 질문');
   await page.reload();
   await expect(page.getByText('codex 답변')).toBeVisible();
-  const history = page.getByRole('button', { name: '대화 기록' });
-  await history.click();
   await page.getByRole('button', { name: /첫 대화 Codex/ }).click();
   await ask('이어서 질문');
   const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests.filter((item) => item.op === 'ai_ask'));
@@ -431,15 +491,75 @@ test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 �
   await page.reload();
   await expect(page.getByText('codex 답변')).toHaveCount(2);
   await expect(page.getByRole('textbox', { name: '질문을 입력하세요' })).toHaveCount(0);
-  await history.click();
   await page.getByRole('button', { name: '삭제 첫 대화' }).click();
   await page.getByRole('dialog', { name: '이 대화를 삭제할까요?' }).getByRole('button', { name: '삭제', exact: true }).click();
   await expect(page.getByText('codex 답변')).toHaveCount(0);
   await page.reload();
   await expect(page.getByText('codex 답변')).toHaveCount(1);
-  await history.click();
   await expect(page.getByRole('button', { name: '삭제 첫 대화' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '삭제 별도 질문' })).toBeVisible();
+});
+
+test('Enter 전송, 한글 조합, 모델과 추론 선택, 파일 첨부를 지원한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('한글 질문');
+  await ask.press('Shift+Enter');
+  await expect(ask).toHaveValue('한글 질문\n');
+  await ask.press('End');
+  await ask.pressSequentially('second line');
+  await ask.evaluate((input) => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  });
+  await expect(page.getByText('codex 답변')).toHaveCount(0);
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  await page.getByRole('textbox', { name: '모델 검색' }).fill('test');
+  await page.getByRole('button', { name: 'Test Model' }).click();
+  await page.getByRole('button', { name: '매우 높음' }).click();
+  await expect(ask).toHaveValue('한글 질문\nsecond line');
+
+  await page.evaluate(() => Object.assign(window, { nextAttachment: { title: 'example.txt', text: 'file text', file: true } }));
+  await page.getByRole('button', { name: '파일 첨부' }).click();
+  await expect(page.getByRole('button', { name: '삭제 example.txt' })).toBeVisible();
+  await page.evaluate(() => Object.assign(window, {
+    pauseAi: true, nextAttachment: { title: 'example.png', text: '', file: true, image_base64: 'aGVsbG8=' },
+  }));
+  await page.getByRole('button', { name: '파일 첨부' }).click();
+  await expect(page.getByRole('button', { name: '삭제 example.png' })).toBeVisible();
+  await ask.press('Enter');
+  await expect(page.locator('.ai-question')).toContainText('한글 질문');
+  await expect(page.getByRole('status')).toContainText('답변을 기다리는 중');
+  await expect(page.getByRole('heading', { name: 'AI 채팅' })).toHaveCount(0);
+  await expect(page.locator('.ai-question').getByText('나', { exact: true })).toHaveCount(0);
+  await ask.press('Enter');
+  await page.evaluate(() => (window as unknown as { releaseAi: () => void }).releaseAi());
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
+  const calls = requests.filter((item) => item.op === 'ai_ask');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].args).toMatchObject({ model: 'test-model', effort: 'xhigh', images: ['aGVsbG8='], project_id: null });
+  const excerpts = [{ title: 'example.txt', text: 'file text', file: true }, { title: 'example.png', text: '', file: true }];
+  expect(JSON.parse(String(calls[0].args.prompt)).excerpts).toEqual(excerpts);
+  expect(requests.find((item) => item.op === 'save_ai_turn')?.args.excerpts).toEqual(excerpts);
+});
+
+test('좁은 화면에서 대화 목록을 열고 닫을 수 있다', async ({ page }) => {
+  await page.setViewportSize({ width: 690, height: 820 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '메뉴 전환' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const sidebar = page.getByRole('complementary', { name: '대화 기록' });
+  const toggle = page.getByRole('button', { name: '대화 기록' });
+  await expect(sidebar).toBeHidden();
+  await toggle.click();
+  await expect(sidebar).toBeVisible();
+  await toggle.click();
+  await expect(sidebar).toBeHidden();
 });
 
 test('대화 저장 실패 시 AI에 다시 묻지 않고 저장만 재시도한다', async ({ page }) => {
@@ -456,4 +576,57 @@ test('대화 저장 실패 시 AI에 다시 묻지 않고 저장만 재시도한
   expect(calls.filter((op) => op === 'save_ai_turn')).toHaveLength(2);
   await page.reload();
   await expect(page.getByText('codex 답변')).toBeVisible();
+});
+
+
+test('대시보드에서 사용 통계와 추가 저장소를 확인하고 Markdown ZIP을 내보낸다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '대시보드', exact: true }).click();
+  await page.getByText('사용 통계', { exact: true }).click();
+  await expect(page.getByText(/전체 할 일 완료율 25%/)).toBeVisible();
+  await page.getByRole('button', { name: '문서 열람 9' }).click();
+  await expect(page.getByRole('img', { name: '문서 열람' })).toBeVisible();
+  await page.getByText('저장소 및 프로젝트 연결').click();
+  await page.getByLabel('Git remote').fill('github.com/org/repo');
+  await page.getByRole('button', { name: '추가', exact: true }).click();
+  await expect(page.getByText('github.com/org/repo', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '해제', exact: true }).click();
+  await expect(page.getByText('github.com/org/repo', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Markdown ZIP' }).click();
+  await expect(page.getByText('knowledge.zip')).toBeVisible();
+});
+
+test('입력창에서 시간대별·주간 사용량을 한 번에 확인한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const toggle = page.getByRole('button', { name: '플랜 사용량 한도' });
+  await toggle.click();
+  const popup = page.getByRole('dialog', { name: '플랜 사용량 한도' });
+  await expect(popup.getByRole('progressbar', { name: '5시간 제한 사용량' })).toHaveAttribute('value', '100');
+  await expect(popup.getByRole('progressbar', { name: '주간 사용량' })).toHaveAttribute('value', '58');
+  await expect(popup.getByText(/초기화/)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await toggle.click();
+  await popup.getByRole('button', { name: '모두 보기' }).click();
+  await expect(page.getByRole('heading', { name: 'AI 연결' })).toBeVisible();
+});
+
+test('AI 연결에서 Claude 로그인을 취소하거나 완료하고 자동으로 상태를 갱신한다', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { claudeSignedOut: true }); });
+  await page.goto('/');
+  await page.getByRole('button', { name: '설정', exact: true }).click();
+  const row = page.locator('.ai-provider').filter({ hasText: 'Claude Code' });
+  const signIn = row.getByRole('button', { name: '로그인', exact: true });
+  await signIn.click();
+  await expect(row.getByRole('status')).toContainText('자동으로 연결');
+  await row.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(signIn).toBeEnabled();
+  await signIn.click();
+  await expect(row.getByRole('status')).toBeVisible();
+  await page.evaluate(() => (window as unknown as { finishLogin: () => void }).finishLogin());
+  await expect(row.getByText('로그인됨')).toBeVisible();
+  await expect(row.getByRole('button', { name: '남은 한도 확인' })).toBeEnabled();
+  await expect(signIn).toHaveCount(0);
 });

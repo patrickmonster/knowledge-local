@@ -22,17 +22,17 @@ const SELECT_DOCUMENT: &str = "
 #[derive(Deserialize, Serialize)]
 pub(super) struct Document {
     pub(super) id: String,
-    project_id: String,
+    pub(super) project_id: String,
     pub(super) title: String,
     pub(super) body: String,
-    kind: String,
+    pub(super) kind: String,
     pub(super) status: String,
     favorite: bool,
     pub(super) metadata: Map<String, Value>,
     pub(super) revision: i64,
     created_at: String,
     updated_at: String,
-    deleted_at: Option<String>,
+    pub(super) deleted_at: Option<String>,
     tags: Vec<String>,
     #[serde(default)]
     document_links: Vec<String>,
@@ -57,7 +57,7 @@ fn document(row: &Row<'_>) -> rusqlite::Result<Document> {
     })
 }
 
-fn read(connection: &Connection, project_id: &str, id: &str) -> Result<Document> {
+pub(super) fn read(connection: &Connection, project_id: &str, id: &str) -> Result<Document> {
     connection
         .query_row(
             &format!("{SELECT_DOCUMENT} WHERE d.project_id = ?1 AND d.id = ?2"),
@@ -83,6 +83,10 @@ pub(super) struct ListInput {
     kind: Option<String>,
     tag: Option<String>,
     status: Option<String>,
+    author: Option<String>,
+    area_id: Option<String>,
+    updated_since: Option<String>,
+    updated_until: Option<String>,
     #[serde(default)]
     favorite: bool,
     limit: Option<i64>,
@@ -116,6 +120,10 @@ pub(super) fn query(connection: &Connection, input: ListInput) -> Result<Vec<Doc
         WHERE d.project_id = :project AND (d.deleted_at IS NOT NULL) = :trash
           AND (:kind IS NULL OR d.kind = :kind)
           AND (:status IS NULL OR d.status = :status)
+          AND (:author IS NULL OR d.metadata ->> '$.author' = :author)
+          AND (:area IS NULL OR coalesce(d.metadata ->> '$.area_id', '') = :area)
+          AND (:since IS NULL OR date(d.updated_at) >= date(:since))
+          AND (:until IS NULL OR date(d.updated_at) <= date(:until))
           AND (:favorite = 0 OR d.favorite = 1)
           AND (:tag IS NULL OR EXISTS (
               SELECT 1 FROM document_tags WHERE document_id = d.id AND tag_key = :tag
@@ -152,6 +160,10 @@ pub(super) fn query(connection: &Connection, input: ListInput) -> Result<Vec<Doc
         (":trash", &input.trash),
         (":kind", &input.kind),
         (":status", &input.status),
+        (":author", &input.author),
+        (":area", &input.area_id),
+        (":since", &input.updated_since),
+        (":until", &input.updated_until),
         (":favorite", &input.favorite),
         (":tag", &tag),
         (":query", &query),
@@ -178,6 +190,7 @@ pub(super) struct SaveInput {
     status: Option<String>,
     favorite: Option<bool>,
     metadata: Option<Map<String, Value>>,
+    reason: Option<String>,
     tags: Option<Vec<String>>,
     #[serde(alias = "expected_revision")]
     revision: Option<i64>,
@@ -202,11 +215,15 @@ pub(super) fn normalized_tags(tags: &[String]) -> BTreeMap<String, String> {
 pub(super) fn save(connection: &mut Connection, input: SaveInput) -> Result<Value> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let document = write(&tx, input)?;
+    let mut saved = encode(&document)?;
+    if document.kind == "decision" {
+        saved["similar_decisions"] = super::knowledge::similar_decisions(&tx, &document)?;
+    }
     tx.commit()?;
-    encode(document)
+    Ok(saved)
 }
 
-fn write(connection: &Connection, input: SaveInput) -> Result<Document> {
+pub(super) fn write(connection: &Connection, input: SaveInput) -> Result<Document> {
     require_project(connection, &input.project_id)?;
     let title = nonempty(&input.title, "문서 제목")?;
     let existing = input
@@ -299,15 +316,18 @@ fn write(connection: &Connection, input: SaveInput) -> Result<Document> {
     }
     index_relations(connection, &id, &body, tags)?;
     let saved = read(connection, &input.project_id, &id)?;
-    snapshot(
-        connection,
-        &saved,
-        if existing.is_some() {
-            "update"
-        } else {
-            "create"
-        },
-    )?;
+    let action = if existing.is_some() {
+        "update"
+    } else {
+        "create"
+    };
+    let action = input
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map_or_else(|| action.to_owned(), |reason| format!("{action}: {reason}"));
+    snapshot(connection, &saved, &action)?;
     Ok(saved)
 }
 
@@ -356,7 +376,7 @@ pub(super) fn rebuild_mentions(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn snapshot(connection: &Connection, document: &Document, action: &str) -> Result<()> {
+pub(super) fn snapshot(connection: &Connection, document: &Document, action: &str) -> Result<()> {
     connection.execute(
         "INSERT INTO document_versions (document_id, revision, snapshot, action)
          VALUES (?1, ?2, ?3, ?4)",
@@ -422,6 +442,7 @@ pub(super) fn archive(connection: &mut Connection, input: ResourceId) -> Result<
             tags: None,
             favorite: None,
             metadata: None,
+            reason: None,
         },
     )?;
     tx.commit()?;
@@ -468,7 +489,7 @@ fn version(connection: &Connection, project_id: &str, id: &str, revision: i64) -
 #[derive(Deserialize)]
 pub(super) struct RestoreInput {
     project_id: String,
-    #[serde(alias = "document_id")]
+    #[serde(alias = "document_id", alias = "source_id")]
     id: String,
     revision: i64,
     expected_revision: Option<i64>,
@@ -502,7 +523,7 @@ pub(super) fn restore_version(connection: &mut Connection, input: RestoreInput) 
 #[derive(Deserialize)]
 pub(super) struct DiffInput {
     project_id: String,
-    #[serde(alias = "document_id")]
+    #[serde(alias = "document_id", alias = "source_id")]
     id: String,
     from_revision: i64,
     to_revision: i64,
@@ -596,16 +617,18 @@ pub(super) fn links(connection: &Connection, input: ResourceId) -> Result<Value>
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({
         "links": related("source", "target")?, "backlinks": related("target", "source")?,
-        "unresolved": unresolved, "explicit_link_ids": current.document_links
+        "unresolved": unresolved, "explicit_link_ids": current.document_links,
+        "relations": super::knowledge::relations(connection, &input.id)?
     }))
 }
 
 #[derive(Deserialize)]
 pub(super) struct LinkInput {
     project_id: String,
-    #[serde(alias = "document_id")]
+    #[serde(alias = "document_id", alias = "source_id")]
     id: String,
     target_id: String,
+    relation: Option<String>,
 }
 
 pub(super) fn set_link(connection: &mut Connection, input: LinkInput, link: bool) -> Result<Value> {
@@ -621,9 +644,18 @@ pub(super) fn set_link(connection: &mut Connection, input: LinkInput, link: bool
             source.deleted_at.is_none() && target.deleted_at.is_none(),
             "휴지통에 있는 문서는 연결할 수 없습니다"
         );
+        let relation = input.relation.as_deref().unwrap_or("related");
+        super::knowledge::validate_relation(&tx, &source, &target, relation)?;
         tx.execute(
-            "INSERT INTO document_links (document_id, target_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            params![input.id, input.target_id],
+            "INSERT INTO document_links (document_id, target_id, relation) VALUES (?1, ?2, ?3)
+             ON CONFLICT (document_id, target_id) DO UPDATE SET relation = excluded.relation
+             WHERE ?4",
+            params![
+                input.id,
+                input.target_id,
+                relation,
+                input.relation.is_some()
+            ],
         )?;
     } else {
         tx.execute(
@@ -681,32 +713,37 @@ pub(super) fn write_task_history(
     connection: &Connection,
     project_id: &str,
     task_id: &str,
+    session_id: &str,
     title: &str,
     body: &str,
     previous_id: Option<&str>,
 ) -> Result<String> {
     let previous = previous_id
-        .map(|id| read(connection, project_id, id))
-        .transpose()?;
-    // 사용자가 휴지통으로 옮긴 작업 이력은 그대로 보존한다.
-    let reusable_id = previous
-        .filter(|doc| doc.deleted_at.is_none())
-        .map(|doc| doc.id);
-    let mut metadata = Map::new();
+        .and_then(|id| read(connection, project_id, id).ok())
+        .filter(|doc| {
+            doc.deleted_at.is_none()
+                && doc.metadata.get("task_id").and_then(Value::as_str) == Some(task_id)
+        });
+    let mut metadata = previous
+        .as_ref()
+        .map(|doc| doc.metadata.clone())
+        .unwrap_or_default();
     metadata.insert("task_id".into(), json!(task_id));
+    metadata.insert("task_session_id".into(), json!(session_id));
     let saved = write(
         connection,
         SaveInput {
             project_id: project_id.into(),
-            id: reusable_id,
+            id: previous.as_ref().map(|doc| doc.id.clone()),
             title: title.into(),
             body: body.into(),
             kind: Some("history".into()),
             status: None,
             favorite: None,
             metadata: Some(metadata),
+            reason: None,
             tags: None,
-            revision: None,
+            revision: previous.map(|doc| doc.revision),
         },
     )?;
     Ok(saved.id)

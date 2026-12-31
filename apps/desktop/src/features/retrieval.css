@@ -1,0 +1,51 @@
+.retrieval-section {
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 0.65rem;
+}
+
+.retrieval-section summary,
+.retrieval-options summary { cursor: pointer; font-weight: 600; }
+
+.retrieval-options label,
+.retrieval-panel label { display: inline-flex; align-items: center; gap: 0.45rem; margin: 0.35rem 0.8rem 0.35rem 0; }
+.retrieval-options fieldset { display: inline-block; margin: 0.5rem 0.75rem 0.5rem 0; padding: 0.25rem 0.65rem; }
+.retrieval-options input[type="number"] { inline-size: 6rem; }
+.retrieval-diagnostics { font-size: 0.88rem; margin-block: 0.5rem; }
+.retrieval-diagnostics p { margin-block: 0.3rem; }
+.retrieval-panel { min-width: 0; }
+.retrieval-panel h3 { margin-block: 1rem 0.5rem; }
+.retrieval-table { overflow-x: auto; }
+.retrieval-table table { width: 100%; border-collapse: collapse; text-align: start; }
+.retrieval-table th, .retrieval-table td { padding: 0.55rem; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); text-align: start; }
+.retrieval-table td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.retrieval-vector-layout { display: grid; grid-template-columns: minmax(240px, 1.5fr) minmax(220px, 1fr); gap: 1rem; }
+.retrieval-vector-layout select { max-width: 100%; }
+.retrieval-vector-map {
+  position: relative;
+  min-height: 330px;
+  height: min(54vh, 640px);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 0.65rem;
+  background-image: linear-gradient(90deg, transparent 49.8%, #7486ab55 50%, transparent 50.2%),
+    linear-gradient(transparent 49.8%, #7486ab55 50%, transparent 50.2%);
+}
+.retrieval-vector-map button {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 1px solid #375699;
+  border-radius: 50%;
+  background: #7195e8;
+  cursor: pointer;
+}
+.retrieval-vector-map button[aria-pressed="true"] { background: #e2a760; outline: 2px solid currentColor; z-index: 1; }
+.retrieval-axis-x, .retrieval-axis-y { position: absolute; font-size: 0.8rem; pointer-events: none; }
+.retrieval-axis-x { right: 0.6rem; top: 51%; }
+.retrieval-axis-y { left: 51%; top: 0.6rem; }
+@media (max-width: 650px) {
+  .retrieval-vector-layout { grid-template-columns: 1fr; }
+}

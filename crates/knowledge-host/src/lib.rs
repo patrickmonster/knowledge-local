@@ -1,10 +1,15 @@
 //! 데스크톱과 MCP가 공유하는 애플리케이션 서비스.
+pub mod archive;
+mod benchmark;
+pub mod chat;
+mod github;
 mod guides;
 mod mcp;
 mod menus;
 mod oauth;
 #[cfg(windows)]
 mod protection;
+mod retrieval;
 mod search;
 mod watch;
 mod worker;
@@ -41,7 +46,9 @@ struct Inner {
     jobs: RwLock<std::collections::HashMap<String, Value>>,
     settings: Mutex<()>,
     download: Mutex<()>,
+    github_refresh: Mutex<()>,
     watchers: Mutex<watch::Watchers>,
+    retrieval_monitor: Mutex<()>,
     dirty: tokio::sync::mpsc::Sender<String>,
     oauth: Mutex<oauth::OAuth>,
     /// 에이전트가 데이터를 바꾼 횟수. 화면은 값이 달라지면 다시 읽는다.
@@ -136,11 +143,15 @@ impl Host {
             jobs: RwLock::new(Default::default()),
             settings: Mutex::new(()),
             download: Mutex::new(()),
+            github_refresh: Mutex::new(()),
             watchers: Mutex::new(Default::default()),
+            retrieval_monitor: Mutex::new(()),
             dirty,
         };
         let host = Self(Arc::new(inner));
         watch::start(&host, rx);
+        github::start(&host);
+        benchmark::start(&host);
         Ok(host)
     }
     pub async fn serve(&self) -> Result<()> {
@@ -238,6 +249,29 @@ impl Host {
                 self.0.vectors.call("configure", value.clone()).await?;
                 Ok(value)
             }
+            "import_github_issues" | "check_task_deployments" => self.github(op, args).await,
+            "connect_github" => {
+                let name = args["repository"].as_str().unwrap_or("").trim();
+                let repo = if name.is_empty() {
+                    None
+                } else {
+                    Some(github::repo_name(name)?)
+                };
+                self.0.store.call("update_project", json!({"project_id":args["project_id"],"metadata":{"github_repository":repo}})).await
+            }
+            "get_document" => {
+                let doc = self.0.store.call(op, args).await?;
+                if doc["deleted_at"].is_null() {
+                    let _=self.0.store.call("record_activity",json!({"project_id":doc["project_id"],"tool":"view","document_id":doc["id"]})).await;
+                }
+                Ok(doc)
+            }
+            "create_upstream_issue" => {
+                let target = args["upstream_id"].clone();
+                let issue = self.0.store.call(op, args).await?;
+                self.schedule(&target).await;
+                Ok(issue)
+            }
             "prepare_model" => self.model_setup().await,
             "save_menu" => self.save_menu(args).await,
             "delete_menu" => self.delete_menu(args).await,
@@ -267,7 +301,25 @@ impl Host {
                 Ok(result)
             }
             "sync_guides" => self.guides(args).await,
-            "get_embedding_status" => self.0.vectors.call(op, args).await,
+            "get_embedding_status" => {
+                let mut status = self.0.vectors.call(op, args.clone()).await?;
+                if let Some(id) = args["project_id"].as_str() {
+                    self.0.store.call("get_project", args.clone()).await?;
+                    let jobs = self.0.jobs.read().await;
+                    if let Some(job) = jobs.get(id) {
+                        for field in [
+                            "state",
+                            "progress",
+                            "embedding_attempts",
+                            "retry_at",
+                            "retries_exhausted",
+                        ] {
+                            status[field] = job[field].clone();
+                        }
+                    }
+                }
+                Ok(status)
+            }
             "get_mcp_status" => {
                 let mut v = self.0.access.read().await.clone();
                 v["token"] = json!(self.0.token);
@@ -307,6 +359,11 @@ impl Host {
                 let job = jobs.entry(id.to_string()).or_insert_with(
                     || json!({"files":0,"nodes":0,"edges":0,"symbols":0,"progress":0}),
                 );
+                if op == "resume_index" {
+                    job["retry_at"] = Value::Null;
+                    job["retries_exhausted"] = json!(false);
+                    job["embedding_attempts"] = json!(0);
+                }
                 job["state"] = json!(match op {
                     "pause_index" => "paused",
                     "cancel_index" => "cancelled",
@@ -323,7 +380,36 @@ impl Host {
                 }
                 Ok(result)
             }
-            "search" | "search_knowledge" => self.search(args).await,
+            "inspect_retrieval_document" => self.0.store.call("get_document", args).await,
+            "rate_retrieval_result" => self.0.store.call("submit_feedback", args).await,
+            "search" => self.search(args).await,
+            "search_knowledge" if args["diagnostics"] != true && args["graph"] != true => {
+                self.search(args).await
+            }
+            "search_knowledge" | "search_report" => self.search_report(args, true).await,
+            "search_across_projects" => self.search_projects(args, self.projects().await?).await,
+            "get_document_graph" => self.document_graph(args).await,
+            "get_concept_graph" | "get_concept" => self.concepts(args, op == "get_concept").await,
+            "vector_projection" | "vector_neighbors" => {
+                let mut args = args;
+                args["revisions"] = self
+                    .0
+                    .store
+                    .call(
+                        "retrieval_revisions",
+                        json!({"project_id":args["project_id"]}),
+                    )
+                    .await?;
+                self.0.vectors.call(op, args).await
+            }
+            "benchmark_retrieval"
+            | "run_retrieval_benchmark"
+            | "recommend_retrieval_settings"
+            | "set_benchmark_monitor" => self.benchmark(op, args).await,
+            "retry_embeddings" | "reindex_project_embeddings" => {
+                self.retry_embeddings(args, op == "reindex_project_embeddings")
+                    .await
+            }
             "get_graph" | "query_graph" | "search_code" | "graph_search" | "get_graph_node"
             | "get_dependencies" | "get_dependents" | "get_related_nodes" | "get_callers"
             | "get_callees" | "get_architecture" | "search_symbols" | "get_file_context"
@@ -358,24 +444,35 @@ impl Host {
             "check_health" => Ok(json!({"status":"ok","version":env!("CARGO_PKG_VERSION")})),
             _ => {
                 let id = args["project_id"].clone();
+                let preview = op == "import_project" && args["preview"] == true;
                 let value = self.0.store.call(op, args).await?;
-                if matches!(
-                    op,
-                    "save_document"
-                        | "create_document"
-                        | "update_document"
-                        | "archive_document"
-                        | "restore_version"
-                        | "delete_document"
-                        | "purge_document"
-                        | "restore_document"
-                        | "link_documents"
-                        | "unlink_documents"
-                        | "import_project"
-                        | "save_entry"
-                        | "finish_task"
-                        | "delete_entry"
-                ) {
+                if !preview
+                    && matches!(
+                        op,
+                        "save_document"
+                            | "create_document"
+                            | "update_document"
+                            | "archive_document"
+                            | "restore_version"
+                            | "delete_document"
+                            | "purge_document"
+                            | "restore_document"
+                            | "link_documents"
+                            | "unlink_documents"
+                            | "import_project"
+                            | "save_entry"
+                            | "create_templated_document"
+                            | "review_document"
+                            | "save_wiki_section"
+                            | "save_todo"
+                            | "move_todo"
+                            | "answer_issue"
+                            | "publish_issue_answer"
+                            | "record_pr_status"
+                            | "finish_task"
+                            | "delete_entry"
+                    )
+                {
                     self.schedule(&id).await;
                 }
                 Ok(value)

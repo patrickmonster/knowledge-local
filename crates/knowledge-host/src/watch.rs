@@ -61,6 +61,13 @@ pub(super) fn start(host: &Host, mut rx: tokio::sync::mpsc::Receiver<String>) {
                 let Some(h) = maintenance.upgrade() else {
                     break;
                 };
+                if h.store
+                    .call("expire_todo_leases", json!({}))
+                    .await
+                    .is_ok_and(|count| count.as_u64().is_some_and(|count| count > 0))
+                {
+                    h.changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 let _ = h.store.call("backup_if_due", json!({})).await;
                 let _ = h.vectors.call("idle", json!({})).await;
                 drop(h);

@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Bot, RefreshCw } from 'lucide-react';
-import { dispatch, type AiId, type AiLimits, type AiStatus } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { Bot, LogIn, RefreshCw } from 'lucide-react';
+import { dispatch, errorMessage, type AiId, type AiLimits, type AiStatus } from '../api';
 import { ErrorText, Loading, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 
@@ -49,13 +49,41 @@ function Quota({ provider }: { provider: AiId }) {
 }
 
 export function AiConnections() {
-  const { t } = useLanguage();
+  const { t, known } = useLanguage();
   const status = useResource(readProviders);
+  const [signingIn, setSigningIn] = useState<AiId>();
+  const [error, setError] = useState('');
+  const current = useRef('');
+  useEffect(() => () => {
+    if (current.current) void dispatch('ai_cancel_login', { request: current.current }).catch(() => undefined);
+    current.current = '';
+  }, []);
+  const login = async (provider: AiId) => {
+    if (current.current) return;
+    const request = crypto.randomUUID();
+    current.current = request;
+    setSigningIn(provider);
+    setError('');
+    try {
+      const connected = await dispatch('ai_login', { provider, request });
+      if (current.current === request) status.setValue(items => items?.map(item => item.id === provider ? connected : item));
+    } catch (reason) {
+      const message = errorMessage(reason);
+      if (current.current === request && message !== 'aiCancelled') setError(known(message));
+    } finally {
+      if (current.current === request) {
+        current.current = '';
+        setSigningIn(undefined);
+        status.refresh();
+      }
+    }
+  };
   return <section className="settings-card">
     <div className="ai-heading"><h2><Bot size={18} />{t('aiConnections')}</h2>
-      <button className="text-button" onClick={status.refresh} disabled={status.loading}><RefreshCw size={14} />{t('refresh')}</button>
+      <button className="text-button" onClick={status.refresh} disabled={status.loading || Boolean(signingIn)}><RefreshCw size={14} />{t('refresh')}</button>
     </div>
     <p className="config-hint">{t('aiConnectionHint')}</p>
+    <ErrorText error={error} />
     {status.loading && <Loading />}
     <ErrorText error={status.error} onRetry={status.refresh} />
     {!status.loading && !status.error && status.value?.map((item) =>
@@ -64,10 +92,19 @@ export function AiConnections() {
           <div className="button-row"><strong>{providers[item.id]}</strong>
             <span className={item.state === 'aiReady' ? 'chip ai-ready' : 'chip neutral'}>{t(item.state)}</span>
           </div>
+          {signingIn === item.id && <p role="status">{t('aiAuthorizing')}</p>}
           {usable(item) && <p>{t('aiFeatures')}</p>}
           <code>{item.id} {item.version}</code>
         </div>
-        {usable(item) && <Quota provider={item.id} />}
+        {signingIn === item.id
+          ? <button className="button secondary compact" onClick={() => void dispatch('ai_cancel_login', { request: current.current }).catch(() => setError(t('aiLoginFailed')))}>{t('cancel')}</button>
+          : <div className="button-row">
+            {(item.id === 'claude' || item.id === 'codex') && (item.state === 'aiSignIn' || item.state === 'aiUnknown') &&
+              <button className="button primary compact" disabled={Boolean(signingIn)} onClick={() => void login(item.id)}>
+                <LogIn size={14} />{t('aiLogin')}
+              </button>}
+            {usable(item) && <Quota provider={item.id} />}
+          </div>}
       </div>)}
   </section>;
 }

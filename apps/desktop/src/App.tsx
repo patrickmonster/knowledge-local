@@ -5,6 +5,7 @@ import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal
 import { UpdateProgress, useUpdates } from './features/Updates';
 import { Dashboard } from './features/Dashboard';
 import { Documents } from './features/Documents';
+import { LibraryEntries } from './features/LibraryEntries';
 import { Entries } from './features/Entries';
 import { MenuEditor } from './features/MenuEditor';
 import { ApprovalDialog } from './features/OAuth';
@@ -347,6 +348,7 @@ function Workspace({ dark, settings, setSettings }: {
                   : route === 'documents' || route === 'wiki' || isMenuRoute(route) ? <Documents key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} wiki={route === 'wiki'} menu={activeMenu} openId={recordId} />
                     : route === 'search' ? <Search key={liveKey} focusKey={searchFocus} projectId={project.id} openDocument={(id) => void navigate('documents', id)} openGraph={(id) => void navigate('graph', id)} openSettings={() => void navigate('settings')} />
                       : route === 'graph' ? <Suspense fallback={<Loading />}><GraphView key={`${liveKey}:${nodeId ?? ''}`} projectId={project.id} startNode={nodeId} indexProject={() => void indexProject()} isIndexing={isIndexing} dark={dark} indexRevision={currentIndex?.updated_at ?? currentIndex?.indexed_at} openDocument={(id) => void navigate('documents', id)} onImport={() => void trackIndex(project.id)} /></Suspense>
+                        : (route === 'rule' || route === 'prompt') ? <LibraryEntries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />
                         : isEntryRoute(route) && <Entries key={`${liveKey}:${route}:${recordId ?? ''}`} projectId={project.id} kind={route} openId={recordId} />}
         </div>
       </div>

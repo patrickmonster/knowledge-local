@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { DecisionSuggestion, DocumentRelation, Relation } from './features/knowledgeApi';
 import type { CustomMenu } from './menus';
 
 export type Language = 'ko' | 'en';
@@ -15,6 +16,8 @@ export type Project = {
   branch?: string;
   git_branch?: string;
   document_count?: number;
+  repositories?: string[];
+  metadata?: { github_repository?: string | null };
 };
 export type KnowledgeDocument = {
   id: string;
@@ -25,6 +28,8 @@ export type KnowledgeDocument = {
   status: string;
   tags: string[];
   favorite?: boolean;
+  metadata?: Record<string, unknown>;
+  similar_decisions?: DecisionSuggestion[];
   revision: number;
   created_at?: string;
   updated_at: string;
@@ -44,13 +49,21 @@ export type Entry = {
   body: string;
   status: string;
   revision?: number;
+  metadata?: Record<string, unknown>;
   updated_at: string;
 };
-export type TaskEntry = Entry & { warnings?: unknown[]; blockers?: unknown[]; context?: unknown };
+export type TaskEntry = Entry & {
+  warnings?: unknown[]; blockers?: unknown[]; context?: unknown; start_snapshot?: unknown;
+  todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
+  pull_requests?: { task_id: string; session_id: string; url: string; state: string }[];
+  decision_candidates?: unknown[];
+};
+export type StructuredTaskDocument = { kind: string; title: string; body: string; status?: string };
 export type Settings = {
   language?: Language;
   theme?: Theme;
   custom_menus?: CustomMenu[];
+  search_log_queries?: boolean;
   backup_interval_hours?: number;
   backup_retention?: number;
   performance_mode?: PerformanceMode;
@@ -101,15 +114,15 @@ export type GraphEdge = { source: string; target: string; kind: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
 export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; project_id?: string | null };
-export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string };
+export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number };
 
 export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
 export type Approval = { id: string; name: string; code: string; redirect_uri: string };
 
 type ProjectArg = { project_id: string };
 type RecordArg = ProjectArg & { id: string; revision?: number };
-type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
-type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
+type SaveDocumentArgs = ProjectArg & Partial<Pick<KnowledgeDocument, 'id' | 'kind' | 'tags' | 'revision' | 'favorite' | 'status' | 'metadata'>> & Pick<KnowledgeDocument, 'title' | 'body'>;
+type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revision' | 'metadata'>> & Pick<Entry, 'kind' | 'title' | 'body'>;
 type Empty = Record<string, never>;
 
 // 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.
@@ -119,24 +132,31 @@ export type AiStatus = {
   state: 'aiReady' | 'aiUnknown' | 'aiSignIn' | 'aiMissing' | 'aiFailed';
 };
 export type AiLimits = {
+  plan?: string;
   windows: Array<{ remaining: number; minutes?: number; label?: string; reset?: number; resetText?: string }>;
   report?: string;
 };
 
-export type AiExcerpt = { title: string; text: string };
+export type AiExcerpt = { title: string; text: string; file?: boolean };
+export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
 export type SaveTurn = ChatKey & AiTurn & { request: string };
 
-type Operations = {
+// Feature modules can extend the typed dispatch contract via module augmentation.
+export interface Operations {
   list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
   get_ai_chat: [ChatKey, AiTurn[]];
   save_ai_turn: [SaveTurn, ChatSummary];
   delete_ai_chat: [ChatKey, null];
   ai_status: [Empty, AiStatus[]];
+  ai_login: [{ provider: AiId; request: string }, AiStatus];
+  ai_cancel_login: [{ request: string }, null];
   ai_limits: [{ provider: AiId }, AiLimits];
-  ai_ask: [{ provider: AiId; prompt: string; request: string }, string];
+  ai_models: [{ provider: AiId }, AiModel[]];
+  ai_attach_file: [{ provider: AiId }, (AiExcerpt & { image_base64?: string; truncated?: boolean }) | null];
+  ai_ask: [{ provider: AiId; prompt: string; request: string; project_id: string | null; model?: string; effort?: string; images?: string[] }, string];
   ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];
@@ -152,7 +172,7 @@ type Operations = {
   decide_oauth: [{ id: string; approve: boolean }, unknown];
   list_projects: [Empty, Project[]];
   get_project: [ProjectArg, Project];
-  list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; limit?: number; offset?: number }, KnowledgeDocument[]];
+  list_documents: [ProjectArg & { query?: string; trash?: boolean; literal?: boolean; favorite?: boolean; kind?: string; tag?: string; status?: string; author?: string; area_id?: string; updated_since?: string; updated_until?: string; limit?: number; offset?: number }, KnowledgeDocument[]];
   get_document: [RecordArg, KnowledgeDocument];
   save_document: [SaveDocumentArgs, KnowledgeDocument];
   delete_document: [RecordArg, unknown];
@@ -160,24 +180,25 @@ type Operations = {
   document_history: [RecordArg, DocumentVersion[]];
   restore_version: [RecordArg & { revision: number; expected_revision?: number }, KnowledgeDocument];
   list_tags: [ProjectArg, Array<{ tag: string; count: number }>];
-  get_document_links: [RecordArg, { links: KnowledgeDocument[]; backlinks: KnowledgeDocument[]; unresolved: string[]; explicit_link_ids?: string[] }];
-  link_documents: [RecordArg & { target_id: string }, unknown];
+  get_document_links: [RecordArg, { links: KnowledgeDocument[]; backlinks: KnowledgeDocument[]; unresolved: string[]; explicit_link_ids?: string[]; relations?: DocumentRelation[] }];
+  link_documents: [RecordArg & { target_id: string; relation?: Relation }, unknown];
   unlink_documents: [RecordArg & { target_id: string }, unknown];
   list_entries: [ProjectArg & { kind: EntryKind; query?: string; limit?: number; offset?: number }, Entry[]];
   get_entry: [RecordArg, Entry];
   save_entry: [SaveEntryArgs, Entry];
   delete_entry: [RecordArg, unknown];
-  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[] }, TaskEntry];
-  finish_task: [RecordArg & { body: string; status?: string }, TaskEntry];
-  resume_task: [RecordArg, TaskEntry];
+  start_task: [ProjectArg & { title: string; body?: string; request_key?: string; branch?: string; paths?: string[]; todo_id?: string }, TaskEntry];
+  finish_task: [RecordArg & { body: string; status?: string; session_id?: string; documents?: StructuredTaskDocument[];
+    pull_requests?: string[]; decisions?: string; used_sources?: string[]; misleading_sources?: string[]; missing_knowledge?: string[] }, TaskEntry];
+  resume_task: [RecordArg & { takeover_session_id?: string }, TaskEntry];
   get_task_run: [RecordArg, TaskEntry];
   get_settings: [Empty, Settings];
   save_settings: [Settings, Settings];
   backup: [Empty, { path: string }];
   list_backups: [Empty, Backup[]];
   restore_backup: [{ name: string }, { path: string; safety_backup?: string }];
-  export_project: [ProjectArg, string | null];
-  import_project: [ProjectArg, Record<string, unknown> | null];
+  export_project: [ProjectArg & { markdown?: boolean }, string | null];
+  import_project: [ProjectArg & { language?: Language }, Record<string, unknown> | null];
   sync_guides: [ProjectArg, { files: string[] }];
   index_project: [ProjectArg, IndexStatus];
   get_index_status: [ProjectArg, IndexStatus | null];
@@ -193,7 +214,7 @@ type Operations = {
   analyze_impact: [ProjectArg & { node_id: string }, Impact];
   get_mcp_status: [Empty, McpStatus];
   set_mcp_access: [{ project_id: string | null }, unknown];
-  get_embedding_status: [Empty, EmbeddingStatus];
+  get_embedding_status: [{ project_id?: string }, EmbeddingStatus];
   prepare_model: [Empty, unknown];
   app_version: [Empty, { version: string; installed: boolean }];
   check_update: [Empty, string | null];

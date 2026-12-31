@@ -296,7 +296,7 @@ def verify_handoff(codex, claude, bridge, environment, directory, project):
         print(f"Codex stdio: 도구 {client[2]}개 검색 및 작업 시작", flush=True)
 
     record = {"project_id": PROJECT, "id": started["id"]}
-    claude_resume(claude, environment, project, record)
+    claude_resume(claude, environment, project, {**record, "takeover_session_id": started["session_id"]})
     with codex_client(codex, environment, project, directory / "codex-http", http) as client:
         ensure(client[1] != initial_thread, "서로 다른 Codex 로컬 스레드가 필요하다.")
         context = call(client, "get_task_context", **record)
@@ -306,7 +306,7 @@ def verify_handoff(codex, claude, bridge, environment, directory, project):
         resumed = call(client, "get_task_run", **record)
         ensure(resumed["body"] == OBJECTIVE, "HTTP에서 작업 목적을 복구하지 못했다.")
         ensure(resumed["id"] == started["id"] and resumed["session_id"] != started["session_id"], "작업 인계 세션이 갱신되지 않았다.")
-        done = call(client, "finish_task", **record, body=OUTCOME)
+        done = call(client, "finish_task", **record, body=OUTCOME, session_id=resumed["session_id"])
         ensure(done["status"] == "completed" and done["body"] == OUTCOME, "HTTP 작업 종료 결과가 일치하지 않는다.")
         print(f"Codex Streamable HTTP: 도구 {client[2]}개 검색, 맥락 조회·인계 확인·완료", flush=True)
 

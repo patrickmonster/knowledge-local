@@ -1,0 +1,15 @@
+.chat-usage-popup {
+  position: fixed; inset: auto; margin: 0; width: min(410px, calc(100vw - 24px)); overflow: auto;
+  border: 1px solid var(--border); border-radius: 15px; padding: 15px 17px 17px;
+  color: var(--text); background: var(--surface); box-shadow: var(--shadow); font-size: 13px;
+}
+.chat-usage-popup header, .chat-usage-window > div { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; color: var(--quiet); }
+.chat-usage-popup header { justify-content: space-between; align-items: center; }
+.chat-usage-popup header button { color: var(--text); }
+.chat-usage-popup pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-usage-window { margin-top: 14px; font-variant-numeric: tabular-nums; }
+.chat-usage-window strong { margin-right: auto; color: var(--text); font-weight: 500; }
+.chat-usage-window progress { display: block; width: 100%; height: 5px; margin-top: 7px; appearance: none; border: 0; background: var(--border); border-radius: 10px; overflow: hidden; }
+.chat-usage-window progress::-webkit-progress-bar { background: var(--border); }
+.chat-usage-window progress::-webkit-progress-value { background: #347cf4; border-radius: 10px; }
+.chat-usage-button[aria-expanded=true] { background: var(--accent-soft); }

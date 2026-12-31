@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import cytoscape, { type Core, type StylesheetStyle } from 'cytoscape';
 import { Crosshair, Focus, GitBranch, Maximize, Minimize, Minus, Plus, ScanSearch, Shuffle, Upload, Waypoints } from 'lucide-react';
 import { dispatch, errorMessage, type GraphNode } from '../api';
-import { Empty, ErrorText, Loading, useActions } from '../components/ui';
+import { Empty, ErrorText, Loading, useActions, useResource } from '../components/ui';
 import { SourcePreview } from './SourcePreview';
 import { useLanguage } from '../i18n';
+import { useRetrievalLanguage, type RetrievalGraph, type RetrievalNode } from './retrievalApi';
+import { VectorMap } from './VectorMap';
+import './retrieval.css';
 
 const colors: Record<string, string> = { file: '#6480e1', symbol: '#9a7bde', document: '#499f9a', project: '#d38f46', module: '#d38f46', function: '#8e73df', class: '#e093a5' };
 const kindColor = (kind: string) => colors[kind] ?? '#7694a8';
@@ -15,6 +18,9 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
 }) {
   const { t, known } = useLanguage();
   const { notice } = useActions();
+  const l = useRetrievalLanguage();
+  const [view, setView] = useState<'code' | 'documents' | 'concepts' | 'vectors'>('code');
+  const [suggest, setSuggest] = useState(false);
   const [importing, setImporting] = useState(false);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -31,7 +37,12 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   const graphNode = useRef<HTMLDivElement>(null);
   const cy = useRef<Core | undefined>(undefined);
   const impactRun = useRef(0);
-  const read = useCallback(() => dispatch('get_graph', { project_id: projectId, query: query || undefined, node_id: center, depth, limit: 180 }), [center, depth, projectId, query]);
+  const read = useCallback((): Promise<RetrievalGraph> => {
+    if (view === 'documents') return dispatch('get_document_graph', { project_id: projectId, query: query || undefined, center_id: center, depth, limit: 180, suggest });
+    if (view === 'concepts') return dispatch('get_concept_graph', { project_id: projectId, concept_id: center, depth, limit: 180 });
+    if (view === 'vectors') return Promise.resolve({ nodes: [], edges: [] });
+    return dispatch('get_graph', { project_id: projectId, query: query || undefined, node_id: center, depth, limit: 180 });
+  }, [center, depth, projectId, query, suggest, view]);
   const graph = useGraphResource(read, isIndexing, indexRevision);
   const nodeKinds = [...new Set(graph.value?.nodes.map((node) => node.kind) ?? [])].sort();
   const edgeKinds = [...new Set(graph.value?.edges.map((edge) => edge.kind) ?? [])].sort();
@@ -60,11 +71,15 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
       elements: [
         ...nodes.map((node) => ({ group: 'nodes' as const, data: { ...node, color: kindColor(node.kind) } })),
         ...edges.map((edge, index) => ({ group: 'edges' as const, data: { ...edge, id: `edge-${index}` } })),
+        ...(view === 'documents' && suggest ? graph.value?.suggestions ?? [] : []).filter((edge) =>
+          nodes.some((node) => node.id === edge.source) && nodes.some((node) => node.id === edge.target))
+          .map((edge, index) => ({ group: 'edges' as const, classes: 'suggested', data: { ...edge, id: `suggestion-${index}` } })),
       ],
       style: [
         { selector: 'node', style: { 'background-color': 'data(color)', width: 24, height: 24, label: 'data(label)', 'font-size': 10, color: dark ? '#dddfee' : '#343b54', 'text-valign': 'bottom', 'text-margin-y': 6, 'text-max-width': '100px', 'text-wrap': 'ellipsis', 'min-zoomed-font-size': 7 } },
         { selector: 'edge', style: { width: 1.2, 'line-color': dark ? '#55607c' : '#adb6ce', 'target-arrow-color': dark ? '#55607c' : '#adb6ce', 'target-arrow-shape': 'triangle', 'curve-style': 'bezier' } },
         { selector: 'node:selected', style: { 'border-width': 3, 'border-color': dark ? '#c6c4ff' : '#5353bc' } },
+        { selector: 'edge.suggested', style: { 'line-style': 'dashed', 'line-color': '#a17be0', 'target-arrow-shape': 'none' } },
         { selector: '.affected', style: { 'border-width': 3, 'border-color': '#e19155' } },
       ] satisfies StylesheetStyle[],
     });
@@ -74,7 +89,7 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
     const observer = new ResizeObserver(() => instance.resize());
     observer.observe(container);
     return () => { observer.disconnect(); instance.destroy(); cy.current = undefined; };
-  }, [choose, dark, edges, nodes]);
+  }, [choose, dark, edges, graph.value?.suggestions, nodes, suggest, view]);
 
   useEffect(() => {
     const instance = cy.current;
@@ -111,7 +126,22 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
   };
   const reset = () => { setSearch(''); setQuery(''); setCenter(undefined); setScope(''); setEdgeKind(''); choose(); };
   const focus = (node: GraphNode) => { setQuery(''); setSearch(''); setScope(''); setEdgeKind(''); setCenter(node.id); choose(node); };
-  const activeNode = selected ?? nodes.find((node) => node.id === center);
+  const activeNode = (selected ?? nodes.find((node) => node.id === center)) as RetrievalNode | undefined;
+  const conceptId = view === 'concepts' ? activeNode?.id : undefined;
+  const readConcept = useCallback(() => dispatch('get_concept', { project_id: projectId, concept_id: conceptId! }), [conceptId, projectId]);
+  const detail = useResource(readConcept, view === 'concepts' && !!activeNode);
+  const readQueue = useCallback(() => dispatch('list_concept_queue', { project_id: projectId }), [projectId]);
+  const queue = useResource(readQueue, view === 'concepts');
+  const [linking, setLinking] = useState(false);
+  const link = async (source: string, target: string) => {
+    setLinking(true);
+    try {
+      await dispatch('link_documents', { project_id: projectId, id: source, target_id: target });
+      graph.refresh();
+      notice(l('문서를 연결했습니다.', 'Documents linked.'));
+    } catch (reason) { notice(errorMessage(reason), true); }
+    finally { setLinking(false); }
+  };
 
   return <section className={`graph-page ${expanded ? 'graph-expanded' : ''}`}>
     <header className="page-heading"><div><h1>{t('graph')}</h1><p>{nodes.length.toLocaleString()} {t('nodes')} · {edges.length.toLocaleString()} {t('edges')}</p></div>
@@ -119,19 +149,30 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
         <button className="button secondary" onClick={() => void importGraph()} disabled={isIndexing || importing}><Upload size={16} />{t(importing ? 'loading' : 'graphImport')}</button>
         <button className="button secondary" onClick={indexProject} disabled={isIndexing || importing}><GitBranch size={16} />{t(isIndexing ? 'indexing' : 'indexRun')}</button>
       </div></header>
+    <div className="segmented" role="group" aria-label={l('그래프 보기', 'Graph view')}>
+      {(['code', 'documents', 'concepts', 'vectors'] as const).map((item) => <button key={item} aria-pressed={view === item}
+        onClick={() => { if (view !== item) { graph.clear(); reset(); setView(item); } }}>
+        {{ code: l('코드', 'Code'), documents: l('문서 관계', 'Document links'), concepts: l('개념', 'Concepts'), vectors: l('벡터', 'Vectors') }[item]}
+      </button>)}
+    </div>
+    {view === 'vectors' ? <VectorMap projectId={projectId} openDocument={openDocument} /> : <>
     <div className="graph-controls">
-      <form className="filter" onSubmit={(event) => { event.preventDefault(); setCenter(undefined); choose(); setQuery(search.trim()); }}>
+      {view !== 'concepts' && <form className="filter" onSubmit={(event) => { event.preventDefault(); setCenter(undefined); choose(); setQuery(search.trim()); }}>
         <ScanSearch size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('graphFilter')} aria-label={t('graphFilter')} />
         <button className="text-button" type="submit">{t('runSearch')}</button>
-      </form>
+      </form>}
       {nodeKinds.length > 1 && <select value={scope} aria-label={t('nodeFilter')} onChange={(event) => { setScope(event.target.value); choose(); }}>
         <option value="">{t('nodeFilter')}</option>{nodeKinds.map((kind) => <option key={kind} value={kind}>{known(kind)}</option>)}
       </select>}
       {edgeKinds.length > 1 && <select value={edgeKind} aria-label={t('edgeFilter')} onChange={(event) => setEdgeKind(event.target.value)}>
         <option value="">{t('edgeFilter')}</option>{edgeKinds.map((kind) => <option key={kind} value={kind}>{known(kind)}</option>)}
       </select>}
+      {view === 'documents' && <label><input type="checkbox" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} /> {l('추천 연결', 'Link suggestions')}</label>}
+      {view === 'documents' && graph.value && <span>{graph.value.isolated ?? 0} {l('고립 문서', 'isolated documents')}</span>}
+      {view === 'concepts' && graph.value?.stats && <span>{l('추출', 'Extracted')} {graph.value.stats.extracted} · {l('변경', 'Stale')} {graph.value.stats.stale} · {l('미추출', 'Pending')} {graph.value.stats.pending}</span>}
+      {graph.value?.truncated && <span>{l('그래프 일부 표시', 'Graph truncated')}</span>}
       {center && <label className="depth-select">{t('depth')} <select value={depth} onChange={(event) => setDepth(Number(event.target.value))}>
-        {[1, 2, 3, 4].map((value) => <option key={value}>{value}</option>)}
+        {(view === 'concepts' ? [1, 2] : view === 'documents' ? [1, 2, 3] : [1, 2, 3, 4]).map((value) => <option key={value}>{value}</option>)}
       </select></label>}
       {(center || query) && <button className="button secondary compact" onClick={reset}>{t('showWholeGraph')}</button>}
     </div>
@@ -160,16 +201,41 @@ export default function GraphView({ projectId, startNode, indexProject, isIndexi
           {activeNode.path && <button className="button secondary" onClick={() => setSource({ path: activeNode.path!, line: activeNode.line })}>{t('sourceView')}</button>}
           {activeNode.document_id && <button className="button secondary" onClick={() => openDocument(activeNode.document_id!)}>{t('openDocument')}</button>}
           <button className="button secondary" onClick={() => focus(activeNode)}><Crosshair size={15} />{t('focusNode')}</button>
-          <button className="button secondary" disabled={impactBusy} onClick={() => void analyze(activeNode)}>{t(impactBusy ? 'loading' : 'impact')}</button>
-          <ErrorText error={impactError} />
+          {view === 'code' && <button className="button secondary" disabled={impactBusy} onClick={() => void analyze(activeNode)}>{t(impactBusy ? 'loading' : 'impact')}</button>}
+          {view === 'documents' && suggest && <ul>{graph.value?.suggestions?.filter((item) => item.source === activeNode.id || item.target === activeNode.id).map((item) => {
+            const other = nodes.find((node) => node.id === (item.source === activeNode.id ? item.target : item.source));
+            return <li key={other?.id ?? item.target}>
+              {other && <button className="text-button" onClick={() => choose(other)}>{other.label}</button>} · {item.similarity.toFixed(2)}
+              <button className="text-button" disabled={linking} onClick={() => void link(item.source, item.target)}>{l('관련 문서로 연결', 'Link as related')}</button>
+            </li>;
+          })}</ul>}
+          {view === 'concepts' && detail.value?.id === activeNode.id && <>
+            {detail.value.description && <p>{detail.value.description}</p>}
+            <ul>{detail.value.sources?.map((item, index) => <li key={`${item.document_id}:${index}`}>
+              <button className="text-button" onClick={() => openDocument(item.document_id)}>{item.title}</button>
+              {item.stale && <strong> · {l('이전 버전', 'Stale')}</strong>}
+              {item.evidence && <p>{item.evidence}</p>}
+            </li>)}</ul>
+            <ul>{detail.value.relations.map((edge, index) => <li key={index}>
+              {edge.source} → {edge.target} · {edge.kind}
+              {edge.sources.map((item) => <p key={item.document_id}><button className="text-button" onClick={() => openDocument(item.document_id)}>{item.title}</button>{item.evidence && <> · {item.evidence}</>}{item.stale && <> · {l('이전 버전', 'Stale')}</>}</p>)}
+            </li>)}</ul>
+          </>}
+          <ErrorText error={view === 'concepts' ? detail.error : impactError} />
           {affected && <div className="affected-nodes">{affected.length === 0 ? <p className="muted">{t('noImpact')}</p> : affected.map((node) =>
             <button className="text-button" key={node.id} onClick={() => focus(node)}>{node.label}</button>)}</div>}
         </> : <p className="muted">{t('selectNode')}</p>}
+        {view === 'concepts' && <details className="graph-node-list"><summary>{l('개념 추출 대기열', 'Concept extraction queue')}</summary>
+          <ErrorText error={queue.error} onRetry={queue.refresh} />
+          {queue.value?.map((item) => <button className="text-button" key={item.id} onClick={() => openDocument(item.id)}>
+            {item.title} · {item.extracted_revision == null ? l('미추출', 'Pending') : l('변경됨', 'Stale')}
+          </button>)}
+        </details>}
         {nodes.length > 0 && <details className="graph-node-list"><summary>{t('nodes')} ({nodes.length})</summary>
           {nodes.map((node) => <button className="text-button" key={node.id} onClick={() => choose(node)}>{node.label}</button>)}
         </details>}
       </aside>
-    </div>
+    </div></>}
     {source && <SourcePreview projectId={projectId} path={source.path} line={source.line} close={() => setSource(undefined)} />}
   </section>;
 }
@@ -189,5 +255,5 @@ function useGraphResource<T>(read: () => Promise<T>, indexing: boolean, indexRev
     ).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [generation, indexRevision, indexing, read]);
-  return { value, error, loading, refresh: () => setGeneration((item) => item + 1) };
+  return { value, error, loading, clear: () => setValue(undefined), refresh: () => setGeneration((item) => item + 1) };
 }

@@ -1,3 +1,4 @@
+mod projection;
 use anyhow::{Context, Result, anyhow, ensure};
 use ort::{session::Session, value::Tensor};
 use rusqlite::{Connection, params};
@@ -310,6 +311,19 @@ impl Vectors {
             self.conn.execute("DELETE FROM vectors", [])?;
             return Ok(Value::Null);
         }
+        if matches!(
+            op,
+            "vector_projection" | "vector_neighbors" | "vector_suggestions"
+        ) {
+            return projection::inspect(&self.conn, op, args);
+        }
+        if op == "clear_project" {
+            self.conn.execute(
+                "DELETE FROM vectors WHERE project=?1",
+                [args["project_id"].as_str().context("프로젝트 누락")?],
+            )?;
+            return Ok(Value::Null);
+        }
         if op == "get_embedding_status" {
             let ready = self.installed() && self.error.is_none();
             let message = self.error.as_deref().unwrap_or(if ready {
@@ -319,8 +333,18 @@ impl Vectors {
             } else {
                 "모델 미설치 · 키워드 검색 사용 중"
             });
+            let indexed = args["project_id"]
+                .as_str()
+                .map(|project| {
+                    self.conn.query_row(
+                        "SELECT count(*) FROM vectors WHERE project=?1",
+                        [project],
+                        |row| row.get::<_, i64>(0),
+                    )
+                })
+                .transpose()?;
             return Ok(
-                json!({"ready":ready,"message":message,"model_dir":self.dir,"loaded":self.model.is_some(),"inference_threads":self.performance.threads,"embedding_batch_size":self.performance.batch_size}),
+                json!({"ready":ready,"installed":self.installed(),"indexed_chunks":indexed,"message":message,"model_dir":self.dir,"loaded":self.model.is_some(),"inference_threads":self.performance.threads,"embedding_batch_size":self.performance.batch_size}),
             );
         }
         if op == "reload" {
@@ -390,6 +414,7 @@ impl Vectors {
             return Ok(json!({"changed":changed.len()}));
         }
         let query = args["query"].as_str().context("검색어 누락")?;
+        let embed_started = std::time::Instant::now();
         let key: [u8; 32] = Sha256::digest(query.as_bytes()).into();
         self.last_use = std::time::Instant::now();
         let q = if let Some(i) = self.query_cache.iter().position(|(hash, _)| *hash == key) {
@@ -399,13 +424,31 @@ impl Vectors {
         };
         self.query_cache.push_front((key, q.clone()));
         self.query_cache.truncate(64);
-        let mut sql=self.conn.prepare("SELECT payload,1-vec_distance_cosine(embedding,?1) AS score FROM vectors WHERE project=?2 ORDER BY score DESC LIMIT 20")?;
-        let mut rows = sql.query(params![q, project])?;
+        let embed_ms = embed_started.elapsed().as_secs_f64() * 1000.0;
+        let vector_started = std::time::Instant::now();
+        let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as i64;
+        let documents_only = args["documents_only"] == true;
+        let scanned: i64 = self.conn.query_row(
+            "SELECT count(*) FROM vectors
+            WHERE project=?1 AND (NOT ?2 OR json_extract(payload,'$.document_id') IS NOT NULL)",
+            params![project, documents_only],
+            |row| row.get(0),
+        )?;
+        let mut sql = self.conn.prepare("SELECT payload,1-vec_distance_cosine(embedding,?1) AS score
+            FROM vectors WHERE project=?2 AND (NOT ?3 OR json_extract(payload,'$.document_id') IS NOT NULL)
+            ORDER BY score DESC,id LIMIT ?4")?;
+        let mut rows = sql.query(params![q, project, documents_only, limit])?;
         let mut results = Vec::new();
         while let Some(row) = rows.next()? {
             let mut item: Value = serde_json::from_str(&row.get::<_, String>(0)?)?;
             item["score"] = json!(row.get::<_, f64>(1)?);
             results.push(item);
+        }
+        if op == "query_diagnostics" {
+            return Ok(
+                json!({"hits":results,"embed_ms":embed_ms,"scanned_chunks":scanned,
+                "vector_ms":vector_started.elapsed().as_secs_f64()*1000.0}),
+            );
         }
         Ok(Value::Array(results))
     }
