@@ -60,7 +60,14 @@ test.beforeEach(async ({ page }) => {
           case 'ai_limits': return { windows: args.provider === 'codex' ? [
             { minutes: 300, remaining: 0, reset: 1799205777 }, { minutes: 10080, remaining: 42 },
           ] : [] };
-          case 'ai_ask': return String(args.provider) + ' 답변';
+          case 'ai_models': return args.provider === 'codex'
+            ? [{ id: 'test-model', name: 'Test Model', efforts: ['high', 'xhigh'], default_effort: 'high', is_default: true }]
+            : [];
+          case 'ai_attach_file': return local.nextAttachment ?? null;
+          case 'ai_ask': {
+            if (local.pauseAi) await new Promise<void>((resolve) => { local.releaseAi = resolve; });
+            return String(args.provider) + ' 답변';
+          }
           case 'list_projects': return projects;
           case 'get_activity': return { changes: 0, approvals: [] };
           case 'save_menu': settings = { ...settings, custom_menus: [...(settings.custom_menus ?? []), args as never] }; return args;
@@ -389,12 +396,14 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('codex 답변')).toBeVisible();
   await ask.fill('추가 질문');
-  await ask.press('Control+Enter');
+  await ask.press('Enter');
   await expect(page.getByText('codex 답변')).toHaveCount(2);
-  await page.getByRole('combobox', { name: 'AI 선택' }).selectOption('claude');
+  await ask.fill('독립 질문');
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  await page.getByRole('button', { name: 'Claude Code', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '새 대화' }).click();
   await expect(page.getByText('codex 답변')).toHaveCount(0);
-  await ask.fill('독립 질문');
+  await expect(ask).toHaveValue('독립 질문');
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('claude 답변')).toBeVisible();
   const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests);
@@ -414,7 +423,7 @@ test('MCP와 프로젝트 없이 질문하고 설정에서 실제 제공된 한�
   await expect(page.getByText('한도 정보를 제공하지 않습니다.')).toBeVisible();
 });
 
-test('검색 후 직접 첨부한 본문만 AI에 보낸다', async ({ page }) => {
+test('프로젝트 컨텍스트와 직접 첨부를 독립적으로 제어하고 일반 대화는 프로젝트를 보내지 않는다', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: '폴더 선택' }).click();
   await page.getByRole('button', { name: '새 문서', exact: true }).first().click();
@@ -431,8 +440,24 @@ test('검색 후 직접 첨부한 본문만 AI에 보낸다', async ({ page }) =
   await page.getByRole('textbox', { name: '질문을 입력하세요' }).fill('요약');
   await page.getByRole('button', { name: '보내기', exact: true }).click();
   await expect(page.getByText('codex 답변')).toBeVisible();
-  const prompt = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests.find((item) => item.op === 'ai_ask')?.args.prompt);
-  expect(JSON.parse(prompt!)).toEqual({ history: [], question: '요약', excerpts: [{ title: '자료 제목', text: '선택한 본문' }] });
+  const toggle = page.getByRole('checkbox', { name: '프로젝트 컨텍스트' });
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText(/프로젝트 요약과 색인에서 찾은 관련 발췌문/)).toBeVisible();
+  await toggle.uncheck();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('컨텍스트 끔');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toHaveCount(2);
+  await page.getByRole('button', { name: '프로젝트 없이 새 대화' }).click();
+  await expect(toggle).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '프로젝트에서 첨부' })).toHaveCount(0);
+  await ask.fill('일반 질문');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toHaveCount(1);
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string; project_id: string | null } }[] }).testRequests
+    .filter((item) => item.op === 'ai_ask').map((item) => item.args));
+  expect(calls.map((args) => args.project_id)).toEqual(['project', null, null]);
+  expect(JSON.parse(calls[0].prompt)).toEqual({ history: [], question: '요약', excerpts: [{ title: '자료 제목', text: '선택한 본문' }] });
 });
 
 test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 삭제를 지원한다', async ({ page }) => {
@@ -448,8 +473,6 @@ test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 �
   await ask('별도 질문');
   await page.reload();
   await expect(page.getByText('codex 답변')).toBeVisible();
-  const history = page.getByRole('button', { name: '대화 기록' });
-  await history.click();
   await page.getByRole('button', { name: /첫 대화 Codex/ }).click();
   await ask('이어서 질문');
   const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] }).testRequests.filter((item) => item.op === 'ai_ask'));
@@ -459,15 +482,75 @@ test('앱 재시작 후 대화를 복구하고 이전 대화 재개와 개별 �
   await page.reload();
   await expect(page.getByText('codex 답변')).toHaveCount(2);
   await expect(page.getByRole('textbox', { name: '질문을 입력하세요' })).toHaveCount(0);
-  await history.click();
   await page.getByRole('button', { name: '삭제 첫 대화' }).click();
   await page.getByRole('dialog', { name: '이 대화를 삭제할까요?' }).getByRole('button', { name: '삭제', exact: true }).click();
   await expect(page.getByText('codex 답변')).toHaveCount(0);
   await page.reload();
   await expect(page.getByText('codex 답변')).toHaveCount(1);
-  await history.click();
   await expect(page.getByRole('button', { name: '삭제 첫 대화' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '삭제 별도 질문' })).toBeVisible();
+});
+
+test('Enter 전송, 한글 조합, 모델과 추론 선택, 파일 첨부를 지원한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('한글 질문');
+  await ask.press('Shift+Enter');
+  await expect(ask).toHaveValue('한글 질문\n');
+  await ask.press('End');
+  await ask.pressSequentially('second line');
+  await ask.evaluate((input) => {
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+  });
+  await expect(page.getByText('codex 답변')).toHaveCount(0);
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  await page.getByRole('textbox', { name: '모델 검색' }).fill('test');
+  await page.getByRole('button', { name: 'Test Model' }).click();
+  await page.getByRole('button', { name: '매우 높음' }).click();
+  await expect(ask).toHaveValue('한글 질문\nsecond line');
+
+  await page.evaluate(() => Object.assign(window, { nextAttachment: { title: 'example.txt', text: 'file text', file: true } }));
+  await page.getByRole('button', { name: '파일 첨부' }).click();
+  await expect(page.getByRole('button', { name: '삭제 example.txt' })).toBeVisible();
+  await page.evaluate(() => Object.assign(window, {
+    pauseAi: true, nextAttachment: { title: 'example.png', text: '', file: true, image_base64: 'aGVsbG8=' },
+  }));
+  await page.getByRole('button', { name: '파일 첨부' }).click();
+  await expect(page.getByRole('button', { name: '삭제 example.png' })).toBeVisible();
+  await ask.press('Enter');
+  await expect(page.locator('.ai-question')).toContainText('한글 질문');
+  await expect(page.getByRole('status')).toContainText('답변을 기다리는 중');
+  await expect(page.getByRole('heading', { name: 'AI 채팅' })).toHaveCount(0);
+  await expect(page.locator('.ai-question').getByText('나', { exact: true })).toHaveCount(0);
+  await ask.press('Enter');
+  await page.evaluate(() => (window as unknown as { releaseAi: () => void }).releaseAi());
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  const requests = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
+  const calls = requests.filter((item) => item.op === 'ai_ask');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].args).toMatchObject({ model: 'test-model', effort: 'xhigh', images: ['aGVsbG8='], project_id: null });
+  const excerpts = [{ title: 'example.txt', text: 'file text', file: true }, { title: 'example.png', text: '', file: true }];
+  expect(JSON.parse(String(calls[0].args.prompt)).excerpts).toEqual(excerpts);
+  expect(requests.find((item) => item.op === 'save_ai_turn')?.args.excerpts).toEqual(excerpts);
+});
+
+test('좁은 화면에서 대화 목록을 열고 닫을 수 있다', async ({ page }) => {
+  await page.setViewportSize({ width: 690, height: 820 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '메뉴 전환' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const sidebar = page.getByRole('complementary', { name: '대화 기록' });
+  const toggle = page.getByRole('button', { name: '대화 기록' });
+  await expect(sidebar).toBeHidden();
+  await toggle.click();
+  await expect(sidebar).toBeVisible();
+  await toggle.click();
+  await expect(sidebar).toBeHidden();
 });
 
 test('대화 저장 실패 시 AI에 다시 묻지 않고 저장만 재시도한다', async ({ page }) => {

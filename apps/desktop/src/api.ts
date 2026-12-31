@@ -137,7 +137,8 @@ export type AiLimits = {
   report?: string;
 };
 
-export type AiExcerpt = { title: string; text: string };
+export type AiExcerpt = { title: string; text: string; file?: boolean };
+export type AiModel = { id: string; name: string; efforts: string[]; default_effort?: string; is_default?: boolean };
 export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
@@ -151,7 +152,9 @@ export interface Operations {
   delete_ai_chat: [ChatKey, null];
   ai_status: [Empty, AiStatus[]];
   ai_limits: [{ provider: AiId }, AiLimits];
-  ai_ask: [{ provider: AiId; prompt: string; request: string }, string];
+  ai_models: [{ provider: AiId }, AiModel[]];
+  ai_attach_file: [{ provider: AiId }, (AiExcerpt & { image_base64?: string; truncated?: boolean }) | null];
+  ai_ask: [{ provider: AiId; prompt: string; request: string; project_id: string | null; model?: string; effort?: string; images?: string[] }, string];
   ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];
