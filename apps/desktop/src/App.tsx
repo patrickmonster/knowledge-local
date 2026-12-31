@@ -10,6 +10,7 @@ import { MenuEditor } from './features/MenuEditor';
 import { ApprovalDialog } from './features/OAuth';
 import { ProjectName } from './features/ProjectName';
 import { Search } from './features/Search';
+import { AiChat } from './features/AiChat';
 import { Mcp, Settings } from './features/Settings';
 import { LanguageContext, useLanguage } from './i18n';
 import { MenusContext, isMenuRoute, menuKind, readMenus, type CustomMenu } from './menus';
@@ -335,6 +336,7 @@ function Workspace({ dark, settings, setSettings }: {
         </header>
         <div className="view-root">
           {route === 'settings' ? <Settings updates={updates} settings={settings} onSettings={setSettings} onRestore={restoreApp} />
+            : route === 'aiChat' ? <AiChat key={project?.id} project={project} settings={() => void navigate('settings')} />
             : route === 'mcp' ? <Mcp projects={projects} />
               : !project ? <div className="no-project-view">
                 {loading ? <Loading /> : <Welcome projects={projects} choosing={choosing} add={() => void addProject()} activate={(id) => void activate(id)} />}

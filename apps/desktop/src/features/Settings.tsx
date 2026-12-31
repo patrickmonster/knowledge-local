@@ -3,6 +3,7 @@ import { ArchiveRestore, Copy, DatabaseBackup, Download, Gauge, HardDrive, Keybo
 import { dispatch, errorMessage, performanceModes, type Language, type PerformanceMode, type Project, type Settings as UserSettings, type Theme } from '../api';
 import { ErrorText, Loading, useActions, useResource } from '../components/ui';
 import { Updates, type useUpdates } from './Updates';
+import { AiConnections } from './AiConnections';
 import { OAuthSettings } from './OAuth';
 import { useLanguage } from '../i18n';
 import { clientFiles, mcpConfig, type Client, type Transport } from './mcp-config';
@@ -132,6 +133,7 @@ export function Settings({ settings, onSettings, onRestore, updates }: {
         }} />}
       </div>
     </section>
+    <AiConnections />
     <Updates state={updates} disabled={Boolean(busy) || download} />
     <PerformanceSettings settings={settings} disabled={Boolean(busy)} onSave={(patch) => update(patch, true)} />
     <section className="settings-card">

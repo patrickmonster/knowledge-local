@@ -1,9 +1,9 @@
-import { BookOpen, Bug, Calendar, CalendarDays, CircleAlert, ClipboardList, FileText, Flag, Folder, GitBranch, LayoutGrid, Lightbulb, ListChecks, Network, Package, Plug, ScanSearch, Settings2, ShieldCheck, Sparkles, SquareTerminal, Star, Users, Waypoints } from 'lucide-react';
+import { MessagesSquare, BookOpen, Bug, Calendar, CalendarDays, CircleAlert, ClipboardList, FileText, Flag, Folder, GitBranch, LayoutGrid, Lightbulb, ListChecks, Network, Package, Plug, ScanSearch, Settings2, ShieldCheck, Sparkles, SquareTerminal, Star, Users, Waypoints } from 'lucide-react';
 import { entryKinds, type EntryKind } from './api';
 import { isMenuRoute, type MenuRoute } from './menus';
 
 export const navGroups = [
-  { name: 'workspace', routes: ['dashboard', 'search', 'documents', 'wiki', 'graph'] },
+  { name: 'workspace', routes: ['dashboard', 'search', 'aiChat', 'documents', 'wiki', 'graph'] },
   { name: 'collaboration', routes: ['task', 'todo', 'issue', 'decision'] },
   { name: 'library', routes: ['rule', 'skill', 'memory', 'prompt'] },
 ] as const;
@@ -15,7 +15,7 @@ export const customIcons = {
   folder: Folder, users: Users, bug: Bug, lightbulb: Lightbulb, star: Star, calendar: Calendar, package: Package, flag: Flag,
 };
 export const icons = {
-  dashboard: LayoutGrid, search: ScanSearch, documents: FileText, wiki: BookOpen, graph: Waypoints,
+  dashboard: LayoutGrid, aiChat: MessagesSquare, search: ScanSearch, documents: FileText, wiki: BookOpen, graph: Waypoints,
   task: CalendarDays, todo: ListChecks, issue: CircleAlert, decision: GitBranch, rule: ShieldCheck,
   skill: Sparkles, memory: ClipboardList, prompt: SquareTerminal, mcp: Plug, settings: Settings2,
   workspace: Network,

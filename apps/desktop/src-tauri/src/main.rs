@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod ai;
 mod updater;
 use knowledge_host::Host;
 use serde_json::{Value, json};
@@ -27,6 +28,10 @@ async fn dispatch(
     args: Value,
 ) -> Result<Value, String> {
     match op.as_str() {
+        "ai_status" => Ok(ai::status().await),
+        "ai_limits" => ai::limits(&args).await,
+        "ai_ask" => ai::ask(&args).await,
+        "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),
             "installed": updater::installed(),

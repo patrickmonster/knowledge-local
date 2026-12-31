@@ -1,6 +1,7 @@
 //! 로컬 지식베이스의 SQLite 저장소.
 
 mod backup;
+mod chats;
 mod documents;
 mod entries;
 mod portable;
@@ -27,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_collaboration.sql"),
     include_str!("../migrations/003_search_quality.sql"),
     include_str!("../migrations/004_wiki_mentions.sql"),
+    include_str!("../migrations/005_ai_chats.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -62,6 +64,10 @@ impl Store {
     pub fn call(&mut self, op: &str, args: Value) -> Result<Value> {
         ensure!(args.is_object(), "연산 인자는 JSON 객체여야 합니다");
         match op {
+            "list_ai_chats" => chats::list(&self.connection, decode(args)?),
+            "get_ai_chat" => chats::get(&self.connection, decode(args)?),
+            "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),
+            "delete_ai_chat" => chats::delete(&self.connection, decode(args)?),
             "list_projects" => projects::list(&self.connection),
             "register_project" => projects::register(&mut self.connection, decode(args)?),
             "update_project" => projects::update(&mut self.connection, decode(args)?),
@@ -294,6 +300,11 @@ fn validate_schema(
             ["search_events", "search_feedback"]
                 .into_iter()
                 .filter(|_| version >= 3),
+        )
+        .chain(
+            ["ai_chats", "ai_turns"]
+                .into_iter()
+                .filter(|_| version >= 5),
         )
     {
         let exists: bool = connection.query_row(

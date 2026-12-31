@@ -113,7 +113,31 @@ type SaveEntryArgs = ProjectArg & Partial<Pick<Entry, 'id' | 'status' | 'revisio
 type Empty = Record<string, never>;
 
 // 모든 상태 변경과 파일 접근은 공통 Tauri 명령을 거친다.
+export type AiId = 'codex' | 'claude' | 'agy' | 'gemini';
+export type AiStatus = {
+  id: AiId; version?: string;
+  state: 'aiReady' | 'aiUnknown' | 'aiSignIn' | 'aiMissing' | 'aiFailed';
+};
+export type AiLimits = {
+  windows: Array<{ remaining: number; minutes?: number; label?: string; reset?: number; resetText?: string }>;
+  report?: string;
+};
+
+export type AiExcerpt = { title: string; text: string };
+export type AiTurn = { question: string; excerpts: AiExcerpt[]; answer: string };
+export type ChatKey = { id: string; project_id: string | null; provider: AiId };
+export type ChatSummary = ChatKey & { title: string; updated_at: string };
+export type SaveTurn = ChatKey & AiTurn & { request: string };
+
 type Operations = {
+  list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
+  get_ai_chat: [ChatKey, AiTurn[]];
+  save_ai_turn: [SaveTurn, ChatSummary];
+  delete_ai_chat: [ChatKey, null];
+  ai_status: [Empty, AiStatus[]];
+  ai_limits: [{ provider: AiId }, AiLimits];
+  ai_ask: [{ provider: AiId; prompt: string; request: string }, string];
+  ai_cancel: [{ request: string }, null];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];
   delete_project: [ProjectArg, unknown];
