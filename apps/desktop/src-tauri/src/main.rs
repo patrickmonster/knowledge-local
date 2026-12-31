@@ -21,6 +21,18 @@ fn show(app: &tauri::AppHandle) {
 }
 
 #[tauri::command]
+async fn ai_ask(
+    host: tauri::State<'_, Host>,
+    args: Value,
+    on_delta: tauri::ipc::Channel<Value>,
+) -> Result<Value, String> {
+    ai::ask(&args, Some(&host), &|event| {
+        let _ = on_delta.send(event);
+    })
+    .await
+}
+
+#[tauri::command]
 async fn dispatch(
     app: tauri::AppHandle,
     host: tauri::State<'_, Host>,
@@ -46,7 +58,6 @@ async fn dispatch(
             .map_err(|_| "aiFailed")?
             .map_err(|e| e.to_string())
         }
-        "ai_ask" => ai::ask(&args, Some(&host)).await,
         "ai_cancel" => Ok(ai::cancel(&args)),
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),
@@ -273,7 +284,7 @@ fn main() -> tauri::Result<()> {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![dispatch])
+        .invoke_handler(tauri::generate_handler![dispatch, ai_ask])
         .build(tauri::generate_context!())?
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]

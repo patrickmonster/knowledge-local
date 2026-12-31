@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Code2, FileText, Search as SearchIcon, ThumbsDown, ThumbsUp, Waypoints } from 'lucide-react';
-import { dispatch, errorMessage, type SearchMode } from '../api';
-import { Empty, ErrorText, Loading, Markdown, SearchForm, useActions, useResource } from '../components/ui';
+import { MessagesSquare, Code2, FileText, Search as SearchIcon, ThumbsDown, ThumbsUp, Waypoints } from 'lucide-react';
+import { dispatch, errorMessage, type ChatHit, type SearchMode } from '../api';
+import { Empty, ErrorText, Loading, Markdown, SearchForm, useActions, usePages, useResource } from '../components/ui';
+import { providers } from './AiConnections';
 import { SourcePreview } from './SourcePreview';
 import { useLanguage } from '../i18n';
 import { useRetrievalLanguage, type Diagnostics, type RelatedGraph, type RetrievalHit } from './retrievalApi';
@@ -16,12 +17,14 @@ function Highlight({ value, query }: { value: string; query: string }) {
   return <>{value.slice(0, index)}<mark>{value.slice(index, index + query.length)}</mark>{value.slice(index + query.length)}</>;
 }
 
-export function Search({ projectId, focusKey, openDocument, openGraph, openSettings }: {
-  projectId: string; focusKey: number; openDocument: (id: string) => void; openGraph: (id?: string) => void; openSettings: () => void;
+export function Search({ projectId, focusKey, openChat, openDocument, openGraph, openSettings }: {
+  projectId: string; focusKey: number; openChat: (hit: ChatHit) => void; openDocument: (id: string) => void; openGraph: (id?: string) => void; openSettings: () => void;
 }) {
   const { t } = useLanguage();
   const l = useRetrievalLanguage();
-  const [selectedProjects, setSelectedProjects] = useState<string[]>([projectId]);
+  const [selectedProjects, setSelectedProjects] = useState<string[]>(projectId ? [projectId] : []);
+  const [chatsOnly, setChatsOnly] = useState(!projectId);
+  const [includeGeneral, setIncludeGeneral] = useState(true);
   const [exact, setExact] = useState(false);
   const [regex, setRegex] = useState(false);
   const [matchCase, setMatchCase] = useState(false);
@@ -50,25 +53,41 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
       ? dispatch('search_across_projects', { ...options, project_ids: selectedProjects })
       : dispatch('search_report', { ...options, project_id: projectId });
   }, [context, exact, graph, matchCase, minScore, mode, multiProject, projectId, query, regex, selectedProjects, synonyms]);
-  const results = useResource(search, Boolean(query));
+  const results = useResource(search, Boolean(query) && !chatsOnly);
+  const searchChats = useCallback(async (offset: number, limit: number) => {
+    if (!query) return [];
+    const hits = await dispatch('search_ai_chats', {
+      query, project_ids: selectedProjects, include_general: includeGeneral, offset, limit,
+      regex: exact && regex, case_sensitive: exact && matchCase,
+    });
+    return hits.map(hit => ({ id: hit.id + ':' + hit.turn, hit }));
+  }, [query, selectedProjects, includeGeneral, exact, regex, matchCase]);
+  const chatResults = usePages(searchChats);
+  const matches = chatResults.value;
   const readEmbedding = useCallback(() => dispatch('get_embedding_status', {}), []);
-  const embedding = useResource(readEmbedding);
+  const embedding = useResource(readEmbedding, Boolean(projectId));
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { inputRef.current?.focus(); }, [focusKey]);
-  const rows = results.value?.hits ?? [];
+  const rows = chatsOnly ? [] : results.value?.hits ?? [];
+  const previewChats = !chatsOnly && rows.length > 0 && !exact;
   const searchId = rows.find((row) => row.search_id)?.search_id;
   const current = rows.find((row) => keyFor(row) === selection) ?? rows[0];
-  const missingModel = !exact && embedding.value?.ready === false && mode === 'semantic';
+  const missingModel = !chatsOnly && !exact && embedding.value?.ready === false && mode === 'semantic';
 
   const begin = () => {
     if (!input.trim()) return;
     setSelection('');
     setMobileDetail(false);
     results.setValue(undefined);
-    if (query === input.trim()) results.refresh();
+    if (query === input.trim()) { results.refresh(); chatResults.refresh(); }
     else setQuery(input.trim());
   };
+  const showChats = () => {
+    setChatsOnly(true);
+    setMobileDetail(false);
+  };
   const changeMode = (next: SearchMode) => {
+    setChatsOnly(false);
     if (mode === next) return;
     setSelection('');
     setMobileDetail(false);
@@ -78,15 +97,17 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
   return <div className="search-page">
     <header className="page-heading"><h1>{t('search')}</h1></header>
     <div className="search-controls">
-      <details className="retrieval-options">
+      {projectId && <details className="retrieval-options">
         <summary>{l('검색 범위 및 옵션', 'Search scope and options')}</summary>
         <fieldset><legend>{l('프로젝트', 'Projects')}</legend>
           {(projects.value ?? [{ id: projectId, name: l('현재 프로젝트', 'Current project') }]).map((project) =>
             <label key={project.id}><input type="checkbox" checked={selectedProjects.includes(project.id)}
               disabled={selectedProjects.length === 1 && selectedProjects.includes(project.id)}
               onChange={(event) => { setSelection(''); setSelectedProjects((ids) => event.target.checked ? [...ids, project.id] : ids.filter((id) => id !== project.id)); }} /> {project.name}</label>)}
+          <label><input type="checkbox" checked={includeGeneral} onChange={event => setIncludeGeneral(event.target.checked)} />
+            {l('일반 대화 포함', 'Include chats without a project')}</label>
         </fieldset>
-        <label><input type="checkbox" checked={exact} onChange={(event) => { setSelection(''); setExact(event.target.checked); }} /> {l('줄 단위 검색', 'Line search')}</label>
+        <label><input type="checkbox" checked={exact} onChange={(event) => { setSelection(''); setExact(event.target.checked); setChatsOnly(false); }} /> {l('줄 단위 검색', 'Line search')}</label>
         {exact ? <>
           <label><input type="checkbox" checked={regex} onChange={(event) => setRegex(event.target.checked)} /> {l('정규식', 'Regular expression')}</label>
           <label><input type="checkbox" checked={matchCase} onChange={(event) => setMatchCase(event.target.checked)} /> {l('대소문자 구분', 'Match case')}</label>
@@ -97,53 +118,75 @@ export function Search({ projectId, focusKey, openDocument, openGraph, openSetti
             onChange={(event) => { if (event.target.validity.valid) setMinScore(event.target.value); }} /></label>
           <label><input type="checkbox" checked={graph} onChange={(event) => setGraph(event.target.checked)} /> {l('관계와 개념으로 확장', 'Expand through links and concepts')}</label>
         </>}
-      </details>
-      <SearchForm value={input} onChange={setInput} onSubmit={begin} label={t('searchInput')} button={t('runSearch')} inputRef={inputRef} icon={SearchIcon} />
-      {!exact && <div className="segmented search-modes" role="group" aria-label={t('search')}>
-        {modes.map((item) => <button aria-pressed={mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
+      </details>}
+      <SearchForm value={input} onChange={setInput} onSubmit={begin} label={chatsOnly ? l('대화 기록에서 검색…', 'Search chat history…') : l('문서, 코드, 대화 기록에서 검색…', 'Search documents, code and chats…')} button={t('runSearch')} inputRef={inputRef} icon={SearchIcon} />
+      {projectId && !exact && <div className="segmented search-modes" role="group" aria-label={t('search')}>
+        {modes.map((item) => <button aria-pressed={!chatsOnly && mode === item} key={item} onClick={() => changeMode(item)}>{t(item)}</button>)}
+        <button aria-pressed={chatsOnly} onClick={showChats}>{t('aiHistory')}</button>
       </div>}
       {missingModel && <p className="search-notice">{t('modelNeeded')} <button className="text-button" onClick={openSettings}>{t('settings')}</button></p>}
     </div>
-    {results.value && !results.loading && !exact && <div className="retrieval-diagnostics" aria-live="polite">
+    {!chatsOnly && results.value && !results.loading && !exact && <div className="retrieval-diagnostics" aria-live="polite">
       {results.value.actual_mode && <DiagnosticsRow report={results.value} />}
       {results.value.projects?.map((report) => <DiagnosticsRow key={report.project_id}
         name={projects.value?.find((project) => project.id === report.project_id)?.name}
         report={{ ...report, requested_mode: results.value!.requested_mode }} />)}
     </div>}
-    {!query ? <Empty icon={SearchIcon} title={t('searchPrompt')} description={t('searchHint')} />
-      : <section className={`search-result-grid ${mobileDetail ? 'mobile-result' : ''}`}>
+    {!query ? <Empty icon={SearchIcon} title={t('searchPrompt')} description={chatsOnly ? l('저장된 질문과 답변을 검색하세요.', 'Search saved questions and answers.') : t('searchHint')} />
+      : <section className={`search-result-grid ${chatsOnly || (matches.length && !rows.length) ? 'chats-only' : ''} ${mobileDetail ? 'mobile-result' : ''}`}>
         <div className="search-results">
-          <div className="list-heading"><h2>{t('result')}</h2>{!results.loading && <span className="chip neutral">{rows.length}</span>}</div>
-          {results.loading && <Loading />}
-          <ErrorText error={results.error} onRetry={results.refresh} />
-          {!results.loading && !results.error && !rows.length && <p className="list-empty">{t('noResults')}</p>}
-          {searchId && <SearchFeedback key={searchId} projectId={projectId} searchId={searchId} current={current} />}
-          {rows.map((row) => <button key={keyFor(row)} className="record-row search-row" aria-current={current && keyFor(row) === keyFor(current) ? 'true' : undefined}
-            onClick={() => { setSelection(keyFor(row)); setMobileDetail(true); }}>
-            {row.path ? <Code2 size={18} className="record-icon" /> : <FileText size={18} className="record-icon" />}
-            <span className="record-row-content"><strong><Highlight value={row.title} query={query} /></strong>
-              <small>{(row.project_name || (multiProject && projects.value?.find((p) => p.id === row.project_id)?.name)) && <>{row.project_name ?? projects.value?.find((p) => p.id === row.project_id)?.name} · </>}<Highlight value={(row.path ? `${row.path}${row.line ? `:${row.line}` : ''}` : row.body ?? '').replace(/\s+/g, ' ')} query={query} /></small>
-            </span>
-          </button>)}
+          {chatResults.loading && !matches.length && <Loading />}
+          <ErrorText error={chatResults.error} onRetry={chatResults.refresh} />
+          {matches.length > 0 && <div className="chat-results">
+            <div className="list-heading"><h2>{t('aiHistory')}</h2>
+              {!previewChats ? <span className="chip neutral">{matches.length}{chatResults.more && '+'}</span>
+                : <button className="text-button" onClick={showChats}>{l('대화만 보기', 'Chats only')} ({matches.length}{chatResults.more && '+'})</button>}
+            </div>
+            {matches.slice(0, previewChats ? 3 : matches.length).map(({ id, hit }) =>
+              <button key={id} className="record-row search-row" onClick={() => openChat(hit)}>
+                <MessagesSquare size={18} className="record-icon" />
+                <span className="record-row-content">
+                  <strong><Highlight value={hit.title} query={query} /></strong>
+                  <small>{hit.project_id ? projects.value?.find(p => p.id === hit.project_id)?.name : t('aiGeneral')} · {providers[hit.provider]} · {hit.field === 'answer' ? l('답변', 'Answer') : l('질문', 'Question')}</small>
+                  <small><Highlight value={hit.snippet} query={query} /></small>
+                </span>
+              </button>)}
+            {!previewChats && chatResults.more && <button className="text-button" disabled={chatResults.loading}
+              onClick={() => void chatResults.loadMore()}>{t('loadMore')}</button>}
+          </div>}
+          {!chatResults.loading && !chatResults.error && !matches.length && (chatsOnly || (!results.loading && !results.error && !rows.length)) && <p className="list-empty">{t('noResults')}</p>}
+          {!chatsOnly && (rows.length > 0 || !matches.length || results.error || results.loading) && <>
+            <div className="list-heading"><h2>{t('result')}</h2>{!results.loading && <span className="chip neutral">{rows.length}</span>}</div>
+            {results.loading && <Loading />}
+            <ErrorText error={results.error} onRetry={results.refresh} />
+            {searchId && <SearchFeedback key={searchId} projectId={projectId} searchId={searchId} current={current} />}
+            {rows.map((row) => <button key={keyFor(row)} className="record-row search-row" aria-current={current && keyFor(row) === keyFor(current) ? 'true' : undefined}
+              onClick={() => { setSelection(keyFor(row)); setMobileDetail(true); }}>
+              {row.path ? <Code2 size={18} className="record-icon" /> : <FileText size={18} className="record-icon" />}
+              <span className="record-row-content"><strong><Highlight value={row.title} query={query} /></strong>
+                <small>{(row.project_name || (multiProject && projects.value?.find((p) => p.id === row.project_id)?.name)) && <>{row.project_name ?? projects.value?.find((p) => p.id === row.project_id)?.name} · </>}<Highlight value={(row.path ? `${row.path}${row.line ? `:${row.line}` : ''}` : row.body ?? '').replace(/\s+/g, ' ')} query={query} /></small>
+              </span>
+            </button>)}
+          </>}
         </div>
-        {current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
-          : <Empty icon={FileText} title={t('searchDetail')} />}
+        {!chatsOnly && (!matches.length || rows.length > 0) && (current ? <ResultDetail key={keyFor(current)} projectId={current.project_id} activeProject={projectId} row={current} query={query} openDocument={openDocument} openGraph={openGraph} back={() => setMobileDetail(false)} />
+          : <Empty icon={FileText} title={t('searchDetail')} />)}
       </section>}
-    {!exact && !results.loading && !!results.value?.graph?.related.length && <RelatedDocuments graph={results.value.graph}
+    {!chatsOnly && !exact && !results.loading && !!results.value?.graph?.related.length && <RelatedDocuments graph={results.value.graph}
       projectId={projectId} activeProject={projectId} hits={rows} openDocument={openDocument} />}
-    {!exact && !results.loading && results.value?.projects?.map((report) => !!report.graph?.related.length &&
+    {!chatsOnly && !exact && !results.loading && results.value?.projects?.map((report) => !!report.graph?.related.length &&
       <RelatedDocuments key={report.project_id} graph={report.graph} projectId={report.project_id} name={report.project_name}
         activeProject={projectId} hits={rows} openDocument={openDocument} />)}
-    {(projects.value?.length ?? 0) > 1 && <label className="retrieval-options">
+    {!chatsOnly && (projects.value?.length ?? 0) > 1 && <label className="retrieval-options">
       {l('검색 품질을 설정할 프로젝트', 'Project for retrieval settings')}
       <select value={qualityProject} onChange={(event) => setQualityProject(event.target.value)}>
         {projects.value?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
       </select>
     </label>}
-    <RetrievalSettings key={qualityProject} projectId={qualityProject} onEmbeddingChange={() => {
+    {projectId && !chatsOnly && <RetrievalSettings key={qualityProject} projectId={qualityProject} onEmbeddingChange={() => {
       embedding.refresh();
       results.refresh();
-    }} />
+    }} />}
   </div>;
 }
 

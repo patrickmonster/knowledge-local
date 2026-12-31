@@ -234,7 +234,7 @@ fn save_setting(db: &Connection, project: &str, kind: &str, value: &Value) -> Re
     Ok(())
 }
 
-fn grep(db: &Connection, project: &str, args: &Value) -> Result<Value> {
+pub(super) fn search_pattern(args: &Value) -> Result<regex::Regex> {
     let pattern = args["pattern"]
         .as_str()
         .or_else(|| args["query"].as_str())
@@ -248,10 +248,14 @@ fn grep(db: &Connection, project: &str, args: &Value) -> Result<Value> {
     } else {
         regex::escape(pattern)
     };
-    let matcher = RegexBuilder::new(&pattern)
+    Ok(RegexBuilder::new(&pattern)
         .case_insensitive(args["case_sensitive"] != true)
         .size_limit(1 << 20)
-        .build()?;
+        .build()?)
+}
+
+fn grep(db: &Connection, project: &str, args: &Value) -> Result<Value> {
+    let matcher = search_pattern(args)?;
     let context = args["context"].as_u64().unwrap_or(2).min(10) as usize;
     let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize;
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;

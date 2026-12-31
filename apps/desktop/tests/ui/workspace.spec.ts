@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import type { ChatSummary, AiTurn, SaveTurn, Entry, KnowledgeDocument, QualityReport, Settings } from '../../src/api';
+import type { ChatSummary, AiActivity, AiTurn, SaveTurn, Entry, KnowledgeDocument, QualityReport, Settings } from '../../src/api';
 
 test.beforeEach(async ({ page }) => {
   // 운영 IPC와 같은 호출 형태로 사용자 흐름을 검증한다.
@@ -33,22 +33,37 @@ test.beforeEach(async ({ page }) => {
     const requests: { op: string; args: Record<string, unknown> }[] = [];
     const local = window as unknown as Record<string, unknown>;
     local.testRequests = requests;
+    const streams = new Map<string, { finish: () => void; cancel: () => void }>();
+    local.finishStream = (question: string) => streams.get(question)?.finish();
     local.__TAURI_INTERNALS__ = {
-      async invoke(command: string, input: { op: string; args: Record<string, unknown> }) {
-        if (command !== 'dispatch') throw new Error(`잘못된 IPC 명령 ${command}`);
-        const { op, args } = input;
+      transformCallback: () => 1,
+      unregisterCallback: () => {},
+      async invoke(command: string, input: { onDelta?: { onmessage: (chunk: string | AiActivity) => void }; op: string; args: Record<string, unknown> }) {
+        if (command !== 'dispatch' && command !== 'ai_ask') throw new Error(`잘못된 IPC 명령 ${command}`);
+        const op = command === 'ai_ask' ? command : input.op;
+        const { args } = input;
         requests.push({ op, args });
         switch (op) {
+          case 'search_ai_chats':
+            return chats.flatMap(({ turns, ...chat }) => {
+              if (chat.project_id ? !(args.project_ids as string[]).includes(chat.project_id) : !args.include_general) return [];
+              return turns.flatMap(({ question, answer }, turn) => {
+                const matches = (text: string) => text.toLowerCase().includes(String(args.query).toLowerCase());
+                if (matches(question)) return [{ ...chat, turn, field: 'question', snippet: question }];
+                if (matches(answer)) return [{ ...chat, turn, field: 'answer', snippet: answer }];
+                return [];
+              });
+            }).slice(Number(args.offset), Number(args.offset) + Number(args.limit));
           case 'list_ai_chats': return chats.filter((chat) => chat.project_id === args.project_id)
             .map(({ id, project_id, provider, title, updated_at }) => ({ id, project_id, provider, title, updated_at }));
           case 'get_ai_chat': return chats.find((chat) => chat.id === args.id)?.turns;
           case 'save_ai_turn': {
             if (local.failSave) { local.failSave = false; throw new Error('save failed'); }
-            const { id, project_id, provider, question, excerpts, answer } = args as SaveTurn;
+            const { id, project_id, provider, question, excerpts, answer, activities } = args as SaveTurn;
             const index = chats.findIndex((chat) => chat.id === id);
             const previous = index >= 0 ? chats.splice(index, 1)[0] : undefined;
             const summary = { id, project_id, provider, title: previous?.title ?? question, updated_at: new Date().toISOString() };
-            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer }] });
+            chats.unshift({ ...summary, turns: [...(previous?.turns ?? []), { question, excerpts, answer, activities }] });
             sessionStorage.setItem('testChats', JSON.stringify(chats));
             return summary;
           }
@@ -78,9 +93,35 @@ test.beforeEach(async ({ page }) => {
             ? [{ id: 'test-model', name: 'Test Model', efforts: ['high', 'xhigh'], default_effort: 'high', is_default: true }]
             : [];
           case 'ai_attach_file': return local.nextAttachment ?? null;
+          case 'ai_cancel': {
+            const call = requests.find(item => item.op === 'ai_ask' && item.args.request === args.request);
+            streams.get(JSON.parse(String(call?.args.prompt)).question)?.cancel();
+            return null;
+          }
           case 'ai_ask': {
+            if (local.streamAi) {
+              const { question } = JSON.parse(String(args.prompt));
+              const activities: AiActivity[] = [];
+              if (args.project_id) {
+                activities.push({ index: 0, tool: 'list_rules', reason: 'context', status: 'done', count: 1, titles: ['한국어로 답변'] });
+                activities.push({ index: 1, tool: 'get_skill', reason: 'topic', status: 'done', count: 1, titles: ['배포 점검'], guide: '체크리스트를 작성하세요.' });
+                for (const item of activities) input.onDelta!.onmessage(item);
+                input.onDelta!.onmessage({ index: 2, tool: 'search_knowledge', reason: 'model', status: 'running' });
+              }
+              return new Promise((resolve, reject) => {
+                streams.set(question, {
+                  finish: () => {
+                    if (args.project_id) activities.push({ index: 2, tool: 'search_knowledge', reason: 'model', status: 'done', count: 2 });
+                    resolve({ answer: question + ' 최종 답변', activities });
+                  },
+                  cancel: () => reject('aiCancelled'),
+                });
+                input.onDelta!.onmessage(question);
+                input.onDelta!.onmessage(' 출력 중');
+              });
+            }
             if (local.pauseAi) await new Promise<void>((resolve) => { local.releaseAi = resolve; });
-            return String(args.provider) + ' 답변';
+            return { answer: String(args.provider) + ' 답변', activities: [] };
           }
           case 'list_projects': return projects;
           case 'get_activity': return { changes: 0, approvals: [] };
@@ -170,7 +211,7 @@ test('프로젝트 등록부터 문서 검색과 복원까지 연결한다', asy
   await expect(page.getByRole('dialog').getByText('버전 1')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: '닫기', exact: true }).first().click();
   await page.getByRole('button', { name: '통합 검색', exact: true }).first().click();
-  await page.getByRole('textbox', { name: '문서와 코드에서 검색…' }).fill('지식');
+  await page.getByRole('textbox', { name: '문서, 코드, 대화 기록에서 검색…' }).fill('지식');
   await page.getByRole('button', { name: '검색', exact: true }).click();
   await expect(page.getByRole('heading', { name: '로컬 지식 메모' })).toBeVisible();
   await page.getByRole('button', { name: '도움이 됨', exact: true }).click();
@@ -723,4 +764,152 @@ test('이슈 유형을 바꾸면 선택도 바뀌고 발행한 질의의 답변 
   await expect(page.getByRole('button', { name: '질의응답 문서로 저장' })).toHaveCount(0);
   await page.getByText('수정 이력', { exact: true }).click();
   await expect(page.getByText('처음 답변', { exact: true })).toBeVisible();
+});
+
+test('스트리밍 중 다른 대화와 설정으로 이동하고 취소는 현재 대화에만 적용한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => { Object.assign(window, { streamAi: true }); });
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('첫 요청');
+  await ask.press('Enter');
+  await expect(page.locator('.ai-stream')).toHaveText('첫 요청 출력 중');
+  await expect(ask).toBeEditable();
+  await expect(page.getByRole('button', { name: '파일 첨부' })).toBeEnabled();
+  await page.getByRole('button', { name: '모델 선택' }).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '새 대화', exact: true }).click();
+  await ask.fill('두 번째');
+  await ask.press('Enter');
+  await expect(page.locator('.ai-stream')).toHaveText('두 번째 출력 중');
+  await page.getByRole('button', { name: '취소', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('요청을 취소');
+  await page.locator('.ai-record').filter({ hasText: '첫 요청' }).click();
+  await expect(page.locator('.ai-stream')).toHaveText('첫 요청 출력 중');
+  await page.getByRole('button', { name: 'AI 연결' }).click();
+  await expect(page.getByRole('heading', { name: 'AI 연결' })).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem('testChats'))).toBeNull();
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('첫 요청'));
+  await expect.poll(() => page.evaluate(() => sessionStorage.getItem('testChats'))).toContain('첫 요청 최종 답변');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.locator('.ai-record').filter({ hasText: '첫 요청' }).click();
+  await expect(page.getByText('첫 요청 최종 답변')).toHaveCount(1);
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('testChats')!));
+  expect(saved).toHaveLength(1);
+  expect(saved[0].turns).toHaveLength(1);
+});
+
+test('같은 대화의 후속 질문은 앞 답변을 포함해 순서대로 실행하고 작성 중인 글을 유지한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => { Object.assign(window, { streamAi: true }); });
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  for (const question of ['먼저', '제거할 질문', '다음']) {
+    await ask.fill(question);
+    await ask.press('Enter');
+  }
+  await page.getByRole('button', { name: '삭제 제거할 질문' }).click();
+  await expect(page.locator('.ai-queue')).toContainText('다음');
+  await ask.fill('작성 중');
+  const prompts = () => page.evaluate(() => (window as unknown as { testRequests: { op: string; args: { prompt: string } }[] })
+    .testRequests.filter(item => item.op === 'ai_ask').map(item => JSON.parse(item.args.prompt)));
+  expect(await prompts()).toHaveLength(1);
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('먼저'));
+  await expect(page.locator('.ai-stream')).toHaveText('다음 출력 중');
+  expect((await prompts())[1].history[0].answer).toBe('먼저 최종 답변');
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('다음'));
+  await expect(page.getByText('다음 최종 답변')).toBeVisible();
+  await expect(ask).toHaveValue('작성 중');
+  expect(await prompts()).toHaveLength(2);
+});
+
+test('통합 검색에서 이전 대화의 답변을 찾아 해당 문답으로 이동한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => sessionStorage.setItem('testChats', JSON.stringify([
+    { id: 'new', project_id: 'project', provider: 'codex', title: '최근 대화', updated_at: '2026-06-30', turns: [] },
+    { id: 'old', project_id: 'project', provider: 'claude', title: '예전 대화', updated_at: '2026-06-29', turns: [
+      { question: '첫 질문', answer: '먼저', excerpts: [] },
+      { question: '두 번째 질문', answer: '배포 지침을 작성합니다.', excerpts: [] },
+      ...Array.from({ length: 12 }, () => ({ question: '후속 질문', answer: '후속 답변', excerpts: [] })),
+    ] },
+    { id: 'general', project_id: null, provider: 'codex', title: '일반 기록', updated_at: '2026-06-29',
+      turns: [{ question: '배포 질문', answer: '답변', excerpts: [] }] },
+  ])));
+  await page.reload();
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: '통합 검색', exact: true }).first().click();
+  const input = page.getByRole('textbox', { name: '문서, 코드, 대화 기록에서 검색…' });
+  await input.fill('배포');
+  await input.press('Enter');
+  await expect(page.locator('.chat-results mark')).toHaveCount(2);
+  await page.getByText('검색 범위 및 옵션').click();
+  await page.getByRole('checkbox', { name: '일반 대화 포함' }).uncheck();
+  await expect(page.locator('.chat-results mark')).toHaveCount(1);
+  await page.getByRole('button', { name: '대화 기록', exact: true }).click();
+  await page.locator('.chat-results').getByRole('button', { name: /예전 대화/ }).click();
+  await expect(page.locator('.ai-turn[data-match]')).toContainText('두 번째 질문');
+  await expect(page.locator('.ai-turn[data-match]')).toBeInViewport();
+  await expect(page.locator('.ai-record[aria-current=true]')).toContainText('예전 대화');
+});
+
+test('프로젝트가 없어도 일반 대화의 질문을 통합 검색으로 열 수 있다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('프로젝트 없는 대화');
+  await ask.press('Enter');
+  await expect(page.getByText('codex 답변')).toBeVisible();
+  await page.getByRole('button', { name: '통합 검색', exact: true }).first().click();
+  const input = page.getByRole('textbox', { name: '대화 기록에서 검색…' });
+  await input.fill('없는 대화');
+  await input.press('Enter');
+  await page.locator('.chat-results button').click();
+  await expect(page.locator('.ai-turn[data-match]')).toContainText('프로젝트 없는 대화');
+});
+
+test('한 대화에서 일치한 문답이 100개를 넘어도 이어서 표시한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => sessionStorage.setItem('testChats', JSON.stringify([{
+    id: 'long', project_id: null, provider: 'codex', title: '긴 기록', updated_at: '2026-06-29',
+    turns: Array.from({ length: 101 }, (_, i) => ({ question: '검색 대상 ' + i, answer: '답변', excerpts: [] })),
+  }])));
+  await page.reload();
+  await page.getByRole('button', { name: '통합 검색', exact: true }).first().click();
+  const search = page.getByRole('textbox', { name: '대화 기록에서 검색…' });
+  await search.fill('검색 대상');
+  await search.press('Enter');
+  await expect(page.locator('.chat-results .search-row')).toHaveCount(100);
+  await page.getByRole('button', { name: '더 보기', exact: true }).click();
+  await expect(page.locator('.chat-results .search-row')).toHaveCount(101);
+});
+
+test('내부 도구 진행 상태와 스킬 선택 근거를 표시하고 다음 프롬프트에서 제외한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.evaluate(() => { Object.assign(window, { streamAi: true }); });
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('배포 절차');
+  await ask.press('Enter');
+  const steps = page.locator('.ai-activity');
+  await expect(steps.locator('summary')).toContainText('문서·코드 추가 검색 중');
+  await steps.locator('summary').click();
+  await expect(steps).toContainText('한국어로 답변');
+  await expect(steps).toContainText('배포 점검');
+  await expect(steps).toContainText('주제 일치');
+  await expect(steps).toContainText('체크리스트를 작성하세요.');
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('배포 절차'));
+  await expect(steps.locator('summary')).toContainText('작업 3개');
+  await page.getByRole('button', { name: 'AI 연결' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await expect(steps.locator('summary')).toContainText('배포 점검');
+  await page.getByRole('checkbox', { name: '프로젝트 컨텍스트' }).uncheck();
+  await ask.fill('이어서');
+  await ask.press('Enter');
+  await expect(page.locator('.ai-stream')).toHaveText('이어서 출력 중');
+  await expect(steps).toHaveCount(1);
+  const last = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: AiTurn & { prompt: string } }[] })
+    .testRequests.filter(item => item.op === 'ai_ask').at(-1)!.args);
+  expect(last.prompt).not.toContain('체크리스트');
+  expect(last.prompt).not.toContain('activities');
 });

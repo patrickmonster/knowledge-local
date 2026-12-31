@@ -464,10 +464,15 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "list_rules",
         "저장한 프로젝트 규칙",
-        "project_id* category",
+        "project_id* category status limit offset",
         false,
     ),
-    ("list_skills", "스킬 목록", "project_id* query", false),
+    (
+        "list_skills",
+        "스킬 목록",
+        "project_id* query status limit offset",
+        false,
+    ),
     ("get_skill", "스킬 상세", "project_id* id*", false),
     (
         "get_skill_guide",

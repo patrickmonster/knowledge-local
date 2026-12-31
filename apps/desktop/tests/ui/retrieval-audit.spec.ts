@@ -24,6 +24,7 @@ test('프로젝트별 검색 점수 하한을 저장하고 통합 검색 진단�
             case 'get_embedding_status': return { ready: false };
             case 'get_search_thresholds': return { vector_p95_ms: 100, scanned_chunks: 20000, min_score: floors.get(id) ?? 0 };
             case 'set_search_thresholds': floors.set(id, Number(args.min_score)); return {};
+            case 'search_ai_chats': return [];
             case 'retrieval_dataset':
             case 'list_benchmark_runs': return [];
             case 'recommend_retrieval_settings': return { status: 'insufficient', options: [] };
@@ -57,7 +58,7 @@ test('프로젝트별 검색 점수 하한을 저장하고 통합 검색 진단�
 
   await page.getByText('검색 범위 및 옵션', { exact: true }).click();
   await page.getByRole('checkbox', { name: '베타 지식' }).check();
-  await page.getByRole('textbox', { name: '문서와 코드에서 검색…' }).fill('연결');
+  await page.getByRole('textbox', { name: '문서, 코드, 대화 기록에서 검색…' }).fill('연결');
   await page.getByRole('button', { name: '검색', exact: true }).click();
   const diagnostics = page.locator('.retrieval-diagnostics');
   await expect(diagnostics).toContainText('베타 지식');

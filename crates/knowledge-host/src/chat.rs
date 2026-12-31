@@ -6,6 +6,55 @@ use std::io::Read;
 const MAX_IMAGE: u64 = 8 * 1024 * 1024;
 
 impl Host {
+    /// Provider input can choose a skill or a query, never a project, write operation or file.
+    pub async fn chat_tool(&self, project: &str, name: &str, input: &Value) -> Result<Value> {
+        let mut args = json!({"project_id":project});
+        match name {
+            "list_rules" | "list_skills" => {
+                args["status"] = json!("active");
+                args["limit"] = json!(1000);
+            }
+            "get_skill" => {
+                args["id"] = json!(
+                    input["id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= 128)
+                        .context("스킬 누락")?
+                );
+            }
+            "search_knowledge" => {
+                args["query"] = json!(
+                    input["query"]
+                        .as_str()
+                        .filter(|q| !q.trim().is_empty() && q.len() <= 512)
+                        .context("검색어 오류")?
+                );
+                args["limit"] = json!(4);
+                args["status"] = json!("active");
+            }
+            _ => bail!("채팅에 허용되지 않은 도구"),
+        }
+        let result = self.tool(name, args).await?;
+        let items = if name == "get_skill" {
+            json!([result])
+        } else {
+            result
+        };
+        let safe = self
+            .0
+            .store
+            .call(
+                "ai_tool_output",
+                json!({"project_id":project,"tool":name,"items":items}),
+            )
+            .await?;
+        ensure!(
+            name != "get_skill" || safe[0].is_object(),
+            "활성 스킬을 찾을 수 없습니다"
+        );
+        Ok(safe)
+    }
+
     pub async fn chat_context(&self, project: &str, question: &str) -> Result<Value> {
         let input = json!({"project_id":project});
         self.0.store.call("get_project", input.clone()).await?;

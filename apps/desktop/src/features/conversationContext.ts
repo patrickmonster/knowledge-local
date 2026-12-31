@@ -25,9 +25,12 @@ export function conversationContext(turns: AiTurn[]): { history: AiTurn[]; summa
   const history: AiTurn[] = [];
   let remaining = recentBudget;
   for (let index = turns.length - 1; index >= 0; index--) {
-    const size = JSON.stringify(turns[index]).length + 1;
+    // Activity details belong to the local UI, never replay them as chat instructions.
+    const { question, excerpts, answer } = turns[index];
+    const turn = { question, excerpts, answer };
+    const size = JSON.stringify(turn).length + 1;
     if (size > remaining) break;
-    history.unshift(turns[index]);
+    history.unshift(turn);
     remaining -= size;
   }
   const older = turns.length - history.length;
