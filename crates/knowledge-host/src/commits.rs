@@ -45,19 +45,23 @@ async fn local(path: &Path, branch: Option<&str>, page: u64, limit: u64) -> Resu
     let mut cmd = Command::new("git");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    // Explicit git-dir prevents Git from walking up into an unrelated parent repository.
     for key in std::env::vars_os().map(|(k, _)| k) {
         if key.to_string_lossy().starts_with("GIT_") {
             cmd.env_remove(key);
         }
     }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+    // Keep Windows verbatim paths out of Git's argv. An explicit .git also prevents
+    // Git from walking up into an unrelated parent repository.
+    cmd.current_dir(dunce::simplified(path))
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "-c", "core.fsmonitor=false", "--git-dir"])
-        .arg(git)
         .args([
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "--git-dir=.git",
             "log",
             "--no-show-signature",
             "--no-notes",

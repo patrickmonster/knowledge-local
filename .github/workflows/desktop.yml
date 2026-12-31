@@ -126,7 +126,8 @@ jobs:
           [[ "$minimum" =~ ^[0-9]+(\.[0-9]+)*$ ]]
           echo "MACOSX_DEPLOYMENT_TARGET=$minimum" >> "$GITHUB_ENV"
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --release --workspace --locked
+      # 호스트 테스트가 실패해도 데스크톱의 실제 셸 실행 결과까지 확인한다.
+      - run: cargo test --release --workspace --locked --no-fail-fast
       - name: 업데이트 서명과 변조 거부 및 HTTP와 stdio 동시 연결 검사
         shell: bash
         run: |

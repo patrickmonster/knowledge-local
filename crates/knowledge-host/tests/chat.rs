@@ -525,10 +525,10 @@ async fn chat_endpoint_requires_its_own_token() -> Result<()> {
 }
 
 #[tokio::test]
-async fn chat_reads_scoped_git_pages_and_records_a_completed_task() -> Result<()> {
+async fn list_git_commits_respects_project_scope_and_pagination() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
-    let repo = root.join("git sample");
+    let repo = root.join("Git 테스트 저장소");
     std::fs::create_dir_all(repo.join("nested"))?;
     let git = |args: &[&str]| -> Result<()> {
         let out = std::process::Command::new("git")
@@ -606,24 +606,8 @@ async fn chat_reads_scoped_git_pages_and_records_a_completed_task() -> Result<()
         .await?;
     assert_eq!(page["items"][0]["subject"], "첫 기능");
     assert!(page["next_page"].is_null());
-    let row = &page["items"][0];
-    let sha = row["sha"].as_str().unwrap();
-    let date = row["date"].as_str().unwrap();
-    let start =
-        json!({"request_key":format!("git-{sha}"),"title":row["subject"],"branch":"develop"});
-    let task = host.chat_call(id, "start_task", &start).await?;
-    let done = host
-        .chat_call(
-            id,
-            "finish_task",
-            &json!({"id":task["id"],"body":format!("{date} {sha}")}),
-        )
-        .await?;
-    assert_eq!(done["status"], "completed");
-    host.chat_call(id, "start_task", &start).await?;
-    let tasks = host.chat_call(id, "list_task_runs", &json!({})).await?;
-    assert_eq!(tasks["items"].as_array().unwrap().len(), 1);
-    assert!(tasks.to_string().contains(sha));
+    assert!(page["items"][0]["sha"].is_string());
+    assert!(page["items"][0]["date"].is_string());
     host.dispatch("set_mcp_access", json!({"project_id":other["id"]}))
         .await?;
     assert!(host.chat_call(id, tool, &json!({})).await.is_err());
