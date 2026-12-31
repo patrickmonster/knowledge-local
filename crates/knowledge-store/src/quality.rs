@@ -60,6 +60,8 @@ pub(super) struct FeedbackInput {
     project_id: String,
     search_id: String,
     helpful: bool,
+    document_id: Option<String>,
+    revision: Option<i64>,
     #[serde(default)]
     body: String,
 }
@@ -71,8 +73,9 @@ pub(super) fn feedback(connection: &Connection, dir: &Path, input: FeedbackInput
         let text = PortableText::new(connection, dir, &input.project_id)?;
         text.clean(&input.body).chars().take(4000).collect()
     };
+    let tx = connection.unchecked_transaction()?;
     let generated = Uuid::new_v4().to_string();
-    let id: Option<String> = connection
+    let id: Option<String> = tx
         .query_row(
             "INSERT INTO search_feedback (id, search_id, helpful, body)
          SELECT ?1, id, ?4, ?5 FROM search_events WHERE id = ?2 AND project_id = ?3
@@ -91,6 +94,27 @@ pub(super) fn feedback(connection: &Connection, dir: &Path, input: FeedbackInput
         )
         .optional()?;
     ensure!(id.is_some(), "이 프로젝트의 검색 기록을 찾을 수 없습니다");
+    tx.execute(
+        "DELETE FROM retrieval_feedback_documents WHERE search_id=?1",
+        [&input.search_id],
+    )?;
+    if input.helpful
+        && let Some(document_id) = input.document_id
+    {
+        let changed = tx.execute(
+            "INSERT INTO retrieval_feedback_documents
+             SELECT ?1,id,revision FROM documents WHERE project_id=?2 AND id=?3
+             AND revision=?4 AND deleted_at IS NULL AND status='active'",
+            params![
+                input.search_id,
+                input.project_id,
+                document_id,
+                input.revision
+            ],
+        )?;
+        ensure!(changed == 1, "REVISION_CONFLICT");
+    }
+    tx.commit()?;
     Ok(json!({"id": id}))
 }
 

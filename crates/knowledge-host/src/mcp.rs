@@ -33,7 +33,7 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "submit_feedback",
         "검색 결과 평가",
-        "project_id* search_id* helpful* body",
+        "project_id* search_id* helpful* body document_id revision",
         true,
     ),
     ("check_health", "로컬 서비스 상태", "", false),
@@ -278,20 +278,128 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "grep_documents",
         "정확한 문자열 검색",
-        "project_id* query*",
+        "project_id* query pattern regex case_sensitive context status kind tags limit offset",
         false,
     ),
     (
         "search_knowledge",
         "문서와 코드 검색. mode는 keyword, semantic, hybrid, graph",
-        "project_id* query* mode budget depth",
+        "project_id* query* mode budget depth no_synonyms diagnostics graph graph_limit limit status kind",
         false,
     ),
     (
         "search_across_projects",
         "허용된 프로젝트 통합 검색",
-        "query* mode",
+        "query* mode project_ids no_synonyms limit status kind",
         false,
+    ),
+    (
+        "get_document_graph",
+        "문서 관계 그래프",
+        "project_id* center_id depth status kinds limit suggest min_similarity",
+        false,
+    ),
+    (
+        "list_concept_queue",
+        "개념 추출 대기열",
+        "project_id* kinds limit",
+        false,
+    ),
+    (
+        "save_document_concepts",
+        "문서 개념과 근거 저장",
+        "project_id* document_id* revision* concepts* relations",
+        true,
+    ),
+    (
+        "get_concept_graph",
+        "개념 관계 그래프",
+        "project_id* concept_id depth document_id type limit",
+        false,
+    ),
+    (
+        "get_concept",
+        "개념 근거와 관계",
+        "project_id* concept_id*",
+        false,
+    ),
+    (
+        "vector_projection",
+        "벡터 PCA 좌표",
+        "project_id* dimensions limit",
+        false,
+    ),
+    (
+        "vector_neighbors",
+        "청크와 코사인 이웃",
+        "project_id* id* limit",
+        false,
+    ),
+    (
+        "retry_embeddings",
+        "실패한 임베딩 재시도",
+        "project_id*",
+        true,
+    ),
+    (
+        "reindex_project_embeddings",
+        "임베딩 재생성",
+        "project_id*",
+        true,
+    ),
+    (
+        "get_search_thresholds",
+        "검색 검토 기준",
+        "project_id*",
+        false,
+    ),
+    (
+        "set_search_thresholds",
+        "검색 검토 기준 변경",
+        "project_id* vector_p95_ms scanned_chunks",
+        true,
+    ),
+    (
+        "retrieval_dataset",
+        "검색 피드백 평가 표본",
+        "project_id*",
+        false,
+    ),
+    (
+        "benchmark_retrieval",
+        "평가 표본 하나 검색",
+        "project_id* query* mode no_synonyms relevant* reranker chunk_size",
+        false,
+    ),
+    (
+        "run_retrieval_benchmark",
+        "검색 설정 비교 및 저장",
+        "project_id* name configurations*",
+        true,
+    ),
+    (
+        "list_benchmark_runs",
+        "검색 평가 이력",
+        "project_id* limit offset",
+        false,
+    ),
+    (
+        "recommend_retrieval_settings",
+        "검색 설정 추천",
+        "project_id* run_id priority max_p95_ms",
+        false,
+    ),
+    (
+        "get_benchmark_monitor",
+        "검색 품질 예약 상태",
+        "project_id*",
+        false,
+    ),
+    (
+        "set_benchmark_monitor",
+        "검색 품질 평가 예약",
+        "project_id* enabled run_id interval_hours quality_drop latency_increase",
+        true,
     ),
     ("list_rules", "저장한 프로젝트 규칙", "project_id*", false),
     ("list_skills", "스킬 목록", "project_id* query", false),
@@ -385,7 +493,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("resolve_issue", "이슈 해결", "project_id* id* body", true),
     ("get_index_status", "색인 상태", "project_id*", false),
     ("get_graph_status", "그래프 상태", "project_id*", false),
-    ("get_embedding_status", "로컬 모델 상태", "", false),
+    (
+        "get_embedding_status",
+        "로컬 모델 상태",
+        "project_id",
+        false,
+    ),
     (
         "query_graph",
         "연관 그래프 탐색",
@@ -455,12 +568,20 @@ fn schema(fields: &str) -> serde_json::Map<String, Value> {
         }
         let item = match name {
             "token_budget" | "limit" | "offset" | "revision" | "expected_revision" | "budget"
-            | "depth" | "line" => {
+            | "depth" | "line" | "context" | "graph_limit" | "dimensions" | "scanned_chunks"
+            | "chunk_size" | "interval_hours" => {
                 json!({"type":"integer","minimum":0})
             }
-            "tags" | "paths" | "graph_nodes" => json!({"type":"array","items":{"type":"string"}}),
-            "fields" => json!({"type":"array","items":{"type":"object"}}),
-            "helpful" | "blocking" | "trash" => json!({"type":"boolean"}),
+            "tags" | "paths" | "graph_nodes" | "kinds" | "project_ids" => {
+                json!({"type":"array","items":{"type":"string"}})
+            }
+            "fields" | "concepts" | "relations" | "relevant" | "configurations" => {
+                json!({"type":"array","items":{"type":"object"}})
+            }
+            "min_similarity" | "vector_p95_ms" | "max_p95_ms" | "quality_drop"
+            | "latency_increase" => json!({"type":"number"}),
+            "helpful" | "blocking" | "trash" | "regex" | "case_sensitive" | "no_synonyms"
+            | "diagnostics" | "graph" | "suggest" | "enabled" => json!({"type":"boolean"}),
             _ => json!({"type":"string"}),
         };
         properties.insert(name.into(), item);
@@ -539,6 +660,7 @@ impl Host {
                 Some("string") => v.is_string(),
                 Some("boolean") => v.is_boolean(),
                 Some("integer") => v.is_u64(),
+                Some("number") => v.is_number(),
                 Some("array") => v.as_array().is_some_and(|vs| {
                     let item = &properties[key]["items"]["type"];
                     vs.iter().all(|v| {
@@ -571,13 +693,7 @@ impl Host {
                 return Ok(Value::Array(projects));
             }
             if name == "search_across_projects" {
-                let mut results = Vec::new();
-                for p in projects {
-                    args["project_id"] = p["id"].clone();
-                    let hits = self.search(args.clone()).await?;
-                    results.push(json!({"project_id":p["id"],"results":hits}));
-                }
-                return Ok(Value::Array(results));
+                return self.search_projects(args, projects).await;
             }
             projects.retain(|p| {
                 (args["project_id"].is_string() && p["id"] == args["project_id"])
@@ -604,7 +720,7 @@ impl Host {
                 json!({"matched":false,"candidates":projects})
             });
         }
-        if fields.contains("project_id*") {
+        if args["project_id"].is_string() {
             ensure!(
                 scope.is_null() || *scope == args["project_id"],
                 "허용되지 않은 프로젝트입니다"

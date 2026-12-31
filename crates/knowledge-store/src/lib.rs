@@ -7,6 +7,7 @@ mod entries;
 mod portable;
 mod projects;
 mod quality;
+mod retrieval;
 mod similarity;
 mod tasks;
 mod wiki;
@@ -29,6 +30,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/003_search_quality.sql"),
     include_str!("../migrations/004_wiki_mentions.sql"),
     include_str!("../migrations/005_ai_chats.sql"),
+    "", // Reserved for migration 006 on integration.
+    "", // Reserved for migration 007 on integration.
+    include_str!("../migrations/008_retrieval.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -76,11 +80,22 @@ impl Store {
             }
             "register_project_path" => projects::register_path(&mut self.connection, decode(args)?),
             "list_documents" => documents::list(&self.connection, decode(args)?),
-            "search_documents" | "grep_documents" => {
-                let mut input: documents::ListInput = decode(args)?;
-                input.literal |= op == "grep_documents";
-                documents::list(&self.connection, input)
-            }
+            "search_documents" => documents::list(&self.connection, decode(args)?),
+            "grep_documents"
+            | "retrieval_glossary"
+            | "retrieval_graph_data"
+            | "retrieval_revisions"
+            | "retrieval_superseded"
+            | "list_concept_queue"
+            | "save_document_concepts"
+            | "retrieval_dataset"
+            | "list_benchmark_runs"
+            | "retrieval_save_run"
+            | "get_search_thresholds"
+            | "set_search_thresholds"
+            | "get_benchmark_monitor"
+            | "retrieval_save_monitor"
+            | "retrieval_monitor_state" => retrieval::call(&mut self.connection, op, args),
             "save_document" | "create_document" | "update_document" => {
                 documents::save(&mut self.connection, decode(args)?)
             }
@@ -305,6 +320,16 @@ fn validate_schema(
             ["ai_chats", "ai_turns"]
                 .into_iter()
                 .filter(|_| version >= 5),
+        )
+        .chain(
+            [
+                "retrieval_concepts",
+                "retrieval_runs",
+                "retrieval_settings",
+                "retrieval_feedback_documents",
+            ]
+            .into_iter()
+            .filter(|_| version >= 8),
         )
     {
         let exists: bool = connection.query_row(

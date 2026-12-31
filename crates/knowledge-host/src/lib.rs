@@ -1,10 +1,12 @@
 //! 데스크톱과 MCP가 공유하는 애플리케이션 서비스.
+mod benchmark;
 mod guides;
 mod mcp;
 mod menus;
 mod oauth;
 #[cfg(windows)]
 mod protection;
+mod retrieval;
 mod search;
 mod watch;
 mod worker;
@@ -42,6 +44,7 @@ struct Inner {
     settings: Mutex<()>,
     download: Mutex<()>,
     watchers: Mutex<watch::Watchers>,
+    retrieval_monitor: Mutex<()>,
     dirty: tokio::sync::mpsc::Sender<String>,
     oauth: Mutex<oauth::OAuth>,
     /// 에이전트가 데이터를 바꾼 횟수. 화면은 값이 달라지면 다시 읽는다.
@@ -137,10 +140,12 @@ impl Host {
             settings: Mutex::new(()),
             download: Mutex::new(()),
             watchers: Mutex::new(Default::default()),
+            retrieval_monitor: Mutex::new(()),
             dirty,
         };
         let host = Self(Arc::new(inner));
         watch::start(&host, rx);
+        benchmark::start(&host);
         Ok(host)
     }
     pub async fn serve(&self) -> Result<()> {
@@ -267,7 +272,25 @@ impl Host {
                 Ok(result)
             }
             "sync_guides" => self.guides(args).await,
-            "get_embedding_status" => self.0.vectors.call(op, args).await,
+            "get_embedding_status" => {
+                let mut status = self.0.vectors.call(op, args.clone()).await?;
+                if let Some(id) = args["project_id"].as_str() {
+                    self.0.store.call("get_project", args.clone()).await?;
+                    let jobs = self.0.jobs.read().await;
+                    if let Some(job) = jobs.get(id) {
+                        for field in [
+                            "state",
+                            "progress",
+                            "embedding_attempts",
+                            "retry_at",
+                            "retries_exhausted",
+                        ] {
+                            status[field] = job[field].clone();
+                        }
+                    }
+                }
+                Ok(status)
+            }
             "get_mcp_status" => {
                 let mut v = self.0.access.read().await.clone();
                 v["token"] = json!(self.0.token);
@@ -307,6 +330,11 @@ impl Host {
                 let job = jobs.entry(id.to_string()).or_insert_with(
                     || json!({"files":0,"nodes":0,"edges":0,"symbols":0,"progress":0}),
                 );
+                if op == "resume_index" {
+                    job["retry_at"] = Value::Null;
+                    job["retries_exhausted"] = json!(false);
+                    job["embedding_attempts"] = json!(0);
+                }
                 job["state"] = json!(match op {
                     "pause_index" => "paused",
                     "cancel_index" => "cancelled",
@@ -323,7 +351,36 @@ impl Host {
                 }
                 Ok(result)
             }
-            "search" | "search_knowledge" => self.search(args).await,
+            "inspect_retrieval_document" => self.0.store.call("get_document", args).await,
+            "rate_retrieval_result" => self.0.store.call("submit_feedback", args).await,
+            "search" => self.search(args).await,
+            "search_knowledge" if args["diagnostics"] != true && args["graph"] != true => {
+                self.search(args).await
+            }
+            "search_knowledge" | "search_report" => self.search_report(args, true).await,
+            "search_across_projects" => self.search_projects(args, self.projects().await?).await,
+            "get_document_graph" => self.document_graph(args).await,
+            "get_concept_graph" | "get_concept" => self.concepts(args, op == "get_concept").await,
+            "vector_projection" | "vector_neighbors" => {
+                let mut args = args;
+                args["revisions"] = self
+                    .0
+                    .store
+                    .call(
+                        "retrieval_revisions",
+                        json!({"project_id":args["project_id"]}),
+                    )
+                    .await?;
+                self.0.vectors.call(op, args).await
+            }
+            "benchmark_retrieval"
+            | "run_retrieval_benchmark"
+            | "recommend_retrieval_settings"
+            | "set_benchmark_monitor" => self.benchmark(op, args).await,
+            "retry_embeddings" | "reindex_project_embeddings" => {
+                self.retry_embeddings(args, op == "reindex_project_embeddings")
+                    .await
+            }
             "get_graph" | "query_graph" | "search_code" | "graph_search" | "get_graph_node"
             | "get_dependencies" | "get_dependents" | "get_related_nodes" | "get_callers"
             | "get_callees" | "get_architecture" | "search_symbols" | "get_file_context"

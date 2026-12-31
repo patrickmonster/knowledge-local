@@ -101,7 +101,7 @@ export type GraphEdge = { source: string; target: string; kind: string };
 export type Graph = { nodes: GraphNode[]; edges: GraphEdge[] };
 export type Impact = { nodes?: GraphNode[]; edges?: GraphEdge[]; impacted?: GraphNode[]; incoming?: GraphNode[]; outgoing?: GraphNode[] };
 export type McpStatus = { url: string; token: string; bridge: string; enabled: boolean; project_id?: string | null };
-export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string };
+export type EmbeddingStatus = { ready: boolean; message: string; model_dir: string; indexed_chunks?: number };
 
 export type OAuthStatus = { public_url: string; url: string; clients: { id: string; name: string; redirect_uri: string }[] };
 export type Approval = { id: string; name: string; code: string; redirect_uri: string };
@@ -194,7 +194,7 @@ export interface Operations {
   analyze_impact: [ProjectArg & { node_id: string }, Impact];
   get_mcp_status: [Empty, McpStatus];
   set_mcp_access: [{ project_id: string | null }, unknown];
-  get_embedding_status: [Empty, EmbeddingStatus];
+  get_embedding_status: [{ project_id?: string }, EmbeddingStatus];
   prepare_model: [Empty, unknown];
   app_version: [Empty, { version: string; installed: boolean }];
   check_update: [Empty, string | null];

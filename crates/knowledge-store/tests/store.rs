@@ -1032,8 +1032,12 @@ fn open_upgrades_indexed_wiki_links_without_changing_document_versions() {
         "INSERT INTO document_mentions (document_id, target_key, label) VALUES (?1, '코드 예시', '코드 예시')",
         [id(&document)],
     ).unwrap();
-    db.execute_batch("DROP TABLE ai_turns; DROP TABLE ai_chats;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE ai_turns; DROP TABLE ai_chats;
+        DROP TABLE retrieval_feedback_documents; DROP TABLE retrieval_concepts;
+        DROP TABLE retrieval_runs; DROP TABLE retrieval_settings;",
+    )
+    .unwrap();
     db.execute("DELETE FROM schema_migrations WHERE version >= 4", [])
         .unwrap();
     db.pragma_update(None, "user_version", 3).unwrap();
