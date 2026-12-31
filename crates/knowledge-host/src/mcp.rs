@@ -210,13 +210,13 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     (
         "create_decision",
         "기술 결정 추가",
-        "project_id* title* body status",
+        "project_id* title* body status metadata",
         true,
     ),
     (
         "update_decision",
         "기술 결정 수정. 전달한 속성만 변경",
-        "project_id* id* title body status revision",
+        "project_id* id* title body status metadata revision",
         true,
     ),
     (
@@ -504,6 +504,18 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         "필수 절을 검증하고 문서 작성",
         "project_id* kind* title* body sections status tags metadata",
         true,
+    ),
+    (
+        "count_pending_reviews",
+        "프로젝트의 검토 대기 문서 수",
+        "project_id*",
+        false,
+    ),
+    (
+        "attachment_storage",
+        "프로젝트에 저장된 첨부 파일 수와 원본 바이트 합계",
+        "project_id*",
+        false,
     ),
     (
         "review_document",

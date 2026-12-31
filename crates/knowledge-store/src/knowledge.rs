@@ -111,15 +111,14 @@ pub(super) fn create_template(connection: &mut Connection, mut args: Value) -> R
         args["body"] = json!(body);
     } else {
         let body = args["body"].as_str().unwrap_or_default();
+        let sections = markdown_sections(body);
         for (_, heading) in *headings {
-            let section = format!("## {heading}");
-            let mut lines = body.lines().skip_while(|line| line.trim() != section);
-            ensure!(lines.next().is_some(), "Missing section: {heading}");
-            let value = lines
-                .take_while(|line| !line.starts_with("## "))
-                .collect::<Vec<_>>()
-                .join("\n");
-            valid_section(heading, &value)?;
+            let values: Vec<_> = sections
+                .iter()
+                .filter(|(title, _)| title == heading)
+                .collect();
+            ensure!(values.len() == 1, "Expected exactly one section: {heading}");
+            valid_section(heading, values[0].1)?;
         }
     }
     ensure!(args["id"].is_null(), "Templates create new documents");
@@ -127,6 +126,58 @@ pub(super) fn create_template(connection: &mut Connection, mut args: Value) -> R
         args["status"] = json!("draft");
     }
     documents::save(connection, decode(args)?)
+}
+
+fn markdown_sections(body: &str) -> Vec<(&str, &str)> {
+    let mut sections = Vec::new();
+    let mut current = None;
+    let mut offset = 0;
+    let mut fence = None;
+    for line in body.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let text = line.trim_end().trim_start_matches(' ');
+        if line.len() - line.trim_start_matches(' ').len() >= 4 {
+            continue;
+        }
+        if let Some(marker) = text.chars().next().filter(|ch| matches!(ch, '`' | '~')) {
+            let width = text.chars().take_while(|ch| *ch == marker).count();
+            if width >= 3 {
+                let tail = &text[width..];
+                match fence {
+                    Some((opening, count))
+                        if marker == opening && width >= count && tail.is_empty() =>
+                    {
+                        fence = None;
+                    }
+                    None if marker == '~' || !tail.contains('`') => fence = Some((marker, width)),
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        if fence.is_none()
+            && let Some(heading) = text.strip_prefix("## ")
+        {
+            if let Some((title, content_start)) = current.replace((heading.trim(), offset)) {
+                sections.push((title, &body[content_start..start]));
+            }
+        }
+    }
+    if let Some((title, content_start)) = current {
+        sections.push((title, &body[content_start..]));
+    }
+    sections
+}
+
+pub(super) fn review_count(connection: &Connection, input: ProjectId) -> Result<Value> {
+    require_project(connection, &input.project_id)?;
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM documents WHERE project_id = ?1 AND status = 'draft' AND deleted_at IS NULL",
+        [input.project_id],
+        |row| row.get(0),
+    )?;
+    Ok(json!(count))
 }
 
 #[derive(Deserialize)]
@@ -245,8 +296,21 @@ pub(super) fn relations(connection: &Connection, id: &str) -> Result<Vec<Value>>
 
 pub(super) fn similar_decisions(
     connection: &Connection,
-    document: &documents::Document,
+    project_id: &str,
+    id: &str,
+    title: &str,
+    body: &str,
+    metadata: &serde_json::Map<String, Value>,
 ) -> Result<Value> {
+    fn topic(metadata: &serde_json::Map<String, Value>, title: &str) -> String {
+        ["key", "topic"]
+            .into_iter()
+            .filter_map(|key| metadata.get(key)?.as_str())
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+            .unwrap_or(title.trim())
+            .to_lowercase()
+    }
     fn terms(text: &str) -> HashSet<String> {
         text.lines()
             .filter(|line| !line.trim_start().starts_with('#'))
@@ -256,32 +320,53 @@ pub(super) fn similar_decisions(
             .map(str::to_lowercase)
             .collect()
     }
-    let query = terms(&format!("{} {}", document.title, document.body));
+    let query = terms(&format!("{title}\n{body}"));
+    let query_topic = topic(metadata, title);
+    let body = body.replace("\r\n", "\n");
     let mut statement = connection.prepare(
-        "SELECT id, title, body FROM documents WHERE project_id = ?1 AND id <> ?2
-         AND kind = 'decision' AND status IN ('active','draft') AND deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM document_links WHERE (document_id = ?2 AND target_id = documents.id)
-                        OR (target_id = ?2 AND document_id = documents.id))
-         ORDER BY updated_at DESC LIMIT 1000",
+        "SELECT id, title, body, metadata, 'document' AS kind, updated_at FROM documents
+         WHERE project_id = ?1 AND id <> ?2 AND kind = 'decision'
+         AND status IN ('active','draft') AND deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM document_links WHERE relation = 'supersedes'
+                        AND ((document_id = ?2 AND target_id = documents.id)
+                        OR (target_id = ?2 AND document_id = documents.id)))
+         UNION ALL
+         SELECT id, title, body, metadata, 'entry', updated_at FROM entries
+         WHERE project_id = ?1 AND id <> ?2 AND kind = 'decision' AND status IN ('active','draft')
+         ORDER BY updated_at DESC, id LIMIT 1000",
     )?;
     let mut scores = Vec::new();
-    let mut rows = statement.query(params![document.project_id, document.id])?;
+    let mut rows = statement.query(params![project_id, id])?;
     while let Some(row) = rows.next()? {
         let title: String = row.get(1)?;
-        let body: String = row.get(2)?;
-        let other = terms(&format!("{title} {body}"));
+        let candidate_body: String = row.get(2)?;
+        let metadata = super::read_json(row, 3)?;
+        let kind: String = row.get(4)?;
+        let other = terms(&format!("{title}\n{candidate_body}"));
         let score =
             query.intersection(&other).count() as f64 / query.union(&other).count().max(1) as f64;
-        if score >= 0.25 {
-            scores.push((score, row.get::<_, String>(0)?, title));
+        let same_topic = topic(&metadata, &title) == query_topic;
+        let conflict = same_topic
+            && !body.trim().is_empty()
+            && !candidate_body.trim().is_empty()
+            && body.trim() != candidate_body.replace("\r\n", "\n").trim();
+        if same_topic || score >= 0.25 {
+            scores.push((conflict, score, row.get::<_, String>(0)?, title, kind));
         }
     }
-    scores.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scores.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.total_cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     Ok(json!(
         scores
             .into_iter()
             .take(5)
-            .map(|(score, id, title)| json!({"id": id, "title": title, "score": score}))
+            .map(|(conflict, score, id, title, kind)| json!({
+                "id": id, "title": title, "kind": kind, "score": score,
+                "reason": if conflict { "possible_conflict" } else { "similar" }
+            }))
             .collect::<Vec<_>>()
     ))
 }

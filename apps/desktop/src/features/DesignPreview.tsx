@@ -24,7 +24,7 @@ export function restrictCss(css: string) {
   // Only flat selector rules and allowlisted declaration syntax reach the Shadow DOM.
   return [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(([, selector, block]) => {
     const scoped = selector.trim().replace(/(^|[\s,])(?::root|html|body)(?=[\s.#,:>+~]|$)/g, '$1.preview-root');
-    if (!/^[\w\s.#,>+~*:-]+$/.test(scoped) || /:(host|host-context|has|state)\b|::/.test(scoped)) return [];
+    if (!/^[\w\s.#,>+~*:-]+$/.test(scoped) || /:(host|host-context|has|state)\b|::/i.test(scoped)) return [];
     const safe = declarations(block);
     return safe ? [`${scoped}{${safe}}`] : [];
   }).join('\n');
@@ -98,7 +98,7 @@ function Preview({ source, config, projectId, jsx }: { source: string; config: s
 }
 
 export function DesignMarkdown({ body, projectId }: { body: string; projectId: string }) {
-  const fence = /^(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^\1[ \t]*$/gm;
+  const fence = /^(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm;
   const parts = [];
   let last = 0;
   for (const match of body.matchAll(fence)) {

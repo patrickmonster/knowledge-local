@@ -13,6 +13,10 @@ function name(value: string) {
   return (value.match(new RegExp(part, 'gi'))?.at(-1) ?? value).replace(/^["`[]|["`\]]$/g, '').toLowerCase();
 }
 
+function tableName(value: string) {
+  return value.match(new RegExp(part, 'gi'))?.map(name).join('.') ?? name(value);
+}
+
 function splitSql(source: string, stopAtClose = false) {
   const result: string[] = [];
   let quote = '';
@@ -57,7 +61,7 @@ function cells(line: string) {
 export function exploreSchema(documents: KnowledgeDocument[]) {
   const tables = new Map<string, Table>();
   const tableFor = (value: string, source: Source) => {
-    const key = name(value);
+    const key = tableName(value);
     let table = tables.get(key);
     if (!table) {
       table = { name: key, description: '', columns: [], constraints: [], indexes: [], references: [], sources: [], sql: [] };
@@ -67,7 +71,7 @@ export function exploreSchema(documents: KnowledgeDocument[]) {
     return table;
   };
   const addReferences = (table: Table, detail: string) => {
-    for (const match of detail.matchAll(new RegExp(`\\bREFERENCES\\s+(${identifier})`, 'gi'))) table.references.push(name(match[1]));
+    for (const match of detail.matchAll(new RegExp(`\\bREFERENCES\\s+(${identifier})`, 'gi'))) table.references.push(tableName(match[1]));
   };
   const addColumn = (table: Table, entry: Column) => {
     if (!table.columns.some((item) => item.name === entry.name && item.type === entry.type && item.constraints === entry.constraints && item.source.id === entry.source.id)) table.columns.push(entry);
@@ -76,7 +80,7 @@ export function exploreSchema(documents: KnowledgeDocument[]) {
   for (const document of documents) {
     const source = { id: document.id, title: document.title };
     const body = document.body ?? '';
-    if (!/create\s+table|^\s*\|/im.test(body) && !document.tags?.some((tag) => /^(table:|DDL설계서|스키마)/i.test(tag))) continue;
+    if (!/create\s+(?:table|index|unique|temp|temporary|unlogged)|alter\s+table|^\s*\||erDiagram/im.test(body) && !document.tags?.some((tag) => /^(table:|DDL설계서|스키마)/i.test(tag))) continue;
     for (const tag of document.tags ?? []) if (tag.startsWith('table:') && valid.test(tag.slice(6))) tableFor(tag.slice(6), source);
     for (const match of body.matchAll(create)) {
       const offset = (match.index ?? 0) + match[0].length;
@@ -102,6 +106,13 @@ export function exploreSchema(documents: KnowledgeDocument[]) {
     }
     for (const match of body.matchAll(new RegExp(`\\bCREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?${identifier}\\s+ON\\s+(${identifier})[^;\\n]*`, 'gi'))) {
       tableFor(match[1], source).indexes.push(match[0]);
+    }
+    const alter = new RegExp(`\\bALTER\\s+TABLE\\s+(?:ONLY\\s+)?(${identifier})\\s+ADD\\s+((?:CONSTRAINT|PRIMARY\\s+KEY|FOREIGN\\s+KEY|UNIQUE|CHECK|EXCLUDE)\\b[^;]+)`, 'gi');
+    for (const match of body.matchAll(alter)) {
+      const table = tableFor(match[1], source);
+      const constraint = match[2].trim();
+      table.constraints.push(constraint);
+      addReferences(table, constraint);
     }
     const lines = body.split(/\r?\n/);
     let heading = '';

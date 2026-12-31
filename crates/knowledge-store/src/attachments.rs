@@ -132,6 +132,20 @@ pub(super) fn run(connection: &Connection, operation: &str, input: Input) -> Res
     )
 }
 
+pub(super) fn storage(connection: &Connection, input: super::ProjectId) -> Result<Value> {
+    super::require_project(connection, &input.project_id)?;
+    let (count, bytes): (i64, i64) = connection.query_row(
+        "SELECT count(*), coalesce(sum(length(a.data)), 0)
+         FROM attachments a
+         LEFT JOIN documents d ON d.id = a.document_id
+         LEFT JOIN entries e ON e.id = a.issue_id
+         WHERE d.project_id = ?1 OR e.project_id = ?1",
+        [input.project_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(json!({"count": count, "bytes": bytes}))
+}
+
 #[derive(Deserialize)]
 pub(super) struct CssInput {
     project_id: String,

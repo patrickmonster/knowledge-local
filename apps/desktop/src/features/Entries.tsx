@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, ListFilter, Play, Plus, Trash2 } from 'lucide-react';
 import { dispatch, errorMessage, type Entry, type EntryKind, type TaskEntry, type StructuredTaskDocument } from '../api';
 import { Empty, ErrorText, Filter, Loading, Markdown, Modal, useActions, useDirty, useExternalChanges, useResource, useWorkspaceKey } from '../components/ui';
+import { useKnowledgeLanguage } from './knowledgeLanguage';
 import { useLanguage } from '../i18n';
 import { ProjectReferences, TaskProjects } from './TaskProjects';
 import { icons } from '../navigation';
@@ -107,6 +108,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
 }) {
   const { t, date } = useLanguage();
   const { confirm } = useActions();
+  const text = useKnowledgeLanguage();
   const w = useWorkflowLanguage();
   const [draft, setDraft] = useState(() => makeDraft(kind, entry));
   const [preview, setPreview] = useState(Boolean(entry));
@@ -179,7 +181,7 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
         metadata: kind === 'issue' || kind === 'todo' ? {
           ...draft.metadata,
           ...(typeof draft.metadata.tags === 'string' ? { tags: draft.metadata.tags.split(',').map((tag) => tag.trim()).filter(Boolean) } : {}),
-        } : undefined,
+        } : kind === 'decision' ? draft.metadata : undefined,
       }));
     });
   };
@@ -235,11 +237,21 @@ function EntryEditor({ projectId, kind, entry, onDirty, back, onChange, onDelete
     </header>
     <div className="editor-scroll"><div className="document-sheet">
       <ErrorText error={error || (sessionChanged ? t('taskSessionChanged') : '')} />
+      {base?.similar_decisions?.map((item) => <div className="knowledge-panel" key={item.id}>
+        <small>{item.reason === 'possible_conflict' ? text('Possible conflict', '충돌 후보') : text('Similar decision', '비슷한 결정')}</small>
+        <div>{item.title}</div>
+      </div>)}
       <div className="document-kicker"><Icon size={15} />{t(kind)}</div>
       {preview ? <h1 className="document-title">{draft.title || t('untitled')}</h1>
         : <input ref={title} className="document-title title-input" placeholder={t('untitled')} aria-label={t('title')} value={draft.title} disabled={pending}
           onChange={(event) => setDraft({ ...draft, title: event.target.value })} />}
       {entry && <p className="document-date">{t('updated')} {date(entry.updated_at)}</p>}
+      {kind === 'decision' && <label className="field"><span>{text('Decision topic', '결정 주제')}</span>
+        <input value={String(draft.metadata.key ?? draft.metadata.topic ?? '')} disabled={pending} onChange={(event) => {
+          const topic = event.target.value;
+          setDraft({ ...draft, metadata: { ...draft.metadata, key: topic, topic } });
+        }} />
+      </label>}
       {!task && <label className="field entry-status"><span>{t('status')}</span><select value={draft.status} disabled={pending} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
         {[...new Set([...allowedStatuses[kind], draft.status])].map((status) => <option key={status} value={status}>{w(status)}</option>)}
       </select></label>}

@@ -53,6 +53,7 @@ export type Entry = {
   updated_at: string;
 };
 export type TaskEntry = Entry & {
+  similar_decisions?: import('./features/knowledgeApi').DecisionSuggestion[];
   warnings?: unknown[]; blockers?: unknown[]; context?: unknown; start_snapshot?: unknown;
   todo_id?: string | null; session_id?: string; heartbeat_at?: string | null; finished_at?: string | null;
   pull_requests?: { task_id: string; session_id: string; url: string; state: string }[];

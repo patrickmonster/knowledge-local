@@ -5,7 +5,7 @@ type KnowledgeRecordArg = KnowledgeProjectArg & { id: string; revision?: number 
 export type Relation = 'related' | 'supersedes' | 'implements' | 'cites';
 export type DocumentRelation = { source_id: string; target_id: string; relation: Relation; source_title: string; target_title: string };
 export type DocumentTemplate = { kind: string; sections: string[]; body: string };
-export type DecisionSuggestion = { id: string; title: string; score: number };
+export type DecisionSuggestion = { id: string; title: string; score: number; kind: 'entry' | 'document'; reason: 'similar' | 'possible_conflict' };
 export type Recheck = {
   assignment: { assignee: string; interval_days: number; next_due: string } | null;
   history: { revision: number; assignee: string; note: string; confirmed_at: string }[];
@@ -25,6 +25,8 @@ declare module '../api' {
     get_document_templates: [KnowledgeProjectArg, DocumentTemplate[]];
     create_templated_document: [Operations['save_document'][0], DocumentRecord];
     review_document: [KnowledgeRecordArg & { outcome: Review['outcome']; reason: string }, DocumentRecord];
+    count_pending_reviews: [KnowledgeProjectArg, number];
+    attachment_storage: [KnowledgeProjectArg, { count: number; bytes: number }];
     get_document_reviews: [KnowledgeRecordArg, Review[]];
     get_recheck: [KnowledgeRecordArg, Recheck];
     assign_recheck_owner: [KnowledgeRecordArg & { assignee?: string; interval_days?: number; remove?: boolean }, Recheck];

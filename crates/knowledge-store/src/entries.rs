@@ -150,8 +150,19 @@ pub(super) fn save(connection: &mut Connection, mut input: SaveInput) -> Result<
             .insert("release_session_id".into(), Value::Null);
     }
     let saved = write(&tx, input)?;
+    let mut response = encode(&saved)?;
+    if saved.kind == "decision" {
+        response["similar_decisions"] = super::knowledge::similar_decisions(
+            &tx,
+            &saved.project_id,
+            &saved.id,
+            &saved.title,
+            &saved.body,
+            &saved.metadata,
+        )?;
+    }
     tx.commit()?;
-    encode(saved)
+    Ok(response)
 }
 
 pub(super) fn write(connection: &Connection, mut input: SaveInput) -> Result<Entry> {
