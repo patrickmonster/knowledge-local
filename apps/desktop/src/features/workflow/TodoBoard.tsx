@@ -1,6 +1,7 @@
 import { useCallback, useState, type DragEvent } from 'react';
-import { ArrowDown, ArrowUp, CalendarDays, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, CircleDashed, CircleDot, CirclePlay, Columns3, FileText, Lightbulb, List, ListChecks, Plus, Search, Square, X } from 'lucide-react';
-import { dispatch, errorMessage } from '../../api';
+import { ArrowDown, ArrowUp, CalendarDays, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, Circle, CircleDashed, CircleDot, CirclePlay, Columns3, FileText, Lightbulb, List, ListChecks, MessageSquare, Pencil, Plus, Search, Square, X } from 'lucide-react';
+import type { TodoChats } from './TodoChats';
+import { dispatch, errorMessage, type TodoChat } from '../../api';
 import { ErrorText, useExternalChanges, useResource } from '../../components/ui';
 import { useLanguage } from '../../i18n';
 import { useRetrievalLanguage } from '../retrievalApi';
@@ -8,7 +9,7 @@ import { todoStatuses, useWorkflowLanguage, type TodoView, type WorkflowEntry as
 import { TodoTimeline } from './TodoTimeline';
 import './todos.css';
 
-const views = { list: List, board: Columns3, timeline: ChartNoAxesGantt, completed: CheckCircle2 };
+const views = { list: List, board: Columns3, timeline: ChartNoAxesGantt, chats: MessageSquare, completed: CheckCircle2 };
 const statusIcons = { not_started: CircleDashed, in_progress: CirclePlay, in_review: CircleDot, checklist: Square, pending_release: Circle, idea: Lightbulb, completed: CheckCircle2 };
 const category = (item: Todo) => String(item.metadata?.category ?? '');
 const priority = (item: Todo) => String(item.metadata?.priority ?? 'medium');
@@ -44,7 +45,7 @@ function Properties({ item, card = false }: { item: Todo; card?: boolean }) {
   </span>;
 }
 
-function Completed({ items, open }: { items: Todo[]; open: (id: string) => void }) {
+function Completed({ items, open, edit }: { edit: (item: Todo) => React.ReactNode; items: Todo[]; open: (id: string) => void }) {
   const w = useWorkflowLanguage();
   const l = useRetrievalLanguage();
   const { t, language } = useLanguage();
@@ -55,12 +56,12 @@ function Completed({ items, open }: { items: Todo[]; open: (id: string) => void 
     <div className="todo-table-head"><span><FileText size={14} />{t('title')}</span><span>{w('category')}</span>
       <span>{w('resolution')}</span><span>{w('resolution_note')}</span>
       <button onClick={() => setAscending(!ascending)}>{l('종료일', 'Closed')}<Direction size={13} /></button></div>
-    {ordered.map(item => <button key={item.id} className="todo-table-row" onClick={() => open(item.id)}>
+    {ordered.map(item => <div className="todo-linked-row" key={item.id}><button className="todo-table-row" onClick={() => open(item.id)}>
       <strong><Priority item={item} /><span className={discarded(item) ? 'is-dropped' : ''}>{item.title}</span></strong>
       <span>{category(item) || '—'}</span><span><em className={discarded(item) ? 'discarded' : ''}>{w(discarded(item) ? 'dropped' : 'done')}</em></span>
       <span>{String(item.metadata?.resolution_note || '—')}</span>
       <time>{new Date(completedAt(item)).toLocaleDateString(language)}</time>
-    </button>)}
+    </button>{edit(item)}</div>)}
     {!ordered.length && <p className="list-empty">{w('noCompleted')}</p>}
   </div>;
 }
@@ -79,8 +80,8 @@ function RelatedIssues({ projectId, open }: { projectId: string; open: (id: stri
   </section>;
 }
 
-export function TodoBoard({ projectId, items, choose, refresh, create, view, setView, openIssue }: {
-  projectId: string; items: Todo[]; choose: (id: string) => void; refresh: () => void;
+export function TodoBoard({ chats, projectId, items, choose, refresh, create, view, setView, openIssue }: {
+  chats: TodoChats; projectId: string; items: Todo[]; choose: (id: string) => void; refresh: () => void;
   create: (status?: string) => void; view: TodoView; setView: (view: TodoView) => void; openIssue: (id: string) => void;
 }) {
   const w = useWorkflowLanguage();
@@ -112,6 +113,10 @@ export function TodoBoard({ projectId, items, choose, refresh, create, view, set
       (stale === 'all' || (stale === 'only' ? item.stale : !item.stale)));
   const order = board ? todoStatuses : ['in_progress', 'in_review', 'checklist', 'pending_release', 'not_started', 'idea', 'completed'];
   const groups = order.map(status => ({ status, rows: visible.filter(item => item.status === status) }));
+  const latest = (id: string) => chats.byTodo.get(id)?.[0];
+  const open = (id: string, link = latest(id)) => link && chats.open ? chats.open(link) : choose(id);
+  const edit = (item: Todo) => latest(item.id) && <button className="todo-edit" aria-label={t('edit') + ' · ' + item.title}
+    title={t('edit')} onClick={() => choose(item.id)}><Pencil size={13} /></button>;
   const changeStatus = async (item: Todo, status: string, before?: Todo) => {
     if (busy || before?.id === item.id) return;
     setBusy(true);
@@ -145,19 +150,22 @@ export function TodoBoard({ projectId, items, choose, refresh, create, view, set
     },
     ...dropZone(item.status, item),
   });
-  const renderRow = (item: Todo, nested: boolean, hasChildren: boolean, last = false) => {
+  const renderRow = (item: Todo, nested: boolean, hasChildren: boolean, last = false, link = latest(item.id)) => {
     const finished = item.status === 'completed';
-    return <div key={item.id} className={`todo-line${nested ? ' child' : ''}${last ? ' last' : ''}`} data-drop={target === item.id} {...draggable(item)}>
+    return <div key={item.id} className={`todo-line${nested ? ' child' : ''}${last ? ' last' : ''}`} data-drop={target === item.id} {...(view === 'chats' ? {} : draggable(item))}>
       {hasChildren ? <button className="todo-fold" aria-label={`${w('subtask')} · ${item.title}`} aria-expanded={!trees[item.id]}
         onClick={() => setTrees({ ...trees, [item.id]: !trees[item.id] })}>{trees[item.id] ? <ChevronRight size={13} /> : <ChevronDown size={13} />}</button> : <span className="todo-fold" />}
       <Priority item={item} />
       <input className="todo-check" type="checkbox" checked={finished} disabled={busy}
         aria-label={`${l('완료 상태', 'Completed')} · ${item.title}`} onChange={() => void changeStatus(item, finished ? 'not_started' : 'completed')} />
-      <button className="todo-row" onClick={() => choose(item.id)}>
+      <button className="todo-row" title={link && t('aiHistory') + ' · ' + link.title} onClick={() => open(item.id, link)}>
+        {link && <MessageSquare size={14} className="todo-linked" aria-label={t('aiHistory')} />}
+        {view === 'chats' && <small>{w(item.status)}</small>}
         {!nested && item.parent_title && <small>↳ {item.parent_title}</small>}
         <strong title={item.title} className={discarded(item) ? 'is-dropped' : ''}>{item.title}</strong>
         <Properties item={item} />
       </button>
+      {edit(item)}
     </div>;
   };
   const tree = (rows: Todo[]) => {
@@ -177,6 +185,34 @@ export function TodoBoard({ projectId, items, choose, refresh, create, view, set
       return <div key={item.id}>{renderRow(item, false, !!kids.length)}
         {!trees[item.id] && kids.map((child, index) => renderRow(child, true, false, index === kids.length - 1))}</div>;
     });
+  };
+
+  const groupedChats = () => {
+    const byId = new Map(visible.map(item => [item.id, item]));
+    const groups = new Map<string, { item: Todo; link?: TodoChat }[]>();
+    for (const link of chats.value ?? []) {
+      const item = byId.get(link.todo_id);
+      if (!item) continue;
+      const rows = groups.get(link.id) ?? [];
+      rows.push({ item, link });
+      groups.set(link.id, rows);
+    }
+    const unlinked = visible.filter(item => !latest(item.id));
+    if (unlinked.length) groups.set('', unlinked.map(item => ({ item })));
+    return <div className="todo-scroll">
+      {Array.from(groups, ([id, rows]) => {
+        const chat = rows[0].link;
+        return <section className="workflow-lane" key={id}>
+          <div className="todo-group-head">
+            {chat ? <button onClick={() => chats.open?.(chat)}><MessageSquare size={14} /><span>{chat.title}</span><small>{chat.provider}</small></button>
+              : <h2>{l('연결된 채팅 없음', 'No linked chat')}</h2>}
+            <small>{rows.length}</small>
+          </div>
+          {rows.map(({ item, link }) => <div key={item.id} data-status={item.status}>{renderRow(item, false, false, false, link)}</div>)}
+        </section>;
+      })}
+      {!visible.length && <p className="list-empty">{t(items.length ? 'noResults' : 'noEntries')}</p>}
+    </div>;
   };
 
   return <main className={`workflow-todos workflow-${view}`}>
@@ -213,9 +249,11 @@ export function TodoBoard({ projectId, items, choose, refresh, create, view, set
         </div>}
       </div>
       <ErrorText error={error} />
+      <ErrorText error={chats.error} onRetry={chats.refresh} />
     </header>
-    {completed ? <div className="todo-scroll"><Completed items={visible} open={choose} /></div>
-      : view === 'timeline' ? <TodoTimeline items={visible} open={choose} />
+    {view === 'chats' ? groupedChats()
+      : completed ? <div className="todo-scroll"><Completed items={visible} open={open} edit={edit} /></div>
+      : view === 'timeline' ? <TodoTimeline items={visible} open={open} edit={edit} />
       : <div className="todo-scroll">
         <div className="workflow-lanes">
           {groups.map(({ status, rows }) => {
@@ -232,12 +270,13 @@ export function TodoBoard({ projectId, items, choose, refresh, create, view, set
                 <button className="todo-lane-add" aria-label={`${w(status)} · ${l('새 할 일', 'New to-do')}`} onClick={() => create(status)}><Plus size={15} /></button>
               </div>
               {board ? <>
-                {rows.map(item => <button className="workflow-card" key={item.id} data-drop={target === item.id} onClick={() => choose(item.id)} {...draggable(item)}>
+                {rows.map(item => <div className="todo-linked-row" key={item.id}><button className="workflow-card" data-drop={target === item.id}
+                  title={latest(item.id)?.title} onClick={() => open(item.id)} {...draggable(item)}>
                   {item.parent_title && <small>↳ {item.parent_title}</small>}
-                  <strong><Priority item={item} /><span className={discarded(item) ? 'is-dropped' : ''}>{item.title}</span></strong>
+                  <strong>{latest(item.id) && <MessageSquare size={14} className="todo-linked" aria-label={t('aiHistory')} />}<Priority item={item} /><span className={discarded(item) ? 'is-dropped' : ''}>{item.title}</span></strong>
                   <Properties item={item} card />
                   {item.status === 'completed' && <small><Check size={12} /> {w(discarded(item) ? 'dropped' : 'done')} {String(item.metadata?.resolution_note ?? '')}</small>}
-                </button>)}
+                </button>{edit(item)}</div>)}
                 <button className="todo-add-card" onClick={() => create(status)}><Plus size={15} />{l('새 할 일', 'New to-do')}</button>
               </> : !folded && tree(rows)}
             </section>;

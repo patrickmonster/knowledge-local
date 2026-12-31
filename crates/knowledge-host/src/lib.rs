@@ -3,6 +3,7 @@ pub mod archive;
 mod benchmark;
 pub mod chat;
 pub mod chat_tools;
+mod commits;
 mod github;
 mod guides;
 mod mcp;
@@ -469,6 +470,9 @@ impl Host {
                 let id = args["project_id"].clone();
                 let preview = op == "import_project" && args["preview"] == true;
                 let value = self.0.store.call(op, args).await?;
+                if matches!(op, "set_todo_chat" | "delete_ai_chat" | "save_ai_turn") {
+                    self.0.changes.fetch_add(1, Ordering::Relaxed);
+                }
                 if !preview
                     && matches!(
                         op,

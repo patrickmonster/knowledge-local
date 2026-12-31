@@ -173,6 +173,12 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
         .context("대화의 프로젝트 또는 AI가 다릅니다")?;
     // IPC 응답이 유실되어 같은 저장 요청을 다시 보내도 한 번만 기록한다.
     let excerpts = serde_json::to_string(&turn.excerpts)?;
+    // Retrying a saved turn must not undo a later manual unlink.
+    let replay: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ai_turns WHERE request=?1)",
+        [&turn.request],
+        |row| row.get(0),
+    )?;
     let changed = tx.execute(
         "INSERT INTO ai_turns(chat_id, request, question, excerpts, answer, activities, follow_up, interruption)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -183,8 +189,84 @@ pub(super) fn append(db: &mut Connection, turn: Turn) -> Result<Value> {
         params![chat.id, turn.request, question, excerpts, turn.answer, serde_json::to_string(&turn.activities)?,turn.follow_up,turn.interruption],
     )?;
     ensure!(changed == 1, "이미 사용한 요청입니다");
+    if !replay && let Some(project) = &chat.project_id {
+        for step in &turn.activities {
+            if step["status"] == "done"
+                && matches!(
+                    step["tool"].as_str(),
+                    Some("create_todo" | "update_todo" | "move_todo")
+                )
+                && let Some(todo) = step["todo_id"].as_str()
+            {
+                // A to-do may have been deleted before the answer was saved.
+                link(&tx, project, todo, &chat.id, Some(&turn.request))?;
+            }
+        }
+    }
     tx.commit()?;
     Ok(summary)
+}
+
+fn link(
+    db: &Connection,
+    project: &str,
+    todo: &str,
+    chat: &str,
+    request: Option<&str>,
+) -> Result<usize> {
+    Ok(db.execute(
+        "INSERT INTO todo_chats(todo_id, chat_id, turn_seq)
+         SELECT e.id, c.id, t.seq FROM entries e JOIN ai_chats c ON c.project_id=e.project_id
+         JOIN ai_turns t ON t.chat_id=c.id
+         WHERE e.project_id=?1 AND e.kind='todo' AND e.id=?2 AND c.id=?3
+           AND (?4 IS NULL OR t.request=?4) ORDER BY t.seq DESC LIMIT 1
+         ON CONFLICT(todo_id, chat_id) DO UPDATE SET turn_seq=max(turn_seq, excluded.turn_seq)",
+        params![project, todo, chat, request],
+    )?)
+}
+
+#[derive(Deserialize)]
+pub(super) struct TodoChat {
+    project_id: String,
+    todo_id: String,
+    chat_id: String,
+    linked: bool,
+}
+
+pub(super) fn set_todo_chat(db: &Connection, args: TodoChat) -> Result<Value> {
+    let changed = if args.linked {
+        link(db, &args.project_id, &args.todo_id, &args.chat_id, None)?
+    } else {
+        db.execute(
+            "DELETE FROM todo_chats WHERE todo_id=?2 AND chat_id=?3
+             AND EXISTS(SELECT 1 FROM entries WHERE id=?2 AND kind='todo' AND project_id=?1)
+             AND EXISTS(SELECT 1 FROM ai_chats WHERE id=?3 AND project_id=?1)",
+            params![args.project_id, args.todo_id, args.chat_id],
+        )?
+    };
+    ensure!(
+        changed == 1,
+        "프로젝트의 할 일 또는 채팅을 찾을 수 없습니다"
+    );
+    Ok(Value::Null)
+}
+
+pub(super) fn todo_chats(db: &Connection, scope: ProjectId) -> Result<Value> {
+    let mut stmt = db.prepare(
+        "SELECT l.todo_id, c.id, c.title, c.provider,
+            (SELECT count(*) FROM ai_turns WHERE chat_id=c.id AND seq<l.turn_seq)
+         FROM ai_chats c JOIN todo_chats l ON l.chat_id=c.id
+         JOIN entries e ON e.id=l.todo_id AND e.project_id=c.project_id
+         WHERE c.project_id=?1 AND e.kind='todo' ORDER BY l.turn_seq DESC",
+    )?;
+    let rows = stmt.query_map([&scope.project_id], |row| {
+        Ok(
+            json!({"todo_id": row.get::<_, String>(0)?, "id": row.get::<_, String>(1)?,
+            "title": row.get::<_, String>(2)?, "provider": row.get::<_, String>(3)?,
+            "turn": row.get::<_, i64>(4)?, "project_id":scope.project_id}),
+        )
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
 pub(super) fn delete(db: &Connection, chat: Chat) -> Result<Value> {

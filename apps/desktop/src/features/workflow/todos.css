@@ -157,3 +157,23 @@
   .workflow-records > .entry-editor, .workflow-records > .record-loading { width: 100%; }
   .todo-tools select { min-width: 85px; max-width: 120px; }
 }
+.todo-linked { color: var(--accent); flex: none; }
+.workflow-todos .todo-edit { padding: 6px; border-radius: 4px; display: grid; place-items: center; color: var(--weak); }
+.workflow-todos .todo-edit:hover { color: var(--accent); background: var(--rule); }
+.todo-linked-row { position: relative; }
+.todo-linked-row > .todo-edit { position: absolute; right: 5px; top: 6px; background: var(--surface); }
+.todo-linked-row:has(.todo-edit) .workflow-card strong, .todo-linked-row:has(.todo-edit) time { padding-right: 23px; }
+.todo-calendar .todo-linked-row:has(.todo-edit) strong { padding-left: 34px; }
+.todo-calendar .todo-linked-row > .todo-edit { z-index: 1; right: auto; left: 3px; top: 9px; }
+.workflow-chats .workflow-lane + .workflow-lane { margin-top: 12px; }
+.workflow-chats .todo-group-head button { min-width: 0; }
+.workflow-chats .todo-group-head span, .todo-chat-links button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.todo-chat-links { display: grid; gap: 5px; margin: 10px 0; }
+.todo-chat-links > div { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.todo-chat-links button { min-width: 0; }
+.todo-chat-links svg { flex: none; }
+.todo-chat-links select { width: 100%; min-width: 0; padding: 6px; font-size: 12px; }
+@container (max-width: 500px) {
+  .todo-views { overflow-x: auto; }
+  .todo-views button svg { display: none; }
+}

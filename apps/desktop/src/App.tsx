@@ -1,7 +1,7 @@
 import { clearChatJobs } from './features/chatJobs';
 import { type MouseEvent, Fragment, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, ChevronDown, ChevronRight, CircleHelp, FileText, FolderOpen, FolderPlus, Layers3, Menu, Pencil, Plus, ScanSearch, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type ChatHit, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
+import { dispatch, errorMessage, type ChatTarget, type IndexStatus, type Approval, type Project, type Settings as UserSettings } from './api';
 import { ActionsContext, ChangesContext, Confirmation, ErrorText, Loading, Modal, useWorkspaceKey, type WorkspaceActions } from './components/ui';
 import { UpdateProgress, useUpdates } from './features/Updates';
 import { Dashboard } from './features/Dashboard';
@@ -183,7 +183,8 @@ function Workspace({ dark, settings, setSettings }: {
     if (event.ctrlKey || event.metaKey) openTab(view);
     else void navigate(view);
   };
-  const openChat = (hit: ChatHit) => {
+  const openChat = async (hit: ChatTarget) => {
+    if (!await guard()) return;
     replace('aiChat', undefined, hit.project_id ?? projectId, hit);
     setNavigation(false);
   };
@@ -347,7 +348,7 @@ function Workspace({ dark, settings, setSettings }: {
         onImport={() => void trackIndex(project.id)} />
     </Suspense>;
     if (route === 'rule' || route === 'prompt') return <LibraryEntries key={liveKey} projectId={project.id} kind={route} openId={destination} />;
-    if (isEntryRoute(route)) return <Entries key={liveKey} projectId={project.id} kind={route} openId={destination}
+    if (isEntryRoute(route)) return <Entries key={liveKey} projectId={project.id} kind={route} openId={destination} openChat={openChat}
       openRelated={(target, id) => void navigate(target, id)} />;
   }
 

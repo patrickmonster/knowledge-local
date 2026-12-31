@@ -26,6 +26,7 @@ async function open(page: Page, route: 'aiChat' | 'skill' | 'rule', titles: stri
             entries.push(item);
             return item;
           }
+          case 'ai_terminal_access': return false;
           case 'ai_status': return [{ id: 'codex', state: 'aiReady' }];
           case 'list_ai_chats': return args.project_id ? [chat] : [];
           case 'get_ai_chat': return Array.from({ length: count }, () => ({ question: '변경 사항 요약해줘', answer: '답변', excerpts: [] }));

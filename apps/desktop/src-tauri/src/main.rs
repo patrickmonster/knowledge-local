@@ -70,6 +70,15 @@ async fn dispatch(
         }
         "ai_cancel" => Ok(ai::cancel(&args)),
         "ai_confirm" => Ok(ai::confirm(&args)),
+        "ai_terminal_access" => Ok(ai::terminal_access(&args)),
+        "delete_ai_chat" | "delete_project" | "restore_backup" => {
+            let result = host
+                .dispatch(&op, args.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            ai::clear_terminal_access(&op, &args);
+            Ok(result)
+        }
         "app_version" => Ok(json!({
             "version": app.package_info().version.to_string(),
             "installed": updater::installed(),

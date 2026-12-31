@@ -11,7 +11,7 @@ function dateOf(value: unknown) {
   return Number.isFinite(time) ? time : undefined;
 }
 
-export function TodoTimeline({ items, open }: { items: WorkflowEntry[]; open: (id: string) => void }) {
+export function TodoTimeline({ items, open, edit }: { edit: (item: WorkflowEntry) => React.ReactNode; items: WorkflowEntry[]; open: (id: string) => void }) {
   const { language, t } = useLanguage();
   const l = useRetrievalLanguage();
   const w = useWorkflowLanguage();
@@ -55,7 +55,7 @@ export function TodoTimeline({ items, open }: { items: WorkflowEntry[]; open: (i
           const right = Math.min(days, ((to ?? start) - start) / day + 1);
           const scheduled = from !== undefined && to !== undefined;
           const range = scheduled ? from === to ? format(from) : `${format(from)} – ${format(to)}` : w('unscheduled');
-          return <button className="todo-calendar-row" key={item.id} onClick={() => open(item.id)} title={`${item.title} · ${range}`} data-status={item.status}>
+          return <div className="todo-linked-row" key={item.id}><button className="todo-calendar-row" onClick={() => open(item.id)} title={`${item.title} · ${range}`} data-status={item.status}>
             <strong><i />{item.title}</strong>
             <span className="todo-track">
               {today >= start && today <= end && <i style={{ left: `${((today - start) / day + .5) * 100 / days}%` }} />}
@@ -63,7 +63,7 @@ export function TodoTimeline({ items, open }: { items: WorkflowEntry[]; open: (i
                 {item.title}
               </span> : <small>{scheduled && to < start && '← '}{range}{scheduled && from > end && ' →'}</small>}
             </span>
-          </button>;
+          </button>{edit(item)}</div>;
         })}
         {!scheduled.length && <p className="list-empty">{t('noEntries')}</p>}
       </div>

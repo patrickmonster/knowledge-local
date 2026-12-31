@@ -8,7 +8,7 @@ import './workflow.css';
 export const todoStatuses = ['not_started', 'in_progress', 'in_review', 'checklist', 'pending_release', 'idea', 'completed'];
 type RecordArg = { project_id: string; id: string; revision?: number };
 type WorkArea = { id: string; name: string; description: string; assignee_label: string };
-export type TodoView = 'list' | 'board' | 'timeline' | 'completed';
+export type TodoView = 'list' | 'board' | 'timeline' | 'chats' | 'completed';
 export type WorkflowEntry = Entry & {
   session_id?: string | null; stale?: boolean; idle_days?: number; issue_count?: number; blocking_issues?: number;
   parent_title?: string; subtask_count?: number; subtasks_completed?: number; open_blocker_count?: number;
@@ -50,6 +50,7 @@ const labels = {
   list: ['목록', 'List'],
   board: ['보드', 'Board'],
   timeline: ['타임라인', 'Timeline'],
+  chats: ['채팅별', 'By chat'],
   allResolutions: ['모든 종료 유형', 'All resolutions'],
   noCompleted: ['표시할 완료 항목이 없습니다', 'No completed to-dos to show'],
   relatedTodos: ['관련 할 일 추천', 'Suggested to-dos'],

@@ -1,11 +1,11 @@
 import { useTabSession } from '../tabSession';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Check, ChevronDown, History, Paperclip, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
-import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatHit } from '../api';
+import { dispatch, errorMessage, type AiId, type AiModel, type Project, type AiExcerpt as Excerpt, type AiTurn as Turn, type ChatSummary, type ChatTarget } from '../api';
 import { Empty, ErrorText, Loading, Markdown, Modal, SearchForm, useActions, useDirty, useResource } from '../components/ui';
 import { useLanguage } from '../i18n';
 import { providers, readProviders, usable } from './AiConnections';
-import { ChatActivity } from './ChatActivity';
+import { ChatActivity, TerminalAccess } from './ChatActivity';
 import { RequestSuggestions } from './RequestSuggestions';
 import { SkillImport } from './SkillImport';
 import { isSkillFile, requestsSkillImport } from './skillFile';
@@ -54,7 +54,7 @@ function Attach({ project, add, close }: { project: Project; add: (excerpt: Exce
   </Modal>;
 }
 
-type HistoryData = { target?: ChatHit; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
+type HistoryData = { target?: ChatTarget; chats: ChatSummary[]; recent?: ChatSummary; turns: Turn[] };
 type Attachment = { excerpt: Excerpt; image?: string; binary?: string };
 const effortLabels: Record<string, [string, string]> = {
   none: ['없음', 'None'], minimal: ['최소', 'Minimal'], low: ['낮음', 'Low'], medium: ['중간', 'Medium'],
@@ -374,6 +374,9 @@ function Conversation({ initial, project, available, settings }: {
           <input type="checkbox" checked={context} disabled={locked} aria-describedby="ai-privacy"
             onChange={(event) => setContext(event.target.checked)} />{t('aiContext')}
         </label>}
+        {active && scopedProject && (provider === 'codex' || provider === 'claude') &&
+          <TerminalAccess key={active.id} chatId={active.id} projectId={scopedProject.id}
+            step={sending?.activities.filter(item => item.tool === 'run_terminal').at(-1)} />}
         {attachments.length > 0 && <div className="button-row ai-attachments">{attachments.map(({ excerpt, binary, image }, i) =>
           <button key={i} className="chip" disabled={locked} onClick={() => setAttachments((items) => items.filter((_, j) => i !== j))}
             title={excerpt.title}
@@ -441,20 +444,23 @@ function Conversation({ initial, project, available, settings }: {
   </>;
 }
 
-export function AiChat({ project, settings, target }: { project?: Project; target?: ChatHit; settings: () => void }) {
+export function AiChat({ project, settings, target }: { project?: Project; target?: ChatTarget; settings: () => void }) {
   const status = useResource(readProviders);
   const session = useTabSession();
   const [restored] = useState(session?.snapshot.chatId);
+  const missing = useLanguage().t('aiChatMissing');
   const readHistory = useCallback(async () => {
     const chats = await dispatch('list_ai_chats', { project_id: project?.id ?? null });
     if (project?.id) chats.push(...await dispatch('list_ai_chats', { project_id: null }));
     const scope = project?.id ?? null;
     const preferred = target?.id ?? restored;
     const live = currentJobs().find(item => preferred ? item.chat.id === preferred : item.chat.project_id === scope);
-    const recent = live?.chat ?? chats.find(chat => chat.id === preferred) ?? chats.find(chat => chat.project_id === scope);
+    const chosen = live?.chat ?? chats.find(chat => chat.id === preferred);
+    if (target && (!chosen || chosen.project_id !== target.project_id)) throw new Error(missing);
+    const recent = chosen ?? chats.find(chat => chat.project_id === scope);
     const turns = live?.turns ?? (recent ? await dispatch('get_ai_chat', recent) : []);
     return { chats, recent, turns, target };
-  }, [project?.id, restored, target]);
+  }, [project?.id, restored, target, missing]);
   const records = useResource(readHistory);
   const available = status.value?.filter(usable).sort((a, b) => Number(b.state === 'aiReady') - Number(a.state === 'aiReady')) ?? [];
   return <main className="ai-page content-container">

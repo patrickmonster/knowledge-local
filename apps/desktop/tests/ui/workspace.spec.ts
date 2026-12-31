@@ -30,6 +30,7 @@ test.beforeEach(async ({ page }) => {
       decision_conflicts: [{ topic: 'storage', count: 2, decisions: [{ id: decision.id, title: decision.title, revision: 1, kind: 'entry' }, { ...first, kind: 'document' }] }],
     };
     const chats: Array<ChatSummary & { turns: AiTurn[] }> = JSON.parse(sessionStorage.getItem('testChats') ?? '[]');
+    const links = new Map<string, string>();
     const requests: { op: string; args: Record<string, unknown> }[] = [];
     const local = window as unknown as Record<string, unknown>;
     local.testRequests = requests;
@@ -55,6 +56,14 @@ test.beforeEach(async ({ page }) => {
                 return [];
               });
             }).slice(Number(args.offset), Number(args.offset) + Number(args.limit));
+          case 'set_todo_chat':
+            if (args.linked) links.set(String(args.todo_id), String(args.chat_id));
+            else links.delete(String(args.todo_id));
+            return null;
+          case 'list_todo_chats': return Array.from(links, ([todo_id, id]) => {
+            const chat = chats.find(c => c.id === id && c.project_id === args.project_id)!;
+            return { id, todo_id, project_id: chat.project_id, title: chat.title, provider: chat.provider, turn: chat.turns.length - 1 };
+          });
           case 'list_ai_chats': return chats.filter((chat) => chat.project_id === args.project_id)
             .map(({ id, project_id, provider, title, updated_at }) => ({ id, project_id, provider, title, updated_at }));
           case 'get_ai_chat': return chats.find((chat) => chat.id === args.id)?.turns;
@@ -99,7 +108,12 @@ test.beforeEach(async ({ page }) => {
             streams.get(JSON.parse(String(call?.args.prompt)).question)?.cancel();
             return null;
           }
-          case 'ai_confirm': return true;
+          case 'ai_terminal_access':
+            if (args.revoke) local.terminalGranted = false;
+            return !!local.terminalGranted;
+          case 'ai_confirm':
+            if (args.approve && args.allow_chat) local.terminalGranted = true;
+            return true;
           case 'ai_ask': {
             if (local.streamAi) {
               const { question } = JSON.parse(String(args.prompt));
@@ -108,7 +122,10 @@ test.beforeEach(async ({ page }) => {
                 activities.push({ index: 0, tool: 'list_rules', reason: 'context', status: 'done', count: 1, titles: ['한국어로 답변'] });
                 activities.push({ index: 1, tool: 'get_skill', reason: 'topic', status: 'done', count: 1, titles: ['배포 점검'], guide: '체크리스트를 작성하세요.' });
                 for (const item of activities) input.onDelta!.onmessage(item);
-                input.onDelta!.onmessage((window as unknown as { confirmDelete?: boolean }).confirmDelete
+                input.onDelta!.onmessage(local.confirmTerminal
+                  ? { index: 2, tool: 'run_terminal', reason: 'model', status: 'confirm', shell: 'zsh',
+                      preview: { directory: '/project/sample', command: 'cat notes.txt | head -n 5', can_remember: true } }
+                  : (window as unknown as { confirmDelete?: boolean }).confirmDelete
                   ? { index: 2, tool: 'delete_todo', reason: 'model', status: 'confirm', titles: ['우유 사기'] }
                   : { index: 2, tool: 'search_knowledge', reason: 'model', status: 'running' });
               }
@@ -1350,4 +1367,66 @@ test('AI가 요청한 삭제는 실제 제목을 보여 주고 승인 여부를 
   expect(calls.filter(item => item.op === 'ai_confirm').map(item => item.args)).toEqual([{ request, index: 2, approve: true }]);
   await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('우유 할 일 삭제'));
   await expect(approval).toHaveCount(0);
+});
+
+test('채팅별 할 일에서 연결한 문답으로 이동하고 편집과 연결 해제를 유지한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => sessionStorage.setItem('testChats', JSON.stringify([
+    { id: 'general', project_id: null, provider: 'codex', title: '일반 기록', updated_at: '2026-06-30', turns: [] },
+    { id: 'old', project_id: 'project', provider: 'claude', title: '배포 계획', updated_at: '2026-06-29', turns: [
+      { question: '첫 질문', answer: '먼저', excerpts: [] },
+      { question: '배포 단계 정리', answer: '단계를 정리했습니다.', excerpts: [] },
+    ] },
+  ])));
+  await page.reload();
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  const showTodos = () => page.getByRole('button', { name: '할 일', exact: true }).first().click();
+  await showTodos();
+  const row = page.locator('.todo-row').filter({ hasText: '진행 항목' });
+  await row.click();
+  const picker = page.getByLabel('기존 채팅 연결');
+  await expect(picker.locator('option')).toHaveCount(2);
+  await picker.selectOption('old');
+  await expect(page.locator('.todo-chat-links')).toContainText('배포 계획');
+  await page.locator('.entry-editor .mobile-back').click();
+  await page.getByRole('button', { name: '채팅별' }).click();
+  await expect(page.locator('.todo-group-head').filter({ hasText: '배포 계획' })).toBeVisible();
+  await row.click();
+  await expect(page.locator('.ai-turn[data-match]')).toContainText('배포 단계 정리');
+  await expect(page.locator('.ai-turn[data-match]')).toBeInViewport();
+  await showTodos();
+  await row.click();
+  await expect(page.locator('.ai-turn[data-match]')).toContainText('배포 단계 정리');
+  await showTodos();
+  await page.locator('.todo-edit').click();
+  await page.getByRole('button', { name: /채팅 연결 해제/ }).click();
+  await expect(picker).toBeVisible();
+  await page.locator('.entry-editor .mobile-back').click();
+  await row.click();
+  await expect(page.locator('.entry-editor h1')).toHaveText('진행 항목');
+});
+
+test('터미널 명령과 시작 폴더를 확인하고 이 대화의 계속 허용을 해제한다', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '폴더 선택' }).click();
+  await page.getByRole('button', { name: 'AI 채팅' }).click();
+  await page.evaluate(() => { Object.assign(window, { streamAi: true, confirmTerminal: true }); });
+  const ask = page.getByRole('textbox', { name: '질문을 입력하세요' });
+  await ask.fill('노트 확인');
+  await ask.press('Enter');
+  const approval = page.getByRole('group', { name: '터미널 실행 승인' });
+  await expect(approval).toContainText('/project/sample');
+  await expect(approval.locator('pre')).toHaveText('cat notes.txt | head -n 5');
+  await expect(approval.getByRole('button', { name: '한 번 실행' })).toBeEnabled();
+  await approval.getByRole('button', { name: '이 대화에서 계속 허용' }).click();
+  await page.evaluate(() => (window as unknown as { finishStream: (q: string) => void }).finishStream('노트 확인'));
+  await expect(approval).toHaveCount(0);
+  const revoke = page.getByRole('button', { name: '허용 해제', exact: true });
+  await revoke.click();
+  await expect(revoke).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as { testRequests: { op: string; args: Record<string, unknown> }[] }).testRequests);
+  const { request, chat_id } = calls.find(item => item.op === 'ai_ask')!.args;
+  expect(chat_id).toBeTruthy();
+  expect(calls.find(item => item.op === 'ai_confirm')?.args).toEqual({ request, index: 2, approve: true, allow_chat: true });
+  expect(calls.find(item => item.op === 'ai_terminal_access' && item.args.revoke)?.args).toEqual({ project_id: 'project', chat_id, revoke: true });
 });

@@ -523,3 +523,219 @@ async fn chat_endpoint_requires_its_own_token() -> Result<()> {
     assert!(tokio::net::TcpStream::connect(&address).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn chat_reads_scoped_git_pages_and_records_a_completed_task() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let repo = root.join("git sample");
+    std::fs::create_dir_all(repo.join("nested"))?;
+    let git = |args: &[&str]| -> Result<()> {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Sample",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok(())
+    };
+    git(&["init", "-b", "develop"])?;
+    git(&["commit", "--allow-empty", "-m", "첫 기능"])?;
+    git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fix password=private-123456789",
+        "-m",
+        "hidden body",
+    ])?;
+    let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+    let project = host.register(repo.clone()).await?;
+    let id = project["id"].as_str().unwrap();
+    let other = host.register(repo.join("nested")).await?;
+    let tool = "list_git_commits";
+    assert!(
+        knowledge_host::chat_tools::chat_tools()
+            .iter()
+            .any(|spec| spec["name"] == tool)
+    );
+    assert!(host.tool(tool, json!({"project_id":id})).await.is_err());
+    assert!(
+        host.chat_call(other["id"].as_str().unwrap(), tool, &json!({}))
+            .await
+            .is_err()
+    );
+    for invalid in [
+        json!({"branch":"--all"}),
+        json!({"branch":"main..other"}),
+        json!({"project_id":id}),
+        json!({"path":".."}),
+        json!({"branch":"develop^"}),
+        json!({"limit":31}),
+        json!({"page":0}),
+        json!({"source":"other"}),
+    ] {
+        assert!(
+            host.chat_call(id, tool, &invalid).await.is_err(),
+            "{invalid}"
+        );
+    }
+    let first = host.chat_call(id, tool, &json!({"limit":1})).await?;
+    assert_eq!(first["next_page"], 2);
+    assert!(
+        first["items"][0]["subject"]
+            .as_str()
+            .unwrap()
+            .starts_with("fix ")
+    );
+    assert!(!first.to_string().contains("private-"));
+    assert!(!first.to_string().contains("hidden body"));
+    let page = host
+        .chat_call(id, tool, &json!({"branch":"develop","limit":1,"page":2}))
+        .await?;
+    assert_eq!(page["items"][0]["subject"], "첫 기능");
+    assert!(page["next_page"].is_null());
+    let row = &page["items"][0];
+    let sha = row["sha"].as_str().unwrap();
+    let date = row["date"].as_str().unwrap();
+    let start =
+        json!({"request_key":format!("git-{sha}"),"title":row["subject"],"branch":"develop"});
+    let task = host.chat_call(id, "start_task", &start).await?;
+    let done = host
+        .chat_call(
+            id,
+            "finish_task",
+            &json!({"id":task["id"],"body":format!("{date} {sha}")}),
+        )
+        .await?;
+    assert_eq!(done["status"], "completed");
+    host.chat_call(id, "start_task", &start).await?;
+    let tasks = host.chat_call(id, "list_task_runs", &json!({})).await?;
+    assert_eq!(tasks["items"].as_array().unwrap().len(), 1);
+    assert!(tasks.to_string().contains(sha));
+    host.dispatch("set_mcp_access", json!({"project_id":other["id"]}))
+        .await?;
+    assert!(host.chat_call(id, tool, &json!({})).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn saved_todo_actions_link_only_their_project_and_latest_turn() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+    for name in ["one", "two"] {
+        std::fs::create_dir(root.join(name))?;
+    }
+    let one = host.register(root.join("one")).await?;
+    let two = host.register(root.join("two")).await?;
+    let project = one["id"].as_str().unwrap();
+    let todo = host
+        .chat_call(project, "create_todo", &json!({"title":"Task"}))
+        .await?;
+    let other = host
+        .chat_call(
+            two["id"].as_str().unwrap(),
+            "create_todo",
+            &json!({"title":"Other"}),
+        )
+        .await?;
+    let chat = uuid::Uuid::new_v4().to_string();
+    let scope = json!({"project_id":project});
+    let key = json!({"id":chat,"project_id":project,"provider":"codex"});
+    let turn = |tool: &str, status: &str| {
+        json!({"id":chat,"project_id":project,"provider":"codex",
+        "request":uuid::Uuid::new_v4().to_string(),"question":"private question","answer":"ok","excerpts":[],
+        "activities":[{"tool":tool,"status":status,"todo_id":todo["id"]},
+        {"tool":"create_todo","status":"done","todo_id":other["id"]}]})
+    };
+    host.dispatch("save_ai_turn", turn("get_todo", "done"))
+        .await?;
+    host.dispatch("save_ai_turn", turn("update_todo", "error"))
+        .await?;
+    assert_eq!(
+        host.dispatch("list_todo_chats", scope.clone()).await?,
+        json!([])
+    );
+    let saved = turn("create_todo", "done");
+    host.dispatch("save_ai_turn", saved.clone()).await?;
+    host.dispatch("save_ai_turn", turn("move_todo", "done"))
+        .await?;
+    host.dispatch("save_ai_turn", saved.clone()).await?;
+    let links = host.dispatch("list_todo_chats", scope.clone()).await?;
+    assert_eq!(links.as_array().unwrap().len(), 1);
+    assert_eq!(links[0]["turn"], 3);
+    assert_eq!(links[0]["id"], chat);
+    assert_eq!(links[0]["todo_id"], todo["id"]);
+    assert!(host.tool("list_todo_chats", scope.clone()).await.is_err());
+    assert!(
+        !host
+            .chat_call(project, "list_todos", &json!({}))
+            .await?
+            .to_string()
+            .contains("private question")
+    );
+    let mut link = json!({"project_id":project,"todo_id":todo["id"],"chat_id":chat,"linked":false});
+    host.dispatch("set_todo_chat", link.clone()).await?;
+    host.dispatch("save_ai_turn", saved).await?;
+    assert_eq!(
+        host.dispatch("list_todo_chats", scope.clone()).await?,
+        json!([])
+    );
+    link["linked"] = json!(true);
+    host.dispatch("set_todo_chat", link.clone()).await?;
+    link["todo_id"] = other["id"].clone();
+    assert!(host.dispatch("set_todo_chat", link).await.is_err());
+    let mut second = turn("update_todo", "done");
+    second["id"] = json!(uuid::Uuid::new_v4().to_string());
+    host.dispatch("save_ai_turn", second.clone()).await?;
+    let links = host.dispatch("list_todo_chats", scope.clone()).await?;
+    assert_eq!(links.as_array().unwrap().len(), 2);
+    assert_eq!(links[0]["id"], second["id"]);
+    host.dispatch("delete_ai_chat", key).await?;
+    let remaining = host.dispatch("list_todo_chats", scope.clone()).await?;
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["id"], second["id"]);
+    host.dispatch("delete_ai_chat", second).await?;
+    assert_eq!(host.dispatch("list_todo_chats", scope).await?, json!([]));
+    host.chat_call(project, "get_todo", &json!({"id":todo["id"]}))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "reads one page of commits from the specified GitHub repository using local gh credentials"]
+async fn github_fallback_without_a_checkout() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let host = Host::open(root.join("data"), root.join("resources"), root.join("mcp"))?;
+    let dir = root.join("no-local-git");
+    std::fs::create_dir(&dir)?;
+    let project = host.register(dir).await?;
+    host.dispatch(
+        "connect_github",
+        json!({"project_id":project["id"],"repository":std::env::var("TEST_GITHUB_REPOSITORY")?}),
+    )
+    .await?;
+    let result = host
+        .chat_call(
+            project["id"].as_str().unwrap(),
+            "list_git_commits",
+            &json!({"limit":1}),
+        )
+        .await?;
+    assert_eq!(result["source"], "github");
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    Ok(())
+}

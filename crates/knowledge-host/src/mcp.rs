@@ -996,6 +996,7 @@ impl Host {
     async fn invoke_tool(&self, name: &str, mut args: Value, only: Option<&str>) -> Result<Value> {
         let &(_, _, fields, write) = TOOLS
             .iter()
+            .chain(chat_tools::CHAT_ONLY.iter().filter(|_| only.is_some()))
             .find(|t| t.0 == name)
             .context("지원하지 않는 도구")?;
         let map = args.as_object().context("객체 인자가 필요합니다")?;
@@ -1134,6 +1135,7 @@ impl Host {
             );
         }
         let op = match name {
+            "list_git_commits" => return self.git_commits(&args).await,
             "list_menus" => {
                 let mut menus = self.menus().await?;
                 for menu in &mut menus {
