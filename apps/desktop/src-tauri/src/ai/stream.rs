@@ -362,6 +362,7 @@ echo '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"b","stat
                 &Session {
                     host: None,
                     project: None,
+                    chat: None,
                     request: "test",
                     searches: Default::default(),
                     activities: Mutex::new(Vec::new()),

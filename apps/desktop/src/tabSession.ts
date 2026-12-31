@@ -16,7 +16,7 @@ export type TabSnapshot = {
   graph?: GraphFilters;
   viewport?: GraphViewport;
   vector?: { dimensions: number; angle: number; selection: string };
-  todoView?: 'list' | 'board' | 'timeline' | 'completed';
+  todoView?: 'list' | 'board' | 'timeline' | 'chats' | 'completed';
 };
 
 const key = 'knowledge.workspace.v1';
@@ -25,7 +25,7 @@ const point = (value: Point) => Number.isFinite(value?.x) && Number.isFinite(val
 
 function readSnapshot(data: TabSnapshot): TabSnapshot {
   const result: TabSnapshot = { record: string(data?.record), chatId: string(data?.chatId) };
-  if (['list', 'board', 'timeline', 'completed'].includes(data?.todoView ?? '')) result.todoView = data.todoView;
+  if (['list', 'board', 'timeline', 'chats', 'completed'].includes(data?.todoView ?? '')) result.todoView = data.todoView;
   const graph = data?.graph;
   if (graph && ['code', 'documents', 'concepts', 'vectors'].includes(graph.view)) {
     result.graph = {

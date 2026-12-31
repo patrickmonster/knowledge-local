@@ -48,6 +48,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/011_chat_activity.sql"),
     include_str!("../migrations/012_chat_follow_up.sql"),
     include_str!("../migrations/013_chat_interruption.sql"),
+    include_str!("../migrations/014_todo_chats.sql"),
 ];
 
 /// 전용 작업 스레드에서 SQLite 연결을 소유한다.
@@ -107,6 +108,8 @@ impl Store {
                 }
             }
             "search_ai_chats" => chats::search(&self.connection, &args),
+            "list_todo_chats" => chats::todo_chats(&self.connection, decode(args)?),
+            "set_todo_chat" => chats::set_todo_chat(&self.connection, decode(args)?),
             "list_ai_chats" => chats::list(&self.connection, decode(args)?),
             "get_ai_chat" => chats::get(&self.connection, decode(args)?),
             "save_ai_turn" => chats::append(&mut self.connection, decode(args)?),
@@ -507,6 +510,7 @@ fn validate_schema(
                 .into_iter()
                 .filter(|_| version >= 10),
         )
+        .chain(["todo_chats"].into_iter().filter(|_| version >= 14))
     {
         let exists: bool = connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",

@@ -111,14 +111,14 @@ async function ask({ request, message, chat, turns }: Job) {
         subscribers.forEach(listener => listener());
       });
     });
-    const { answer: raw, activities } = await invoke<{ answer: string; activities: AiActivity[] }>('ai_ask', {
-      args: { provider: chat.provider, request, prompt, suggest_follow_up: true, ...options }, onDelta,
+    const { answer: raw, activities = [] } = await invoke<{ answer: string; activities: AiActivity[] }>('ai_ask', {
+      args: { provider: chat.provider, chat_id: chat.id, request, prompt, suggest_follow_up: true, ...options }, onDelta,
     });
     const { answer, follow_up } = splitReply(raw);
     persist({ answer, follow_up, activities });
   } catch (reason) {
     const activities = jobs.find(item => item.request === request)?.activities.map(item =>
-      item.status === 'running' || item.status === 'confirm' ? { ...item, status: 'stopped' as const } : item) ?? [];
+      item.status === 'running' || item.status === 'confirm' ? { ...item, preview: undefined, status: 'stopped' as const } : item) ?? [];
     const error = errorMessage(reason);
     const { answer } = splitReply(partial, true);
     if (answer.trim() && error !== 'aiCancelled') {

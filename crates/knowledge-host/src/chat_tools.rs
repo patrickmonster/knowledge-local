@@ -19,7 +19,18 @@ use rmcp::{
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
 
-/// 화면에 메뉴가 있는 도구만 연다. 프로젝트 설정, 저장소, 가져오기와 영구 삭제는 앱에서만 한다.
+/// 외부 MCP에는 노출하지 않고 채팅의 프로젝트 범위 검사와 인자 검증을 공유한다.
+pub(super) const CHAT_ONLY: &[(&str, &str, &str, bool)] = &[(
+    "list_git_commits",
+    "선택한 프로젝트의 Git 커밋 이력 조회. 기본은 현재 브랜치의 로컬 Git, 실패하면 GitHub. branch는 브랜치 이름, source는 auto/local/github, page는 1부터, limit은 1~30(기본 20).",
+    "project_id* branch source page limit",
+    false,
+)];
+
+/// 터미널은 데스크톱 승인 경로에서만 실행한다. 일반 도구 디스패치에는 등록하지 않는다.
+pub const TERMINAL: &str = "run_terminal";
+
+/// 프로젝트 설정, 저장소 연결, 가져오기와 영구 삭제는 앱에서만 한다.
 const ALLOWED: &[&str] = &[
     "search_knowledge",
     "get_project_overview",
@@ -42,6 +53,8 @@ const ALLOWED: &[&str] = &[
     "list_menus",
     "create_menu",
     "update_menu",
+    "list_git_commits",
+    TERMINAL,
     "list_task_runs",
     "get_task_run",
     "start_task",
@@ -121,6 +134,7 @@ fn fields(name: &str) -> Result<&'static str> {
         "get_task_prompt" => Ok("id*"),
         _ => TOOLS
             .iter()
+            .chain(CHAT_ONLY)
             .find(|tool| tool.0 == name)
             .map(|tool| tool.2)
             .context("지원하지 않는 도구"),
@@ -139,8 +153,12 @@ pub fn chat_tools() -> Vec<Value> {
     ALLOWED
         .iter()
         .filter_map(|&name| {
+            if name == TERMINAL {
+                return Some(json!({"name":name,"description":"프로젝트 폴더에서 실제 셸 명령 실행. gh, git, cat, 파이프 등 지원. 앱에서 실행 권한을 관리합니다. 비대화형, 최대 120초. stdout, stderr, exit_code 반환.",
+                    "inputSchema":schema("command*")}));
+            }
             let fields = fields(name).ok()?;
-            let summary = TOOLS.iter().find(|tool| tool.0 == name)?.1;
+            let summary = TOOLS.iter().chain(CHAT_ONLY).find(|tool| tool.0 == name)?.1;
             let detail = match name {
                 "search_knowledge" => "프로젝트 문서와 색인된 코드 검색",
                 "get_task_prompt" => "작업 프롬프트 원문",
@@ -196,7 +214,30 @@ impl Host {
         Ok(args)
     }
 
-    async fn chat_clean(&self, project: &str, value: Value) -> Result<Value> {
+    /// Desktop-only. Recheck the current access restriction and folder after user confirmation.
+    pub async fn chat_directory(&self, project: &str) -> Result<PathBuf> {
+        let scope = self.0.access.read().await;
+        ensure!(
+            scope["project_id"].is_null() || scope["project_id"] == project,
+            "허용되지 않은 프로젝트입니다"
+        );
+        let record = self
+            .0
+            .store
+            .call("get_project", json!({"project_id":project}))
+            .await?;
+        let path = PathBuf::from(record["path"].as_str().context("프로젝트 경로 누락")?);
+        ensure!(
+            path.is_absolute()
+                && path.parent().is_some()
+                && path.is_dir()
+                && path.canonicalize().ok().as_ref() == Some(&path),
+            "등록된 프로젝트 폴더를 확인하세요"
+        );
+        Ok(path)
+    }
+
+    pub async fn chat_clean(&self, project: &str, value: Value) -> Result<Value> {
         self.0
             .store
             .call("ai_clean", json!({"project_id":project,"value":value}))
@@ -293,7 +334,15 @@ impl Host {
         } else {
             self.tool_in(name, args, Some(project)).await?
         };
-        let clean = self.chat_clean(project, result).await?;
+        let mut clean = self.chat_clean(project, result).await?;
+        // Redact before clipping so a credential at the boundary is still recognized.
+        if name == "list_git_commits" {
+            for row in clean["items"].as_array_mut().context("커밋 목록 누락")? {
+                if let Some(subject) = row["subject"].as_str() {
+                    row["subject"] = json!(subject.chars().take(200).collect::<String>());
+                }
+            }
+        }
         Ok(compact(clean))
     }
 

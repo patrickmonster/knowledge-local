@@ -6,6 +6,7 @@ import { useKnowledgeLanguage } from './knowledgeLanguage';
 import { useLanguage } from '../i18n';
 import { ProjectReferences, TaskProjects } from './TaskProjects';
 import { useTabSession } from '../tabSession';
+import { TodoChatLinks, useTodoChats, type TodoChats } from './workflow/TodoChats';
 import { TodoBoard } from './workflow/TodoBoard';
 import { RequestSuggestions } from './RequestSuggestions';
 import { ImportSkillButton } from './SkillImport';
@@ -30,7 +31,7 @@ function makeDraft(kind: EntryKind, value?: Entry, initialStatus?: string): Draf
 
 type OpenRelated = (target: 'documents' | 'task' | 'todo' | 'issue', id: string) => void;
 
-export function Entries({ projectId, kind, openId, openRelated }: { projectId: string; kind: EntryKind; openId?: string; openRelated?: OpenRelated }) {
+export function Entries({ projectId, kind, openId, openRelated, openChat }: { openChat?: TodoChats['open']; projectId: string; kind: EntryKind; openId?: string; openRelated?: OpenRelated }) {
   const { t, date } = useLanguage();
   const { confirm, notice } = useActions();
   const w = useWorkflowLanguage();
@@ -38,6 +39,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
   const [filter, setFilter] = useState('');
   const session = useTabSession();
   const todo = kind === 'todo';
+  const chats = useTodoChats(projectId, todo, openChat);
   const [todoView, setTodoView] = useState<TodoView>(session?.snapshot.todoView ?? 'list');
   const [newStatus, setNewStatus] = useState(defaultStatus.todo);
   useEffect(() => {
@@ -97,7 +99,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
       {kind === 'todo' ? <>
         {entries.error && <ErrorText error={entries.error} onRetry={entries.refresh} />}
         {entries.loading && <Loading />}
-        <TodoBoard projectId={projectId} items={entries.value ?? []} choose={choose} refresh={entries.refresh}
+        <TodoBoard chats={chats} projectId={projectId} items={entries.value ?? []} choose={choose} refresh={entries.refresh}
           view={todoView} setView={setTodoView} create={status => void choose('new', status)}
           openIssue={id => openRelated?.('issue', id)} />
       </> : <>
@@ -127,7 +129,7 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
       </div></>}
     </div>
     {todo && mobileEditor && <button className="todo-scrim" aria-label={t('close')} onClick={back} />}
-    {selected === 'new' || current ? <EntryEditor key={selected} initialStatus={todo ? newStatus : undefined} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
+    {selected === 'new' || current ? <EntryEditor chats={chats} key={selected} initialStatus={todo ? newStatus : undefined} projectId={projectId} kind={kind} entry={current} openRelated={openRelated}
       onDirty={trackEdits} back={back} onChange={(item) => {
         entries.setValue((previous) => [item, ...(previous ?? []).filter((entry) => entry.id !== item.id)]);
         setSelection(item.id);
@@ -145,8 +147,8 @@ export function Entries({ projectId, kind, openId, openRelated }: { projectId: s
   </section>;
 }
 
-function EntryEditor({ projectId, kind, initialStatus, entry, onDirty, back, onChange, onDelete, openRelated }: {
-  projectId: string; kind: EntryKind; initialStatus?: string; entry?: TaskEntry; openRelated?: OpenRelated; onDirty: (dirty: boolean) => void; back: () => void;
+function EntryEditor({ chats, projectId, kind, initialStatus, entry, onDirty, back, onChange, onDelete, openRelated }: {
+  chats: TodoChats; projectId: string; kind: EntryKind; initialStatus?: string; entry?: TaskEntry; openRelated?: OpenRelated; onDirty: (dirty: boolean) => void; back: () => void;
   onChange: (entry: TaskEntry) => void; onDelete: (id: string) => void;
 }) {
   const { t, date } = useLanguage();
@@ -309,6 +311,7 @@ function EntryEditor({ projectId, kind, initialStatus, entry, onDirty, back, onC
       {!task && <label className="field entry-status"><span>{t('status')}</span><select value={draft.status} disabled={pending} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
         {[...new Set([...allowedStatuses[kind], draft.status])].map((status) => <option key={status} value={status}>{w(status)}</option>)}
       </select></label>}
+      {kind === 'todo' && entry && <TodoChatLinks chats={chats} projectId={projectId} todoId={entry.id} disabled={pending} />}
       {preview ? <Markdown body={draft.body} />
         : <textarea className="markdown-input" aria-label={t(task ? 'taskRequest' : 'body')} placeholder={t('bodyPlaceholder')} value={draft.body} disabled={pending}
           onChange={(event) => setDraft({ ...draft, body: event.target.value })} />}

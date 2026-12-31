@@ -23,6 +23,7 @@ directories = "6"
 tempfile = "3"
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ureq = { version = "3", default-features = false, features=["native-tls"] }
+url = "2"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 [target.'cfg(windows)'.dependencies]

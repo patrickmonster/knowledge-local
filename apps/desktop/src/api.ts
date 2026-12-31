@@ -150,7 +150,9 @@ export type AiActivity = {
   tool: string;
   reason: 'context' | 'name' | 'trigger' | 'topic' | 'model';
   status: 'running' | 'done' | 'error' | 'stopped' | 'confirm' | 'declined';
-  count?: number; titles?: string[]; guide?: string;
+  shell?: string; command?: string; exit_code?: number | null; output?: string; truncated?: boolean;
+  preview?: { command: string; directory: string; can_remember: boolean };
+  todo_id?: string; count?: number; titles?: string[]; guide?: string;
 };
 export type AiTurn = {
   question: string; excerpts: AiExcerpt[]; answer: string; follow_up?: string | null; activities?: AiActivity[];
@@ -158,13 +160,17 @@ export type AiTurn = {
 };
 export type ChatKey = { id: string; project_id: string | null; provider: AiId };
 export type ChatSummary = ChatKey & { title: string; updated_at: string };
-export type ChatHit = ChatSummary & { turn: number; field: 'title' | 'question' | 'answer'; snippet: string };
+export type ChatTarget = Pick<ChatKey, 'id' | 'project_id'> & { turn: number };
+export type TodoChat = ChatTarget & Pick<ChatSummary, 'title' | 'provider'> & { todo_id: string };
+export type ChatHit = ChatSummary & ChatTarget & { field: 'title' | 'question' | 'answer'; snippet: string };
 export type AiRequest = { provider: AiId; prompt: string; request: string; project_id: string | null; model?: string; effort?: string; images?: string[] };
 export type SaveTurn = ChatKey & AiTurn & { request: string };
 
 // Feature modules can extend the typed dispatch contract via module augmentation.
 export interface Operations {
   search_ai_chats: [{ project_ids: string[]; include_general: boolean; limit: number; offset: number; query: string; regex: boolean; case_sensitive: boolean }, ChatHit[]];
+  list_todo_chats: [{ project_id: string }, TodoChat[]];
+  set_todo_chat: [{ project_id: string; todo_id: string; chat_id: string; linked: boolean }, null];
   list_ai_chats: [{ project_id: string | null }, ChatSummary[]];
   get_ai_chat: [ChatKey, AiTurn[]];
   save_ai_turn: [SaveTurn, ChatSummary];
@@ -176,7 +182,8 @@ export interface Operations {
   ai_models: [{ provider: AiId }, AiModel[]];
   ai_attach_file: [Empty, PickedFile[] | null];
   ai_cancel: [{ request: string }, null];
-  ai_confirm: [{ request: string; index: number; approve: boolean }, boolean];
+  ai_confirm: [{ request: string; index: number; approve: boolean; allow_chat?: boolean }, boolean];
+  ai_terminal_access: [{ project_id: string; chat_id: string; revoke?: boolean }, boolean];
   choose_project: [Empty, Project | null];
   update_project: [ProjectArg & { name: string }, Project];
   delete_project: [ProjectArg, unknown];

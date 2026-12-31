@@ -22,13 +22,13 @@ fn pull_number(repo: &str, url: &str) -> Option<u64> {
         .ok()
 }
 
-struct Client {
+pub(super) struct Client {
     http: ureq::Agent,
     token: Option<String>,
     repo: String,
 }
 impl Client {
-    fn new(repo: String) -> Self {
+    pub(super) fn new(repo: String) -> Self {
         // gh owns credential storage. Keep its token in memory for this refresh only.
         let mut candidates = vec![PathBuf::from("gh")];
         #[cfg(target_os = "macos")]
@@ -36,6 +36,10 @@ impl Client {
             PathBuf::from("/opt/homebrew/bin/gh"),
             PathBuf::from("/usr/local/bin/gh"),
         ]);
+        #[cfg(unix)]
+        if let Some(dirs) = directories::BaseDirs::new() {
+            candidates.push(dirs.home_dir().join(".local/bin/gh"));
+        }
         #[cfg(windows)]
         candidates.push(PathBuf::from(r"C:\Program Files\GitHub CLI\gh.exe"));
         let token = candidates.into_iter().find_map(|exe| {
@@ -68,6 +72,9 @@ impl Client {
         Self { http, token, repo }
     }
     fn get(&self, suffix: &str) -> Result<Value> {
+        Ok(self.page(suffix)?.0)
+    }
+    pub(super) fn page(&self, suffix: &str) -> Result<(Value, bool)> {
         let mut request = self
             .http
             .get(format!(
@@ -89,12 +96,17 @@ impl Client {
             response.status().is_success(),
             "GitHub 저장소 주소를 확인하세요"
         );
+        let more = response
+            .headers()
+            .get("link")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|links| links.contains("rel=\"next\""));
         let data = response
             .body_mut()
             .with_config()
             .limit(16 * 1024 * 1024)
             .read_to_vec()?;
-        Ok(serde_json::from_slice(&data)?)
+        Ok((serde_json::from_slice(&data)?, more))
     }
     fn deployment(&self, sha: &str) -> Result<bool> {
         ensure!(

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChatHit } from './api';
+import type { ChatTarget } from './api';
 import type { Route } from './navigation';
 import { persistWorkspace, readWorkspace, TabSession } from './tabSession';
 
@@ -18,7 +18,7 @@ export type WorkspaceTab = {
   projectId?: string;
   route: Route;
   destination?: string;
-  chatTarget?: ChatHit;
+  chatTarget?: ChatTarget;
   documentTitle?: string;
   documentId?: string;
   dirty?: boolean;
@@ -60,7 +60,7 @@ export function useWorkspaceTabs() {
     setTabs(previous => previous.map(tab => tab.id === id ? { ...tab, ...patch } : tab));
   }, []);
 
-  const replace = (route: Route, destination?: string, projectId = active.projectId, chatTarget?: ChatHit) => {
+  const replace = (route: Route, destination?: string, projectId = active.projectId, chatTarget?: ChatTarget) => {
     setTabs(previous => previous.map(tab => tab.id === activeId ? { id: activeId, projectId, route, destination, chatTarget, session: new TabSession({ record: route === 'graph' ? undefined : destination }) } : tab));
   };
 

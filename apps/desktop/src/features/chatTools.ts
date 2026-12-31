@@ -1,4 +1,6 @@
 const special: Record<string, [string, string]> = {
+  run_terminal: ['터미널 실행', 'Run terminal command'],
+  list_git_commits: ['Git 커밋 이력 조회', 'Read Git commit history'],
   list_rules: ['작업 규칙 확인', 'Read project rules'],
   list_skills: ['관련 스킬 찾기', 'Find relevant skills'],
   get_skill: ['스킬 지침 읽기', 'Read skill instructions'],

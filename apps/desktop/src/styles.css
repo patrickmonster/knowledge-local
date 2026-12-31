@@ -579,3 +579,7 @@ button.stat-card:hover { border-color: var(--accent-line); }
 .ai-approval p { margin: 0; overflow-wrap: anywhere; }
 .ai-approval small { color: var(--muted); }
 .ai-activity li[data-status=running] svg { animation: rotate 1s linear infinite; }
+.ai-terminal-access { display: flex; align-items: center; gap: 6px; color: var(--accent-strong); font-size: 12px; }
+.ai-command { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.55 var(--mono); margin: 4px 0; padding: 8px 10px; background: var(--soft); color: var(--text); border-radius: 5px; }
+.ai-activity li > div, .ai-approval { min-width: 0; }
+.ai-approval .button-row { flex-wrap: wrap; }

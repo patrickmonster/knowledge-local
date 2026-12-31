@@ -26,6 +26,7 @@ test.beforeEach(async ({ page }) => {
           case 'get_settings': return {};
           case 'get_activity': return { changes: 0, approvals: [] };
           case 'get_index_status': return null;
+          case 'list_ai_chats': case 'list_todo_chats': return [];
           case 'list_todos': return rows.filter(row => args.status === 'active' ? row.status !== 'completed' : !args.status || row.status === args.status);
           case 'get_entry': return rows.find(row => row.id === args.id);
           case 'list_issues': return [{ id: 'i', title: '웹 결제 정책 확인', status: 'open', body: '쿠폰과 적립금을 함께 쓸 수 있나요?', metadata: { issue_kind: 'question' } }];
