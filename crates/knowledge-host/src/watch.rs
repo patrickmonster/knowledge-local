@@ -55,6 +55,21 @@ pub(super) fn start(host: &Host, mut rx: tokio::sync::mpsc::Receiver<String>) {
                 }
             }
         }
+        // 백업이나 대규모 코드 색인 때문에 모델 해제가 지연되지 않게 한다.
+        let embedding = weak.clone();
+        tokio::spawn(async move {
+            while let Some(h) = embedding.upgrade() {
+                let delay = h
+                    .vectors
+                    .call("idle", json!({}))
+                    .await
+                    .ok()
+                    .and_then(|value| value.as_u64())
+                    .unwrap_or(60_000);
+                drop(h);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+        });
         let maintenance = weak.clone();
         tokio::spawn(async move {
             loop {
@@ -69,7 +84,7 @@ pub(super) fn start(host: &Host, mut rx: tokio::sync::mpsc::Receiver<String>) {
                     h.changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 let _ = h.store.call("backup_if_due", json!({})).await;
-                let _ = h.vectors.call("idle", json!({})).await;
+                let _ = h.engine.call("idle", json!({})).await;
                 drop(h);
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }

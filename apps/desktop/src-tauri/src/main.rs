@@ -13,11 +13,31 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 
 fn show(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    // Windows에서는 트레이 이벤트 처리 중 동기적으로 WebView2를 만들면 멈출 수 있다.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        static OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = OPEN.lock().unwrap_or_else(|err| err.into_inner());
+        let window = if let Some(window) = app.get_webview_window("main") {
+            window
+        } else {
+            let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main") else {
+                return;
+            };
+            match tauri::WebviewWindowBuilder::from_config(&app, config)
+                .and_then(|builder| builder.build())
+            {
+                Ok(window) => window,
+                Err(err) => {
+                    eprintln!("기본 창을 열 수 없습니다: {err}");
+                    return;
+                }
+            }
+        };
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
-    }
+    });
 }
 
 #[tauri::command]
@@ -258,6 +278,17 @@ fn autostart(app: &tauri::AppHandle, requested: Option<bool>) -> Result<bool, St
 }
 
 fn main() -> tauri::Result<()> {
+    let mut context = tauri::generate_context!();
+    if std::env::args_os().any(|arg| arg == "--background")
+        && let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+    {
+        main.create = false;
+    }
     let builder =
         tauri::Builder::default().plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if !args.iter().any(|s| s == "--background") {
@@ -300,11 +331,6 @@ fn main() -> tauri::Result<()> {
                     _ => {}
                 })
                 .build(app)?;
-            if std::env::args_os().any(|arg| arg == "--background")
-                && let Some(window) = app.get_webview_window("main")
-            {
-                window.hide()?;
-            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -314,7 +340,7 @@ fn main() -> tauri::Result<()> {
             }
         })
         .invoke_handler(tauri::generate_handler![dispatch, ai_ask])
-        .build(tauri::generate_context!())?
+        .build(context)?
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if matches!(_event, tauri::RunEvent::Reopen { .. }) {

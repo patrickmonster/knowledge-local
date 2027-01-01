@@ -1,4 +1,5 @@
 use anyhow::Result;
+use chrono::{DateTime, Local};
 use knowledge_host::Host;
 use serde_json::json;
 
@@ -85,12 +86,33 @@ async fn mcp_filters_and_ranks_documents_with_replacement_history() -> Result<()
         }),
     )
     .await?;
-    let day = &new["updated_at"].as_str().unwrap()[..10];
-    let filtered = host.tool("list_documents", json!({
-        "project_id":project,"author":"Kim","area_id":"frontend","updated_since":day,"updated_until":day
-    })).await?;
+    // updated_at은 UTC지만 날짜 필터는 사용자의 현지 날짜를 기준으로 한다.
+    let day = DateTime::parse_from_rfc3339(new["updated_at"].as_str().unwrap())?
+        .with_timezone(&Local)
+        .date_naive();
+    let filtered = host
+        .tool(
+            "list_documents",
+            json!({
+                "project_id":project,"author":"Kim","area_id":"frontend",
+                "updated_since":day.to_string(),"updated_until":day.to_string()
+            }),
+        )
+        .await?;
     assert_eq!(filtered.as_array().unwrap().len(), 1);
     assert_eq!(filtered[0]["id"], new["id"]);
+    for adjacent in [day.pred_opt().unwrap(), day.succ_opt().unwrap()] {
+        let excluded = host
+            .tool(
+                "list_documents",
+                json!({
+                    "project_id":project,"author":"Kim","area_id":"frontend",
+                    "updated_since":adjacent.to_string(),"updated_until":adjacent.to_string()
+                }),
+            )
+            .await?;
+        assert_eq!(excluded, json!([]));
+    }
 
     let search = host
         .tool(

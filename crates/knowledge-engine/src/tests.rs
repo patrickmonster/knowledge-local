@@ -63,6 +63,36 @@ impl Fixture {
 }
 
 #[test]
+fn status_does_not_pin_graph_and_eviction_preserves_results() {
+    let mut f = Fixture::new();
+    f.file("src/lib.rs", "pub fn first() { second(); } fn second() {}");
+    let status = f.index(json!([]));
+    assert_eq!(status["symbols"], 2);
+    assert!(f.engine.graph.is_none());
+    assert_eq!(f.call("get_index_status", json!({})), status);
+    assert!(f.engine.graph.is_none());
+
+    let search = json!({"query":"first"});
+    let hits = f.call("graph_search", search.clone());
+    assert!(!hits.as_array().unwrap().is_empty());
+    f.call("idle", json!({}));
+    f.engine.graph.as_mut().unwrap().last_use -= std::time::Duration::from_secs(61);
+    assert_eq!(f.call("get_index_status", json!({})), status);
+    f.call("idle", json!({}));
+    assert!(f.engine.graph.is_none());
+    assert_eq!(f.call("graph_search", search), hits);
+
+    f.file("src/lib.rs", "pub fn replacement() { unknown(); }");
+    let updated = f.index(json!([]));
+    assert_eq!(updated["symbols"], 1);
+    assert_eq!(updated["unresolved_relationships"], 1);
+    assert!(f.engine.graph.is_none());
+    assert_eq!(f.call("get_index_status", json!({})), updated);
+    f.call("remove_index", json!({}));
+    assert!(f.engine.graph_counts.is_empty());
+}
+
+#[test]
 fn rust_calls_imports_paths_and_reverse_impact() {
     let mut f = Fixture::new();
     f.file("src/lib.rs", "mod db;\nuse crate::db::lookup;\n\n/// 사용자 로그인\npub fn login() { lookup(); unknown(); }\n");
