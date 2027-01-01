@@ -119,7 +119,7 @@ struct Model {
     tokenizer: Tokenizer,
 }
 impl Model {
-    fn open(dir: &Path, library: &Path, threads: usize) -> Result<Self> {
+    fn open(dir: &Path, library: &Path, performance: Performance) -> Result<Self> {
         verify(library, RUNTIME.1).context("ONNX Runtime을 확인해주세요")?;
         for (name, _, hash) in FILES {
             verify(&dir.join(name), hash)?;
@@ -127,7 +127,10 @@ impl Model {
         ort::init_from(library)?.commit();
         let session = Session::builder()
             .map_err(|e| anyhow!(e.to_string()))?
-            .with_intra_threads(threads)
+            .with_intra_threads(performance.threads)
+            .map_err(|e| anyhow!(e.to_string()))?
+            // 저메모리 모드에서는 FP32 가중치의 연산용 복사본을 따로 보관하지 않는다.
+            .with_prepacking(performance.prepack)
             .map_err(|e| anyhow!(e.to_string()))?
             .commit_from_file(dir.join("model.onnx"))?;
         let mut tokenizer =
@@ -184,6 +187,7 @@ impl Model {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Performance {
     threads: usize,
+    prepack: bool,
     batch_size: usize,
     idle_seconds: u64,
 }
@@ -219,6 +223,7 @@ impl Performance {
         };
         Ok(Self {
             threads,
+            prepack: mode != "low_memory",
             batch_size,
             idle_seconds,
         })
@@ -315,28 +320,34 @@ impl Vectors {
     fn model(&mut self) -> Result<&mut Model> {
         self.last_use = std::time::Instant::now();
         if self.model.is_none() {
-            self.model = Some(Model::open(
-                &self.dir,
-                &self.library,
-                self.performance.threads,
-            )?);
+            self.model = Some(Model::open(&self.dir, &self.library, self.performance)?);
         }
         self.model.as_mut().context("모델 로딩 실패")
     }
     pub fn invoke(&mut self, op: &str, args: Value) -> Result<Value> {
         if op == "configure" {
             let performance = Performance::from_settings(&args)?;
-            if self.performance.threads != performance.threads {
+            if self.performance.threads != performance.threads
+                || self.performance.prepack != performance.prepack
+            {
                 self.unload();
             }
             self.performance = performance;
             return Ok(Value::Null);
         }
         if op == "idle" {
-            if self.last_use.elapsed() > Duration::from_secs(self.performance.idle_seconds) {
+            let remaining = Duration::from_secs(self.performance.idle_seconds)
+                .saturating_sub(self.last_use.elapsed());
+            if remaining.is_zero() {
                 self.unload();
             }
-            return Ok(Value::Null);
+            // 다음 확인은 해제 시점까지 기다린다. 설정 변경과 새 세션은 1분 안에 확인한다.
+            let delay = if self.model.is_some() {
+                remaining.as_millis().clamp(1, 60_000) as u64
+            } else {
+                60_000
+            };
+            return Ok(json!(delay));
         }
         if op == "reset" {
             self.query_cache.clear();
@@ -547,6 +558,24 @@ impl Vectors {
 mod tests {
     use super::*;
     #[test]
+    fn only_low_memory_disables_prepacking() -> Result<()> {
+        for mode in [
+            "balanced",
+            "power_saver",
+            "high_performance",
+            "custom",
+            "low_memory",
+        ] {
+            let settings = json!({"performance_mode":mode,"inference_threads":2});
+            assert_eq!(
+                Performance::from_settings(&settings)?.prepack,
+                mode != "low_memory"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn coverage_excludes_missing_and_stale_vectors() -> Result<()> {
         let root = tempfile::tempdir()?;
         let index = root.path().join("test-index.sqlite3");
@@ -647,6 +676,13 @@ mod tests {
             v.invoke("query", json!({"project_id":"two","query":"로그인"}))?,
             json!([])
         );
+        v.last_use = std::time::Instant::now() - Duration::from_secs(50);
+        let delay = v.invoke("idle", json!({}))?.as_u64().unwrap();
+        assert!((1..=10_000).contains(&delay));
+        assert!(v.model.is_some());
+        v.last_use -= Duration::from_secs(11);
+        v.invoke("idle", json!({}))?;
+        assert!(v.model.is_none() && v.query_cache.is_empty());
         v.invoke("sync", json!({"project_id":"one","items":[]}))?;
         assert_eq!(
             v.invoke("query", json!({"project_id":"one","query":"로그인"}))?,
@@ -660,16 +696,35 @@ mod tests {
 #[test]
 #[ignore = "참조 모델 FP32 결과와 ONNX 파일이 필요합니다"]
 fn pytorch_parity() -> Result<()> {
+    check_parity("balanced")
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "참조 모델 FP32 결과와 ONNX 파일이 필요합니다"]
+fn low_memory_pytorch_parity() -> Result<()> {
+    check_parity("low_memory")
+}
+
+#[cfg(test)]
+fn check_parity(mode: &str) -> Result<()> {
     let mut model = Model::open(
         Path::new(&std::env::var("KL_TEST_MODEL")?),
         Path::new(&std::env::var("KL_TEST_ORT")?),
-        3,
+        Performance::from_settings(&json!({"performance_mode":mode}))?,
     )?;
     let reference: Value = serde_json::from_slice(&fs::read(std::env::var("KL_TEST_REFERENCE")?)?)?;
     let texts: Vec<String> = serde_json::from_value(reference["texts"].clone())?;
     let expected: Vec<Vec<f32>> = serde_json::from_value(reference["vectors"].clone())?;
     let inputs = texts.iter().map(String::as_str).collect::<Vec<_>>();
-    let got = model.encode(&inputs)?;
+    let mut got = Vec::new();
+    for batch in inputs.chunks(if mode == "low_memory" {
+        1
+    } else {
+        inputs.len()
+    }) {
+        got.extend(model.encode(batch)?);
+    }
     ensure!(
         got.len() == expected.len() && got.len() >= 6,
         "참조 배치 크기 오류"

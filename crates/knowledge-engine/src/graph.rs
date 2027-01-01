@@ -96,11 +96,16 @@ impl Graph {
                 unresolved.push(node);
             }
         }
+        drop(resolver);
         for node in unresolved {
             graph.node(node);
         }
         let mut aliases = HashMap::new();
-        let alias_candidates = graph.alias_candidates();
+        let alias_candidates = if imports.is_empty() {
+            ImportAliases::new()
+        } else {
+            graph.alias_candidates()
+        };
         for imported in imports {
             let import_path = imported
                 .nodes
@@ -161,6 +166,7 @@ impl Graph {
             edges.extend(imported.edges);
         }
 
+        drop(alias_candidates);
         let mut distinct = BTreeMap::new();
         for mut edge in edges {
             if let Some(source) = aliases.get(&edge.source) {
@@ -560,6 +566,9 @@ impl<'a> Resolver<'a> {
             aliases: HashMap::new(),
             sql_symbols: HashMap::new(),
         };
+        if references.is_empty() {
+            return resolver;
+        }
         for node in graph.graph.node_weights() {
             resolver.by_id.insert(node.id.as_str(), node);
             if node.id.starts_with("file:")

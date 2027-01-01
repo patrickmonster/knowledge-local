@@ -13,6 +13,7 @@ mod storage;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use petgraph::Direction::{Incoming, Outgoing};
@@ -50,7 +51,37 @@ pub fn attachment_text(name: &str, bytes: &[u8]) -> Result<String> {
 pub struct Engine {
     dir: PathBuf,
     conn: Connection,
-    graph: Option<(String, Graph)>,
+    graph: Option<CachedGraph>,
+    graph_counts: HashMap<String, GraphCounts>,
+}
+
+struct CachedGraph {
+    project: String,
+    graph: Graph,
+    last_use: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct GraphCounts {
+    nodes: usize,
+    edges: usize,
+    symbols: usize,
+    unresolved: usize,
+}
+
+impl GraphCounts {
+    fn from_graph(graph: &Graph) -> Self {
+        let graph = &graph.graph;
+        Self {
+            nodes: graph.node_count(),
+            edges: graph.edge_count(),
+            symbols: graph
+                .node_weights()
+                .filter(|node| node.id.starts_with("symbol:"))
+                .count(),
+            unresolved: graph.edge_weights().filter(|edge| !edge.resolved).count(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,6 +116,7 @@ impl Engine {
             dir,
             conn,
             graph: None,
+            graph_counts: HashMap::new(),
         })
     }
 
@@ -93,7 +125,18 @@ impl Engine {
         if op == "reset" {
             self.conn.execute("DELETE FROM roots", [])?;
             self.graph = None;
+            self.graph_counts.clear();
             return Ok(json!({"removed": true}));
+        }
+        if op == "idle" {
+            if self
+                .graph
+                .as_ref()
+                .is_some_and(|g| g.last_use.elapsed() >= Duration::from_secs(60))
+            {
+                self.graph = None;
+            }
+            return Ok(Value::Null);
         }
         let project = required(&args, "project_id")?.to_owned();
         match op {
@@ -154,7 +197,7 @@ impl Engine {
             "remove_index" => {
                 self.conn
                     .execute("DELETE FROM roots WHERE project_id = ?1", [&project])?;
-                self.graph = None;
+                self.invalidate_graph(&project);
                 Ok(json!({"removed": true}))
             }
             _ => bail!("지원하지 않는 엔진 작업입니다: {op}"),
@@ -250,7 +293,7 @@ impl Engine {
         if counts.files + counts.removed_files + counts.documents + counts.removed_documents > 0
             || previous.as_deref() != Some(root)
         {
-            self.graph = None;
+            self.invalidate_graph(project);
         }
         self.status(project)
     }
@@ -286,44 +329,56 @@ impl Engine {
             [project],
             |row| row.get(0),
         )?;
-        let graph = self.graph(project)?;
-        let symbols = graph
-            .graph
-            .node_weights()
-            .filter(|node| node.id.starts_with("symbol:"))
-            .count();
-        let unresolved = graph
-            .graph
-            .edge_weights()
-            .filter(|edge| !edge.resolved)
-            .count();
+        // 상태 조회는 정확한 집계만 보관하고 탐색용 그래프의 수명을 연장하지 않는다.
+        let counts = if let Some(counts) = self.graph_counts.get(project) {
+            *counts
+        } else {
+            let counts = GraphCounts::from_graph(&self.load_graph(project)?);
+            self.graph_counts.insert(project.to_owned(), counts);
+            counts
+        };
         Ok(json!({
-            "state": "ready", "indexed": true, "files": files, "symbols": symbols,
-            "nodes": graph.graph.node_count(), "edges": graph.graph.edge_count(), "documents": docs,
+            "state": "ready", "indexed": true, "files": files, "symbols": counts.symbols,
+            "nodes": counts.nodes, "edges": counts.edges, "documents": docs,
             "chunks": chunks, "changed_files": changed_files, "removed_files": removed_files,
             "skipped_files": skipped_files, "changed_documents": changed_documents,
             "removed_documents": removed_documents, "syntax_errors": errors, "extraction_errors": extraction_errors, "graphify_imports": imports,
-            "unresolved_relationships": unresolved, "updated_at": indexed_at,
+            "unresolved_relationships": counts.unresolved, "updated_at": indexed_at,
         }))
     }
 
-    fn graph(&mut self, project: &str) -> Result<&Graph> {
-        if self
-            .graph
-            .as_ref()
-            .is_none_or(|(cached, _)| cached != project)
-        {
-            let sources = storage::load(&self.conn, project, false)?;
-            let imports = storage::load(&self.conn, project, true)?;
-            self.graph = Some((
-                project.to_owned(),
-                Graph::from_sources(project, sources, imports),
-            ));
+    fn invalidate_graph(&mut self, project: &str) {
+        self.graph_counts.remove(project);
+        if self.graph.as_ref().is_some_and(|g| g.project == project) {
+            self.graph = None;
         }
-        self.graph
-            .as_ref()
-            .map(|(_, graph)| graph)
-            .context("그래프를 초기화할 수 없습니다")
+    }
+
+    fn load_graph(&self, project: &str) -> Result<Graph> {
+        let sources = storage::load(&self.conn, project, false)?;
+        let imports = storage::load(&self.conn, project, true)?;
+        Ok(Graph::from_sources(project, sources, imports))
+    }
+
+    fn graph(&mut self, project: &str) -> Result<&Graph> {
+        if self.graph.as_ref().is_none_or(|g| g.project != project) {
+            self.graph = None;
+            let graph = self.load_graph(project)?;
+            self.graph_counts
+                .entry(project.to_owned())
+                .or_insert_with(|| GraphCounts::from_graph(&graph));
+            self.graph = Some(CachedGraph {
+                project: project.to_owned(),
+                graph,
+                last_use: Instant::now(),
+            });
+        }
+        let cached = self
+            .graph
+            .as_mut()
+            .context("그래프를 초기화할 수 없습니다")?;
+        cached.last_use = Instant::now();
+        Ok(&cached.graph)
     }
 
     fn search(&self, project: &str, args: &Value, scope: Option<&str>) -> Result<Value> {
@@ -514,7 +569,7 @@ impl Engine {
             &[],
         )?;
         tx.commit()?;
-        self.graph = None;
+        self.invalidate_graph(project);
         let mut status = self.status(project)?;
         status["imported_nodes"] = json!(nodes);
         status["imported_edges"] = json!(edges);
